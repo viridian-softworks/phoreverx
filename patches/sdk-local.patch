@@ -1,0 +1,66 @@
+diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
+index 2c61727..374ce21 100644
+--- a/src/kernel/kernel_bridge.c
++++ b/src/kernel/kernel_bridge.c
+@@ -2468,6 +2468,10 @@ static void bridge_AvSetDisplayMode(void)
+          * framebuffer. Resolving once here is the fix; resolving in each
+          * caller is how there came to be two of them disagreeing. */
+         xbox_SetDisplayFramebuffer(fb_va, pitch);
++        {
++            extern void nv2a_pb_set_display_pitch(uint32_t);
++            nv2a_pb_set_display_pitch(pitch);
++        }
+     }
+     xbox_AvSetDisplayMode(XBOX_TO_NATIVE(addr), step, mode, format, pitch, fb);
+     g_eax = 0;
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index fa82d87..f96c08e 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -621,11 +621,27 @@ static int fetch_attr(const VertexAttr *a, uint32_t index, float out[4])
+ 
+ static uint32_t surface_bpp(void);
+ 
++/* Pitch of the buffer AvSetDisplayMode scans out; 0 until the title sets one. */
++static uint32_t s_display_pitch;
++
++void nv2a_pb_set_display_pitch(uint32_t pitch)
++{
++    s_display_pitch = pitch;
++}
++
+ static void note_drawn(void)
+ {
+-    if (!s_gpu.drawn_stale && s_gpu.drawn_offset
+-        && s_gpu.clip_w * s_gpu.clip_h < s_gpu.drawn_w * s_gpu.drawn_h)
+-        return;
++    if (!s_gpu.drawn_stale && s_gpu.drawn_offset) {
++        /* Biggest is not enough: PSO draws a 1024x1024 texture before its
++         * 640x480 scene, and presenting that showed a black window. A surface
++         * with the display's pitch beats one without; size breaks ties. */
++        int shown = s_gpu.pitch == s_display_pitch;
++        int best = s_gpu.drawn_pitch == s_display_pitch;
++        if (shown != best ? best
++                          : s_gpu.clip_w * s_gpu.clip_h
++                                < s_gpu.drawn_w * s_gpu.drawn_h)
++            return;
++    }
+     s_gpu.drawn_stale = 0;
+     s_gpu.drawn_offset = s_gpu.color_offset;
+     s_gpu.drawn_pitch = s_gpu.pitch;
+diff --git a/src/usb/ohci.c b/src/usb/ohci.c
+index 94c6b17..6052621 100644
+--- a/src/usb/ohci.c
++++ b/src/usb/ohci.c
+@@ -1105,8 +1105,9 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+         /* Operational is HCFS == 10b in bits 7:6. Interrupting a controller
+          * the driver has not started yet is not a test of anything. */
+         if ((control & 0xC0u) != 0x80u) {
+-            if (++waited > 1500)              /* 30 s and it never started */
+-                break;
++            /* No give-up deadline: PSO starts XAPI's USB driver only after a
++             * ~2 minute disc scan, well past the 30 s this used to allow. */
++            ++waited;
+             continue;
+         }
+         if (!(enable & INTR_MIE))

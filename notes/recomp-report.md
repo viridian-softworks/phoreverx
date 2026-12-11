@@ -197,3 +197,37 @@ ONLINE EPISODE I&II", emblem, scrolling text, PRESS START BUTTON, (c) line) appe
 30 s after the scan and stays up for about 2.5 min. Then it cycles to what looks like an
 attract or intro sequence (dark screen with the title in text) and comes back. 1,888 flips at
 about 6.6 fps. No input has been tested yet. Frame dumps: `notes/logs/fb/run17*`.
+
+## Pass 6: into the game (2026-12-11)
+
+Character creation, save and load work, and the game reaches the Principal Tyrell scene
+(about 13 fps, 998 draws per frame). Two problems on the way:
+
+**Freeze loading into the game (one run).** Near-black screen, a short audio sample looping.
+- The main thread polls for `TextEnglish.pr2` (`0x0016DCF0`, waiting for status 3 from
+  `0x00341A70`), but the VBlank thread (`0x00342760`) is stuck in `sub_00344500`, a `jmp self`
+  that CRI's ring buffer calls on a fatal error (-3). That thread drives all ADX streaming.
+- The ring buffer at `0x0075A760` had read index 0 and a free count of `0x31000 + 0x33C`: its
+  full size plus the chunk being decoded, so it was reset mid-decode. CRI's lock
+  (`0x0034CD00`/`0x0034CD20`) is only a counter, which is safe only on one core. Inferred: the
+  main thread did the reset, probably stopping the menu music.
+- Fix: `RECOMP_GUEST_CPUS=0` (title threads pinned to one core), now a default in `src/main.c`.
+  Two runs out of two got past it. It's a race, so that isn't proof.
+
+**Black window in the Principal scene.** The game was rendering correctly; the window showed
+the wrong surface.
+- The SDK presents the biggest surface drawn since the last flip. PSO draws a 1024x1024
+  texture (`0x01950000`, pitch 0x1000) before its 640x480 screen, and the window paints an
+  unrecognised pitch black.
+- Fix, local to the `sdk` submodule: `note_drawn()` in `nv2a_pb_exec.c` prefers a surface with
+  the `AvSetDisplayMode` pitch, which `kernel_bridge.c` passes in. Confirmed in game.
+
+Reading guest memory from outside: contiguous memory (framebuffers, pushbuffer) has its own
+backing at guest `0x80000000`. The low alias of the same physical address holds other data.
+
+Open: Tyrell says "Are you Nort, the ?", so a class or title name may be missing.
+
+Local SDK edits (this fix and the `ohci.c` give-up deadline) are saved in
+`patches/sdk-local.patch`, made against SDK v0.19.0. After a fresh clone, from the repo root:
+`git -C sdk apply ../patches/sdk-local.patch`. After changing the SDK again, re-export with
+`git -C sdk diff --binary --output=../patches/sdk-local.patch`.

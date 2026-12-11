@@ -320,7 +320,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      *   RECOMP_CONTIG_AVOID_IMAGE=1  keep contiguous memory out of the image's
      *                           physical range; XPP's OHCI descriptors land at
      *                           0x004BD000 otherwise, which the controller
-     *                           resolves to .data and the pad never enumerates */
+     *                           resolves to .data and the pad never enumerates
+     *   RECOMP_GUEST_CPUS=0     title threads share one core, as on the console;
+     *                           CRI's ring-buffer lock is only a counter, so on
+     *                           several cores a reset can land mid-decode and
+     *                           hang all ADX streaming and file loads */
     {
         static const char *const defaults[][2] = {
             { "RECOMP_ETH_LINK", "0" },
@@ -332,6 +336,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
             { "RECOMP_USB", "1" },
             { "RECOMP_KEYBOARD", "1" },
             { "RECOMP_CONTIG_AVOID_IMAGE", "1" },
+            { "RECOMP_GUEST_CPUS", "0" },
         };
         size_t i;
         for (i = 0; i < sizeof(defaults) / sizeof(defaults[0]); i++)
