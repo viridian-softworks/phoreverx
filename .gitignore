@@ -1,0 +1,6 @@
+private/
+gen/
+build/
+.venv/
+*.iso
+*.xbe

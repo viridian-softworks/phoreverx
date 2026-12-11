@@ -1,0 +1,3 @@
+lgorithm : SHA1
+Hash      : C6615A685C58D8B6EAE5DCB95FC0945FC4415DA8
+Path      : C:\DevStuff\pso-recomp\private\disc\default.xbe
