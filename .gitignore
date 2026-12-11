@@ -2,5 +2,10 @@ private/
 gen/
 build/
 .venv/
+src/recomp/gen/
+out/
+.vs/
 *.iso
 *.xbe
+notes/logs/
+xbox_kernel.log

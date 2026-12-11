@@ -1,0 +1,166 @@
+# Recomp pipeline report
+
+Run from `sdk/` with `..\.venv\Scripts\python.exe`. Raw logs: `notes/logs/` (not committed).
+
+## xbe_parser
+
+`-m tools.xbe_parser ..\private\disc\default.xbe --json ..\private\disc\default_analysis.json`
+
+The JSON **must** be named `default_analysis.json` (`<xbe stem>_analysis.json`), or disasm
+won't find it.
+
+- Title `PSO`, Title ID `0x4D53004A`, North America, built 2003-03-04, cert 2003-03-17.
+- Debug path: `D:\Xbox\PsoV3\dsp\Release(Product US)\default.exe`.
+- Entry point `0x00311FAE`, base `0x00010000`, image size 7.38 MB.
+- XDK build 4831 for all 10 libraries (matches plan).
+- 149 kernel imports.
+- 18 sections. The code sections besides `.text` are:
+  - `D3D`, `D3DX`, `DSOUND`, `XPP` (XDK graphics, audio, input)
+  - `XONLINE`, `XNET` (Xbox Live and networking; what we hook later)
+  - `PSGSFD00`, `PSGSFD_I`, `PSGSFD_B`, `PSGSFD_P` (CRI Sofdec movie decoder)
+  - `DOLBY` (Dolby DSP microcode, not x86), `XON_RD` (XOnline read-only data)
+
+The game's disc paths are `D:\dvd\...`, so the game dir is `private\disc` (which holds
+`default.xbe` and `dvd\`).
+
+## disasm
+
+`-m tools.disasm ..\private\disc\default.xbe --text-only --extra-sections D3D,D3DX,DSOUND,XONLINE,XNET,PSGSFD00,PSGSFD_I,PSGSFD_B,PSGSFD_P,XPP -v`
+
+`--text-only` alone would sweep only `.text`. Every XDK function would then become a
+no-op stub that returns without running (see `sdk/tools/disasm/test_unswept_section_warning.py`).
+So the library sections are added back explicitly. `DOLBY` and `XON_RD` are left out because
+they aren't x86 code.
+
+- 24,987 functions in 121 s. By section: `.text` 23,034; D3D 256; DSOUND 440; XNET 403;
+  XONLINE 530; XPP 276; PSGSFD00 30; PSGSFD_B 4; PSGSFD_I 1; PSGSFD_P 1.
+- The Sofdec sections are each reached by at least one function. The SDK docs warn that
+  `PSGSFD_I`/`_P` are entered only through a table in `.data`, so check this if movies fail.
+
+## func_id
+
+- 12 CRT signatures matched. The rest is keyword and vtable heuristics (e.g. 687
+  "game_network", 3 "game_vehicle"); 11,538 are unknown. These categories are only labels.
+  None of the XDK functions got a real name.
+
+## abi_analysis
+
+- 24,987 entries, 5,357 detected as `thiscall`.
+
+## recomp
+
+`-m tools.recomp ..\private\disc\default.xbe --all --split 250 --gen-dir ..\src\recomp\gen`
+
+- SEH helpers found: `__SEH_prolog` 0x00319D3C and 0x00374758, `__SEH_epilog` 0x00319D77.
+- `setjmp` / `longjmp` were not found.
+- Two functions were extended over inline jump tables (0x001A1F40, 0x001D8EC0).
+- Took 875 s to load and analyse (about 15 min, peaking near 1.8 GB), then 44 s to translate.
+- 25,003 functions (disasm's 24,987 plus 16 recovered jump-table arms), 0 failed.
+  That is 2.7 M lines of C in 101 `recomp_NNNN.c` files, plus `recomp_dispatch.c`,
+  `recomp_funcs.h`, `recomp_types.h` and `recomp_stubs_unresolved.c`.
+- 1 unresolved call target, stubbed: `0x001D8E84` (called, but not detected as a function).
+  Run with `RECOMP_STUB_LOG=1` to log the first time it's reached.
+- 7 unimplemented instructions, emitted as `RECOMP_UNIMPL` runtime calls:
+  `cli` and `sti` x2 (e.g. 0x003161EC and 0x003161F3), `int` (0x0041BDA0), `iretd` (0x002BD051),
+  `verr` (0x0041BD4E). The ones at 0x0041xxxx are in `.rdata` range, so they're probably data
+  mis-decoded as code. The `cli`/`sti` pair is near the entry point (0x00311FAE) and is worth
+  checking if boot hangs early.
+- Running it through the Bash tool is unreliable (the output got lost). Run it from a normal
+  terminal and expect about 15 minutes.
+
+## First run (2026-12-11)
+
+`build\Release\pso_recomp.exe`, run from the repo root with `RECOMP_ETH_LINK=0` and
+`RECOMP_STUB_LOG=1`, killed after 60 s. Log: `notes/logs/run1.err.log`.
+
+What works: the XBE loads, the 149 kernel thunks all resolve, and the CRT starts.
+TDATA/UDATA for `4d53004a` are created, and the game opens every file under `d:\dvd\`
+(probably building a file table). No crash.
+
+Where it stops: worker thread #5 (`PsCreateSystemThreadEx` with ctx `0x00350390`) spins on
+`NtYieldExecution` (kernel ordinal 238), about 70 M calls in 60 s. It's probably waiting
+for work that never happens because of the failures below.
+
+Indirect calls (ICALLs) to functions disasm never detected, so there's no generated code for them:
+- `0x00342760` and `0x003427D0`: start routines for worker threads #3 and #4 (passed as ctx1 to the
+  thread trampoline `0x0030EF5C`). Both threads exit immediately.
+- `0x003FB09C`: in the XPP (input) section.
+
+Next fix: seed these as functions and recompile (`tools.recomp.icall_feedback`, or a
+hand-written `[{"start": "0x00342760"}, ...]` passed to `disasm --seed-functions`).
+
+## Pass 2: seeded functions (2026-12-11)
+
+Seeds are in `config/seed_functions.json` (the 3 run-1 ICALL misses), passed to disasm with
+`--seed-functions ..\config\seed_functions.json`. All three became real functions:
+`0x00342760` (112 bytes), `0x003427D0` (144 bytes), `0x003FB09C` (264 bytes). Disasm found
+24,988 functions and recomp translated 25,004, 0 failed. The recompile took 19 min, the build 5 min.
+
+What the two thread routines do (disassembled):
+- Thread #3, `0x00342760`, is the VBlank tick. It calls `0x0039EC60` (D3D
+  `BlockUntilVerticalBlank`, which waits on the KEVENT at device+0x2554), bumps a counter at
+  `[0x5AC2EC]`, runs the slot-2 callbacks (`0x00349E30`), and resumes the thread whose handle
+  is at `[0x7617B4]`.
+- Thread #4, `0x003427D0`, is the frame tick. It bumps `[0x5AC2F0]`, runs the slot-5
+  callbacks, can change that thread's priority, runs an optional callback (`[0x5AC2F8]`), and
+  suspends the thread at `[0x7617B4]`.
+
+Runs (60 s unless noted, logs `notes/logs/runN.err.log`):
+- **run2** (seeds only): no ICALL failures, and the threads stay alive. But the VBlank wait
+  returns at once, so #3 and #4 spin through suspend/resume (about 23 M calls each), which
+  slows the main thread's file scan to about 40%.
+- **run3** (`RECOMP_VBLANK=paced`): VBlanks fire and D3D's interrupt handler handles them,
+  but the spin continues. The VBlank KEVENT was built by D3D writing its header directly, so
+  the runtime doesn't recognise it, and every wait on it fails immediately.
+- **run4** (`RECOMP_VBLANK=paced` + `RECOMP_TITLE_KEVENTS=1`): the spin is gone. Suspend and
+  resume run about 2.5 k times a minute, once per VBlank, and the runtime logs
+  `event 0x003AD0E4 built by the title: host event created`.
+- **run5** (same switches, 180 s): the file scan finishes (2,242 files). Then thread #5
+  (`0x00350390`) is spawned, the first real data read happens (`0x0030F764`, 7,432 bytes,
+  magic `?XVM`, a PSO texture archive), and after that thread #5 spins on `NtYieldExecution`
+  (137 M calls). That's the same symptom as run1 thread #5, so it's waiting for something
+  else now.
+
+Also seen: in run5 the two `NtCreateEvent` calls (handle_ptr 0x00FFFAD8 and 0x00FFFAE0) both
+report host handle `0x00002678`. If two distinct events really get the same handle, any wait on
+them is wrong. Worth checking.
+
+Required environment for now: `RECOMP_ETH_LINK=0 RECOMP_VBLANK=paced RECOMP_TITLE_KEVENTS=1`.
+
+## Pass 3: switches and the GPU fence stall (2026-12-11)
+
+`src/main.c` now sets `RECOMP_ETH_LINK=0`, `RECOMP_VBLANK=paced` and `RECOMP_TITLE_KEVENTS=1` as
+defaults (only if they aren't already in the environment).
+
+Settled:
+- **Duplicate NtCreateEvent handle (0x2678): benign.** Windows only hands out a live handle
+  value once, so the first event was closed before the second was created. Per-call kernel
+  logging is throttled by then, so the close wasn't printed.
+- **Thread #5 (`0x00350390`) is the async file-request worker.** It polls a 32-slot table at
+  `0x749020` (0x6C bytes per slot), services slots whose state is 1, and yields while
+  `[0x5ACC84]` is set. The `NtYieldExecution` loop is by design.
+- **`[0x7617B4]` is thread #4's own handle.** Thread #4 suspends itself each frame and thread
+  #3 resumes it every VBlank. The main thread is never suspended.
+- **The disc scan is just slow**, about 18 files/s, so roughly 2 min for 2,242 files. That's not
+  host scheduling: pinning to one core (`RECOMP_GUEST_CPUS=0`) changed nothing, and
+  `RECOMP_GUEST_LOCK=1` deadlocked (0 files).
+
+The current stall (watchdog runs 9-12, `RECOMP_WATCHDOG_SECS=240`):
+- After the scan, the main thread is in D3D's Present path: game `0x002FE9EC` ->
+  `0x003A0A32` -> `0x003A0940` -> `0x003A0040` -> `0x0039E950` -> `0x0039E640`.
+  `0x0039E640` is the fence wait, `BlockOnTime(time, flags)`, spinning in the loop at
+  `0x0039E740`.
+- The D3D device is static at `0x003AAB90` (pointer at `[0x003AA3E0]`). The current fence
+  ("time") is at device+0x30, and device+0x34 points to the GPU-written completed fence at
+  `0x80001000`.
+- At the hang the current fence is 11 and the GPU-completed fence is **3**. D3D waits for 9.
+- Without `RECOMP_PB_EXEC=1` nothing executes the pushbuffer at all. With it (plus
+  `RECOMP_PGRAPH_TRAP=1`) there is 1 clear, 1 flip, 3 software-method traps (NOP data 0x09,
+  0x09, 0x28), 239 unhandled methods (140 distinct; top: 0x0100 x21, 0x0110 x11, 0x0394/0x0398
+  x8, 0x1D78/0x1D84 x4), and `USER PUT=GET=0x2A6C`. So the GPU consumed everything kicked, but
+  the completed fence stopped at 3. Frame dumps (`RECOMP_FB_DUMP`) are black.
+
+Next: find why fences 4..11 don't land. Either D3D still holds them unkicked (check
+`0x0039E590` KickOff and the `0x0039E2D0` distance check in `0x0039E640`), or the executor
+skips the semaphore releases (check `RECOMP_PB_EXEC_VERBOSE` for 0x1D6C/0x1D70 after PUT
+0x2A6C).

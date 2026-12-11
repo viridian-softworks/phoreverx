@@ -1,0 +1,5 @@
+[
+  {"start": "0x00342760", "note": "worker thread start routine (ctx1 of trampoline 0x0030EF5C), run1 ICALL miss"},
+  {"start": "0x003427D0", "note": "worker thread start routine (ctx1 of trampoline 0x0030EF5C), run1 ICALL miss"},
+  {"start": "0x003FB09C", "note": "XPP (input) section, run1 ICALL miss"}
+]
