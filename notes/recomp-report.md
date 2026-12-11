@@ -164,3 +164,28 @@ Next: find why fences 4..11 don't land. Either D3D still holds them unkicked (ch
 `0x0039E590` KickOff and the `0x0039E2D0` distance check in `0x0039E640`), or the executor
 skips the semaphore releases (check `RECOMP_PB_EXEC_VERBOSE` for 0x1D6C/0x1D70 after PUT
 0x2A6C).
+
+## Pass 4: fence stall fixed, first frames (2026-12-11)
+
+**Cause:** the executor writes `BACK_END_WRITE_SEMAPHORE_RELEASE` (0x1D70) only to an address
+the *game project* registers with `nv2a_pb_set_semaphore_target()` (`sdk/src/kernel/nv2a_backend.h`;
+nothing in the SDK calls it). We never did, so every release was dropped, the completed fence
+stayed at 3, and D3D's fence wait spun forever. Fix in `src/main.c`:
+`nv2a_pb_set_semaphore_target(0x80001000)`. That's the word device+0x34 points at, and it is
+the first contiguous allocation, so the address is stable.
+
+**Then:** DirectSound crashed with an access violation in its DSP effects-image download
+(`0x003B18FA` -> `0x003B63B4`, garbage pointer `0x8B0C246C` from the zeroed APU aperture).
+`RECOMP_AC97_READY=1` (emulated APU) fixes it.
+
+**Now (run16, no env overrides, 220 s):** the "Now Loading" screen, then "Presented by SEGA",
+then the Sofdec/ADX splash, all rendered correctly (frame dumps in `notes/logs/fb/`).
+It reaches 912 flips at about 6-14 fps. The main thread is in the game's frame-pacing wait
+(`0x003420D2`), so it's running, just slow. The executor reports 148 distinct unhandled methods.
+
+`src/main.c` defaults are now: `RECOMP_ETH_LINK=0 RECOMP_VBLANK=paced RECOMP_TITLE_KEVENTS=1
+RECOMP_PB_EXEC=1 RECOMP_PGRAPH_TRAP=1 RECOMP_AC97_READY=1`.
+
+Open issues: low frame rate (software rasteriser plus one core burned by the file worker's
+yield loop); the 2-minute disc scan; no window yet (`RECOMP_FB_WINDOW` or
+`RECOMP_D3D_PRESENT` not tried).

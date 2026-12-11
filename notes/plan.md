@@ -75,18 +75,18 @@ Run from `sdk/`, in order:
 Fixes go in `src/recomp/recomp_manual.c` (function overrides, registered in the
 manual lookup table) or in the dispatch table. Log every fix in `notes/` with the reason.
 
-Run from the repo root with `RECOMP_ETH_LINK=0`, `RECOMP_VBLANK=paced` and
-`RECOMP_TITLE_KEVENTS=1` (why: `notes/recomp-report.md`, pass 2). Seeds from observed ICALL
+Run from the repo root. `src/main.c` sets the runtime switches PSO needs as defaults
+(why: `notes/recomp-report.md`, passes 2-4). Seeds from observed ICALL
 misses go in `config/seed_functions.json`.
 
 Checkpoints:
-- [ ] Reaches `main`
+- [x] Reaches `main`
 - [ ] Gets past Xbox Live startup. Run with `RECOMP_ETH_LINK=0` for now. Build the
       `XOnlineStartup` override so it can later become a fake "signed in" path, not just
       "network unavailable".
-- [ ] D3D device created
-- [ ] First file read from disc
-- [ ] First frame presented (anything on screen)
+- [x] D3D device created
+- [x] First file read from disc
+- [x] First frame presented (anything on screen): Now Loading, SEGA, Sofdec/ADX logos (2026-12-11)
 
 ### 6. Title screen
 - [ ] Fix textures / render states until it matches xemu.

@@ -310,12 +310,19 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      *   RECOMP_ETH_LINK=0       no cable, so XNet's DHCP doesn't wait out a timeout
      *   RECOMP_VBLANK=paced     60 Hz vblank; the vblank thread (0x00342760) waits on it
      *   RECOMP_TITLE_KEVENTS=1  D3D builds its vblank KEVENT by hand; without this
-     *                           every wait on it fails at once and the frame threads spin */
+     *                           every wait on it fails at once and the frame threads spin
+     *   RECOMP_PB_EXEC=1        run the pushbuffer, so fences retire and frames draw
+     *   RECOMP_PGRAPH_TRAP=1    deliver D3D's software methods to its graphics ISR
+     *   RECOMP_AC97_READY=1     emulated APU; DirectSound's effects-image download
+     *                           (0x003B18FA) faults on the zeroed aperture without it */
     {
         static const char *const defaults[][2] = {
             { "RECOMP_ETH_LINK", "0" },
             { "RECOMP_VBLANK", "paced" },
             { "RECOMP_TITLE_KEVENTS", "1" },
+            { "RECOMP_PB_EXEC", "1" },
+            { "RECOMP_PGRAPH_TRAP", "1" },
+            { "RECOMP_AC97_READY", "1" },
         };
         size_t i;
         for (i = 0; i < sizeof(defaults) / sizeof(defaults[0]); i++)
@@ -428,6 +435,17 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      * silently inert, and the one diagnostic that tells a hang from slowness
      * does nothing while appearing to be set. */
     xbox_WatchdogStart();
+
+    /* Where the pushbuffer executor writes BACK_END_WRITE_SEMAPHORE_RELEASE.
+     * PSO's D3D (XDK 4831) keeps the device statically at 0x003AAB90; device+0x30
+     * is the newest fence and device+0x34 points at the GPU-written completed
+     * fence, which is the first contiguous allocation (0x80001000). Without this
+     * the executor drops every release and D3D's fence wait (0x0039E640) spins
+     * forever in Present. */
+    {
+        extern void nv2a_pb_set_semaphore_target(uint32_t guest_va);
+        nv2a_pb_set_semaphore_target(0x80001000u);
+    }
 
     /* Step 7: Call the recompiled entry point */
     printf("\nStarting game...\n");
