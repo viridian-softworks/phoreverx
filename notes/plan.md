@@ -90,6 +90,8 @@ Checkpoints:
 
 ### 6. Title screen
 - [ ] Fix textures / render states until it matches xemu.
+      Title screen reached and renders plausibly (2026-12-11, run17); not yet compared
+      side by side with xemu.
 - Check: title screen looks the same as in xemu, side by side.
 
 ## Out of scope for now

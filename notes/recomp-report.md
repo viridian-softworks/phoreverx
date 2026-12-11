@@ -189,3 +189,11 @@ RECOMP_PB_EXEC=1 RECOMP_PGRAPH_TRAP=1 RECOMP_AC97_READY=1`.
 Open issues: low frame rate (software rasteriser plus one core burned by the file worker's
 yield loop); the 2-minute disc scan; no window yet (`RECOMP_FB_WINDOW` or
 `RECOMP_D3D_PRESENT` not tried).
+
+## Pass 5: title screen (2026-12-11)
+
+Run17 with `RECOMP_FB_WINDOW=1` (live window) for 6 min: the title screen ("PHANTASY STAR
+ONLINE EPISODE I&II", emblem, scrolling text, PRESS START BUTTON, (c) line) appears about
+30 s after the scan and stays up for about 2.5 min. Then it cycles to what looks like an
+attract or intro sequence (dark screen with the title in text) and comes back. 1,888 flips at
+about 6.6 fps. No input has been tested yet. Frame dumps: `notes/logs/fb/run17*`.
