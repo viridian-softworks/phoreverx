@@ -1,0 +1,190 @@
+[
+ {
+  "start": "0x003CBD80",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBD8B",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBD96",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBDA1",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBDB0",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBDBB",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBDC6",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBDD1",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBDDC",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBDFD",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBE2A",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBE35",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBE40",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBE4B",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBE5A",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBE65",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBE70",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBE7B",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBE86",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBEAA",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBEB9",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBEC4",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBECF",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBEDA",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBEE5",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBEF0",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBEFB",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBF06",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBF28",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBF49",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBF6A",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBF75",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBF80",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBF8B",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBF9A",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBFA5",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBFC7",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CBFE9",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CC019",
+  "note": "XOnline API thunk"
+ },
+ {
+  "start": "0x003CCB48",
+  "note": "XOnline account/dash path"
+ },
+ {
+  "start": "0x003CCB5A",
+  "note": "XOnline account/dash path"
+ },
+ {
+  "start": "0x003CC8AF",
+  "note": "XOnline account/dash path"
+ },
+ {
+  "start": "0x003CCCBC",
+  "note": "XOnline account/dash path"
+ },
+ {
+  "start": "0x003D14D4",
+  "note": "XOnline account/dash path"
+ },
+ {
+  "start": "0x003D14FC",
+  "note": "XOnline account/dash path"
+ },
+ {
+  "start": "0x003CC157",
+  "note": "XOnline account/dash path"
+ },
+ {
+  "start": "0x003CC6C1",
+  "note": "XOnline account/dash path"
+ }
+]

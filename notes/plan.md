@@ -81,9 +81,13 @@ misses go in `config/seed_functions.json`.
 
 Checkpoints:
 - [x] Reaches `main`
-- [ ] Gets past Xbox Live startup. Run with `RECOMP_ETH_LINK=0` for now. Build the
-      `XOnlineStartup` override so it can later become a fake "signed in" path, not just
-      "network unavailable".
+- [x] Gets past Xbox Live startup (2026-12-11, run25). Two parts:
+      dashboard version check passes with copies of `dashupdate.xbe` at
+      `private\disc\xboxdash.xbe` and `private\disc\XODash\xonlinedash.xbe`;
+      `XOnlineGetUsers` (`sub_003CD1C1`) is replaced in `src/xonline_shim.c` with one
+      fake account ("Hunter"), so PSO reaches GAME DATA / GAMERTAG select instead of
+      launching the dashboard's account signup. The recompile must pass
+      `--exclude-manual ..\src\xonline_shim.c`; sign-in for newserv goes in the same file.
 - [x] D3D device created
 - [x] First file read from disc
 - [x] First frame presented (anything on screen): Now Loading, SEGA, Sofdec/ADX logos (2026-12-11)
