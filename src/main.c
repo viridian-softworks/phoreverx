@@ -314,7 +314,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      *   RECOMP_PB_EXEC=1        run the pushbuffer, so fences retire and frames draw
      *   RECOMP_PGRAPH_TRAP=1    deliver D3D's software methods to its graphics ISR
      *   RECOMP_AC97_READY=1     emulated APU; DirectSound's effects-image download
-     *                           (0x003B18FA) faults on the zeroed aperture without it */
+     *                           (0x003B18FA) faults on the zeroed aperture without it
+     *   RECOMP_USB=1            emulated USB host controllers, so XAPI finds a pad
+     *   RECOMP_KEYBOARD=1       keyboard drives pad 1 (Enter = Start, Z/X = A/B)
+     *   RECOMP_CONTIG_AVOID_IMAGE=1  keep contiguous memory out of the image's
+     *                           physical range; XPP's OHCI descriptors land at
+     *                           0x004BD000 otherwise, which the controller
+     *                           resolves to .data and the pad never enumerates */
     {
         static const char *const defaults[][2] = {
             { "RECOMP_ETH_LINK", "0" },
@@ -323,6 +329,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
             { "RECOMP_PB_EXEC", "1" },
             { "RECOMP_PGRAPH_TRAP", "1" },
             { "RECOMP_AC97_READY", "1" },
+            { "RECOMP_USB", "1" },
+            { "RECOMP_KEYBOARD", "1" },
+            { "RECOMP_CONTIG_AVOID_IMAGE", "1" },
         };
         size_t i;
         for (i = 0; i < sizeof(defaults) / sizeof(defaults[0]); i++)
@@ -374,6 +383,16 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         g_apu_state = mcpx_apu_init_standalone((uint8_t *)xbox_GetMemoryBase());
         fprintf(stderr, "[BOOT] emulated APU %s\n",
                 g_apu_state ? "up" : "FAILED to initialise");
+    }
+
+    /* Bring up the USB host controllers (the pad path). XAPI drives the OHCI
+     * registers directly, and nothing in the runtime calls this for us: without
+     * it RECOMP_USB is inert and the title enumerates no controller, so neither
+     * a real pad nor RECOMP_KEYBOARD reaches it. Does nothing unless RECOMP_USB
+     * is set; must follow xbox_MemoryLayoutInit. */
+    {
+        extern void xbox_OhciInit(void);
+        xbox_OhciInit();
     }
 
     /* Step 3: Initialize Xbox kernel */
