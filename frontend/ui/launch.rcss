@@ -1,0 +1,65 @@
+/* RmlUi has no built-in styles, so block elements are declared here. */
+div, h1, p { display: block; }
+
+body {
+    width: 100%;
+    height: 100%;
+    font-family: LatoLatin;
+    font-size: 20dp;
+    color: #d8f4ff;
+    decorator: vertical-gradient(#04101f #0b3a52);
+}
+
+#title {
+    position: absolute;
+    left: 8%;
+    top: 14%;
+}
+
+h1 {
+    font-size: 48dp;
+    font-weight: bold;
+    letter-spacing: 4dp;
+    font-effect: glow(0dp 8dp #21b6e880);
+}
+
+p {
+    margin-top: 6dp;
+    font-size: 22dp;
+    color: #7fd0e8;
+}
+
+#menu {
+    position: absolute;
+    left: 8%;
+    top: 42%;
+    width: 340dp;
+}
+
+button {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    margin-bottom: 10dp;
+    padding: 12dp 20dp;
+    border-left: 4dp #21b6e840;
+    border-radius: 0dp 10dp 10dp 0dp;
+    background-color: #0a2a4080;
+    nav: vertical;
+    tab-index: auto;
+    transition: background-color padding-left 0.12s cubic-out;
+}
+
+button:focus, button:hover {
+    padding-left: 32dp;
+    border-left-color: #ffb347;
+    background-color: #1b6f93c0;
+}
+
+#status {
+    position: absolute;
+    left: 8%;
+    bottom: 6%;
+    font-size: 16dp;
+    color: #7fd0e8;
+}

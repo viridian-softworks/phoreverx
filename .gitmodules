@@ -1,3 +1,9 @@
 [submodule "sdk"]
 	path = sdk
 	url = https://github.com/sp00nznet/xboxrecomp
+[submodule "extern/RmlUi"]
+	path = extern/RmlUi
+	url = https://github.com/mikke89/RmlUi
+[submodule "extern/freetype"]
+	path = extern/freetype
+	url = https://github.com/freetype/freetype

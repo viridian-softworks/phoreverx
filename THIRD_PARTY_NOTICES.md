@@ -5,6 +5,9 @@
 | `sdk/` (submodule) | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) v0.19.0 | MIT. Its audio code (`src/apu/`) and `src/nv2a/nv2a_regs.h` come from xemu and are LGPL-2.1-or-later; see `sdk/NOTICE` and `sdk/LICENSES/`. |
 | `src/nv2a_d3d11_backend.c` | Direct3D 11 renderer from [Nightfire-Recomp](https://github.com/stefredcore/Nightfire-Recomp) at `ca8b34ac`, changed as its header says | MIT, (c) 2026 stefredcore |
 | `patches/sdk-local.patch` | The renderer interface changes in `src/kernel/nv2a_*`, from [stefredcore/xboxrecomp](https://github.com/stefredcore/xboxrecomp) at `ae477a43` | MIT, (c) 2026 sp00nz |
+| `cmake/zig-windows.cmake` | Zig toolchain file from Nightfire-Recomp at `ca8b34ac`, with C++ added | MIT, (c) 2026 stefredcore |
+| `extern/RmlUi/` (submodule) | [RmlUi](https://github.com/mikke89/RmlUi) 6.3, the frontend's UI library | MIT; see its `LICENSE.txt` and the third-party list in its `readme.md`. The frontend uses its Lato fonts, which are under the SIL Open Font License (`Samples/assets/LICENSE.txt`). |
+| `extern/freetype/` (submodule) | [FreeType](https://freetype.org) 2.14.3, font rendering for RmlUi | FreeType License (`docs/FTL.TXT`). Portions of this software are copyright (c) 2026 The FreeType Project (https://freetype.org). All rights reserved. |
 
 ## Nightfire-Recomp
 

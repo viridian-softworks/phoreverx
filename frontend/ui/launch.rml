@@ -1,0 +1,19 @@
+<rml>
+<head>
+    <title>Phantasy Star Online</title>
+    <link type="text/rcss" href="launch.rcss"/>
+</head>
+<body>
+    <div id="title">
+        <h1>PHANTASY STAR ONLINE</h1>
+        <p>Episode I &amp; II</p>
+    </div>
+    <div id="menu">
+        <button id="play" autofocus>Play</button>
+        <button id="settings">Settings</button>
+        <button id="controls">Controls</button>
+        <button id="quit">Quit</button>
+    </div>
+    <div id="status">Ready</div>
+</body>
+</rml>

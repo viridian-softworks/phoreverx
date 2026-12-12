@@ -169,6 +169,18 @@ Found by reading the code on 2026-12-12; apart from the player's layout, nothing
 - newserv's `system/client-functions` has Xbox patches with addresses for our build. Its `$warp`, `$next` and
   `$infhp` commands need a connection to its server.
 
+### Notes: custom frontend
+One RmlUi frontend, drawn with D3D11 in the game's own window: the launch screen and the in-game menu are
+the same screens. It sits in `frontend/` and builds without the SDK or any game code. The in-game menu blocks
+the game's input but doesn't pause it, and going back to the launch screen restarts the program.
+- [x] RmlUi builds with Zig and Visual Studio and draws the same picture (`frontend/frontend_test.cpp`,
+      2026-12-12). A clean Zig build took 32 s, plus about a minute the first time Zig runs on a PC.
+- [ ] Our own window and D3D11 swap chain, open from startup, and a `pso.ini` that feeds `pso_set_defaults`
+- [ ] Launch screen: Play, Settings, Controls, Quit
+- [ ] The same settings as a menu in the game
+- [ ] Rebinding, volume and live graphics changes
+- [ ] Setup app in the same style (below)
+
 ### Notes: guided setup
 The user picks their ISO and waits; the setup brings every tool it needs and builds the game on
 their PC. We never ship a prebuilt game, because it would contain PSO's translated code. The same
