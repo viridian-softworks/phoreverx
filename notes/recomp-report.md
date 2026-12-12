@@ -384,3 +384,23 @@ combiner left specular out. The executor still has no specular, which would matt
 
 **Forest 1 reached:** through the Ragol teleporter on Pioneer 2, at about 30 fps. Nothing there has been
 tested beyond arriving.
+
+## Pass 12: functions only found in data tables (2026-12-12)
+
+Pass 10's scan covered addresses written in code. This one looked at every aligned 4-byte value in the XBE that
+points into code but has no generated function. It kept those that start a 16-byte block after padding or a
+return, decode cleanly, and sit next to known functions in the table. That left nine, all in tables of otherwise known functions.
+Calling a missing function does nothing except log `[ICALL] Failed`.
+
+| Function | Table | Strings beside the table |
+|---|---|---|
+| `0x000538F0` | `0x0048FA18` | `TBoss2DeRolLe` |
+| `0x000609B0` | `0x0048DE98` | `TEffVoloptLaser`, `TEffVoloptCageLaser` |
+| `0x001076A0` | `0x004705DC` | `bm_ene_df3_dimed...` |
+| `0x001F1E90` | `0x0044F348` | `TPhotonGolla` |
+| `0x0020EC30` | `0x0044E9C0` (3 uses) | none; it just returns 0 |
+| `0x00027490`, `0x00027B60`, `0x000280D0`, `0x000284F0` | `0x0057EBD0`-`0x0057ECB0` | none |
+
+They're in `config/seed_functions.json`. No other function's code changed. Eleven dispatch entries went away: all
+were jump tables or the middle of functions, misread as functions. None of the nine has been seen running
+yet. The scan skips unaligned pointers and functions with no known neighbours, so keep checking logs.

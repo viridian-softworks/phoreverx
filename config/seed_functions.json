@@ -4,5 +4,14 @@
   {"start": "0x003FB09C", "note": "XPP (input) section, run1 ICALL miss"},
   {"start": "0x00222AD0", "note": "class name for <name job>/<hero job> in dialogue; address loaded into a register at 0x00222F11, pass 10 ICALL miss"},
   {"start": "0x001FF8C0", "note": "callback stored at 0x0020A71F; found by a static scan in pass 10, not yet seen called"},
-  {"start": "0x001511E0", "observed": true, "note": "drawing callback passed at 0x00150FB8; found by a static scan in pass 10, not yet seen called. observed only makes the sweep trust it: it misreads the jump table in front as code"}
+  {"start": "0x001511E0", "observed": true, "note": "drawing callback passed at 0x00150FB8; found by a static scan in pass 10, not yet seen called. observed only makes the sweep trust it: it misreads the jump table in front as code"},
+  {"start": "0x00027490", "observed": true, "note": "table at 0x0057EBD0; found by a scan of data tables in pass 12, not yet seen called"},
+  {"start": "0x00027B60", "observed": true, "note": "table at 0x0057EC20; found by a scan of data tables in pass 12, not yet seen called"},
+  {"start": "0x000280D0", "observed": true, "note": "table at 0x0057EC78; found by a scan of data tables in pass 12, not yet seen called"},
+  {"start": "0x000284F0", "observed": true, "note": "table at 0x0057ECB0; found by a scan of data tables in pass 12, not yet seen called"},
+  {"start": "0x000538F0", "observed": true, "note": "vtable entry at 0x0048FA18, beside TBoss2DeRolLe's strings; found by a scan of data tables in pass 12, not yet seen called"},
+  {"start": "0x000609B0", "observed": true, "note": "vtable entry at 0x0048DE98, beside TEffVoloptLaser's strings; found by a scan of data tables in pass 12, not yet seen called"},
+  {"start": "0x001076A0", "observed": true, "note": "vtable entry at 0x004705DC, beside bm_ene_df3_dimed; found by a scan of data tables in pass 12, not yet seen called"},
+  {"start": "0x001F1E90", "observed": true, "note": "vtable entry at 0x0044F348, beside TPhotonGolla's strings; found by a scan of data tables in pass 12, not yet seen called"},
+  {"start": "0x0020EC30", "observed": true, "note": "vtable entry at 0x0044E9C0, 3 references; returns 0; found by a scan of data tables in pass 12, not yet seen called"}
 ]
