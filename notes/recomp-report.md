@@ -293,3 +293,21 @@ Cause not found. That code relies on `cli`/`sti`, which are no-ops here.
 leave the run in the menus. `map_city` appears 20 times in the log from boot's file listing alone, and
 more only once the city loads. An earlier check of eight boots to Tyrell didn't look, and its logs show
 none of the eight got there.
+
+## Pass 9: 30 fps lock (2026-12-11)
+
+**Cause of the double speed.** PSO seems to move the game forward a fixed step per frame, not by the clock
+(inferred from the speed-up, not traced). It relies on D3D to hold each swap for two vblanks (30 fps). The SDK completes flips at once unless
+told not to, so the only wait left was the one-vblank wait at the end of `0x002FE9D0`, and the GPU renderer
+took the game to ~57-60 fps. The CPU rasteriser hid this by never reaching 30.
+
+**Evidence that 30 is the design speed.** All swaps ask for interval 2, from boot to the Tyrell scene. On a
+50 Hz PAL console, `0x002FEB90` turns on the game's own limiter instead, set to 2/60 s.
+
+**Fix:** `RECOMP_FLIP_PACING=1`, now a default in `src/main.c`. It holds each flip for the interval the game
+asked for. `RECOMP_FLIP_PACING=0` goes back to unlocked.
+
+**Result:** 30 fps in the title, intro movie, menus and Tyrell scene (~1,000 draws), with no hold timeouts.
+
+Don't raise the frame rate by changing the interval: it changes game speed. Going above 30 means drawing
+in-between frames in the renderer.

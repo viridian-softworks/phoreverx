@@ -325,6 +325,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      *                           CRI's ring-buffer lock is only a counter, so on
      *                           several cores a reset can land mid-decode and
      *                           hang all ADX streaming and file loads
+     *   RECOMP_FLIP_PACING=1    hold each flip for the vblanks PSO asks for, which is
+     *                           two: 30 fps. Its game speed is tied to its frame
+     *                           rate, so without this it runs at double speed
      *   RECOMP_GPU=d3d11        draw on the graphics card (nv2a_d3d11_backend.c);
      *                           cpu uses the SDK's software rasteriser */
     {
@@ -339,6 +342,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
             { "RECOMP_KEYBOARD", "1" },
             { "RECOMP_CONTIG_AVOID_IMAGE", "1" },
             { "RECOMP_GUEST_CPUS", "0" },
+            { "RECOMP_FLIP_PACING", "1" },
             { "RECOMP_GPU", "d3d11" },
         };
         size_t i;
