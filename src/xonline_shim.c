@@ -1,11 +1,11 @@
 /**
  * XOnline shim: hand-written replacements for PSO's Xbox Live library code.
  *
- * Each function here is a replacement in the --exclude-manual sense: the
- * recompiler is pointed at this file, skips generating any sub_X defined
- * below, and every caller (direct calls and the dispatch table) reaches
- * this version instead. Adding or removing a function here needs a
- * recompile pass, not just a build.
+ * Each function here is a replacement: its address is listed in
+ * config/manual_functions.json, so the recompiler skips generating it and
+ * every caller (direct calls and the dispatch table) reaches this version
+ * instead. Adding or removing a function here means updating that list and
+ * running a recompile pass, not just a build.
  */
 
 #include <stdio.h>

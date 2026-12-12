@@ -262,7 +262,7 @@ where the GPU is right: the CPU ignores polygon offset, which gave them a checke
 `sub_00344500` again, with `RECOMP_GUEST_CPUS=0` on. Pinning to one core only makes the race rare:
 Windows can still switch threads mid-decode. Pass 8 fixes it.
 
-Not done: specular, and fog on fixed-function geometry (both belong in the executor's lighting code).
+Not done: specular, and fog on fixed-function geometry (see pass 11).
 
 ## Pass 8: a real lock for CRI's audio (2026-12-11)
 
@@ -311,3 +311,76 @@ asked for. `RECOMP_FLIP_PACING=0` goes back to unlocked.
 
 Don't raise the frame rate by changing the interval: it changes game speed. Going above 30 means drawing
 in-between frames in the renderer.
+
+## Pass 10: startup crashes, missing functions, build times (2026-12-12)
+
+**Files loaded without their last part.** PSO loads a file's whole sectors, then the last partial sector as
+a second load. CRI's "lock" doesn't lock here (pass 8), and three places were still open to the audio tick:
+
+1. The nested lock (`0x003444D0` / `0x003444F0`) skips locking when another thread holds it.
+2. `ADXF_GetStat` (`0x00341A70`) could say "done" while the tick was still finishing the load.
+3. `ADXF_ReadNw32` (`0x003415D0`) stores its buffer handle after starting the load. If the tick finished
+   first, the handle was never cleared and the second load was refused, but the status still said "done".
+
+The game then read past the end of a short file and crashed in `sub_0016C320` or `sub_003138C3`.
+Fix: all four functions are wrapped in `src/recomp_manual.c` and run under the real lock. They are called
+directly, so this needs the new recompile command (plan, step 3).
+
+| 8 copies on one core, 30 s each | Crashes |
+|---|---|
+| Before | 8 of 16 |
+| 1 fixed | 6 of 48 |
+| 1 and 2 fixed | 6 of 96 |
+| All fixed (scratch build) | 0 of 96 |
+| All fixed (repo build) | 0 of 24 |
+| Repo build plus the new functions below | 0 of 24 |
+
+**USB crash in XPP.** A separate bug. XPP waits 50 ms for a pad transfer, then cancels it without checking
+whether it has already finished, and walks freed descriptors. Fix: `ke_wait_single()` in
+`src/recomp_manual.c` gives that one wait two seconds. With forced stalls, 20 boots each: 9 cancels
+without the fix, no cancels and no crashes with it.
+
+**"Are you Nort, the ?"** The function that prints the class name (`0x00222AD0`) was never generated, so the
+call did nothing (`[ICALL] Failed to resolve VA 0x00222AD0`). Its address is only ever loaded into a
+register, which the disassembler missed. A scan of the code for the same pattern found two more:
+`0x001FF8C0` and `0x001511E0`. All three are in `config/seed_functions.json`. The scan only covers addresses
+written in code, not ones in data tables, so keep checking logs for `[ICALL] Failed`.
+
+**Pioneer 2 reached.** Title, menus, Tyrell scene, the office teleporter and the Pioneer 2 arrival area all
+work at about 30 fps, up to about 4,300 draws.
+
+**Disc scan.** The 2 minutes in pass 3 came from logging through a pipe. Logging straight to a file, all
+2,242 files are scanned within 6 s.
+
+**Faster builds.**
+- Recompile: most of the time went on decoding the same functions again at every branch. The SDK had a
+  cache for this, switched off; it is now on (`translator.py`, in `patches/sdk-local.patch`). About 15 min
+  became 2 to 3 min, with identical output. The whole pipeline takes about 5 min 40 s.
+- Visual Studio: `/MP` in `CMakeLists.txt`. 5 min 12 s became about 1 min 30 s.
+
+**Zig.** PSO builds with Zig 0.16.0 in 45 s and plays to the Tyrell scene; 8 stress boots, no crashes. It
+used Nightfire-Recomp's `zig-windows.cmake` from outside the repo, so that file still has to be added with the
+installer. Two fixes were needed: a missing declaration in `src/main.c`, and the library name
+`d3dcompiler_47` in two SDK CMake files. Building every target still fails on three SDK test programs with the
+old name, so build only `pso_recomp.exe`. Loading looked slower than with the Visual Studio build.
+
+## Pass 11: fog (2026-12-12)
+
+**Fog.** Fixed-function vertices never got a fog distance, so it was always 0 and linear fog never
+started. `fog_distance()` in the SDK's `nv2a_pb_exec.c` now works it out from the eye-space position. PSO was
+only seen using one mode: linear fog by depth.
+
+| Area | Fog ends at (eye-space units) | Visible |
+|---|---|---|
+| Tyrell's office, Pioneer 2 | 80,000 | no |
+| Forest 1 | 2,000 | yes, a light green haze |
+
+Checked by switching it on and off in the same scene: the Forest's haze grows with distance and the HUD
+doesn't change. Not compared with xemu.
+
+**Specular: nothing to do.** PSO never turns it on. D3D keeps `D3DRS_SPECULARENABLE` at `0x003AA78C`; the only
+game code that writes it directly (`sub_002FEB90`) stores 0. In every scene up to Forest 1 the final
+combiner left specular out. The executor still has no specular, which would matter only for another game.
+
+**Forest 1 reached:** through the Ragol teleporter on Pioneer 2, at about 30 fps. Nothing there has been
+tested beyond arriving.

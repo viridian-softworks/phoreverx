@@ -1,5 +1,8 @@
 [
   {"start": "0x00342760", "note": "worker thread start routine (ctx1 of trampoline 0x0030EF5C), run1 ICALL miss"},
   {"start": "0x003427D0", "note": "worker thread start routine (ctx1 of trampoline 0x0030EF5C), run1 ICALL miss"},
-  {"start": "0x003FB09C", "note": "XPP (input) section, run1 ICALL miss"}
+  {"start": "0x003FB09C", "note": "XPP (input) section, run1 ICALL miss"},
+  {"start": "0x00222AD0", "note": "class name for <name job>/<hero job> in dialogue; address loaded into a register at 0x00222F11, pass 10 ICALL miss"},
+  {"start": "0x001FF8C0", "note": "callback stored at 0x0020A71F; found by a static scan in pass 10, not yet seen called"},
+  {"start": "0x001511E0", "observed": true, "note": "drawing callback passed at 0x00150FB8; found by a static scan in pass 10, not yet seen called. observed only makes the sweep trust it: it misreads the jump table in front as code"}
 ]

@@ -51,6 +51,7 @@ file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "src/recomp/gen/*.c")
 # Core game sources
 set(GAME_SOURCES
     src/main.c
+    src/host_win32.c
     src/recomp_manual.c
     src/xonline_shim.c
     src/nv2a_d3d11_backend.c
@@ -98,7 +99,7 @@ if(MSVC)
         /LARGEADDRESSAWARE
     )
     # The generated code files can be very large. Increase object file section limit.
-    target_compile_options(${PROJECT_NAME} PRIVATE /bigobj)
+    target_compile_options(${PROJECT_NAME} PRIVATE /bigobj /MP)
 endif()
 
 # ── Game-specific additions ─────────────────────────────────────

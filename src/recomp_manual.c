@@ -21,7 +21,9 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <stddef.h>   /* ptrdiff_t */
-#include <windows.h>
+#include "platform/xbox_winnt.h"     /* SRWLOCK: windows.h, or the SDK's */
+#include "platform/win32_compat.h"  /* POSIX version of it */
+#include "gen/recomp_types.h"
 
 /* ── ICALL trace ring buffer ───────────────────────────────── */
 
@@ -45,11 +47,6 @@ extern volatile uint64_t g_icall_count;
 
 typedef void (*recomp_func_t)(void);
 
-/* ── Register state (defined in xbox_memory_layout.c) ──────── */
-
-extern uint32_t g_eax;
-extern ptrdiff_t g_xbox_mem_offset;
-
 /* ── CRI audio lock ────────────────────────────────────────── */
 
 /*
@@ -72,7 +69,7 @@ extern void sub_00342460(void);     /* tick: file and decode server */
 extern void sub_003426B0(void);     /* wait for the frame thread's callbacks */
 
 static SRWLOCK s_cri_lock = SRWLOCK_INIT;
-static __declspec(thread) int t_cri_depth;
+static RECOMP_TLS int t_cri_depth;
 
 static void cri_acquire(void)
 {
@@ -105,6 +102,59 @@ static void cri_wait_frame(void)
         AcquireSRWLockExclusive(&s_cri_lock);
         t_cri_depth = depth;
     }
+}
+
+/*
+ * The functions below are called directly, so the lookup cannot catch them. The
+ * recompiler is pointed at this file instead (--exclude-manual): it emits each
+ * one as sub_X_gen and every caller reaches the wrapper here. Adding or removing
+ * one needs a recompile pass, not just a build.
+ *
+ * All of them rely on the main thread never running while the tick is halfway
+ * through, or on the tick never finishing a load while it is being started.
+ */
+extern void sub_003444D0_gen(void);
+extern void sub_003444F0_gen(void);
+extern void sub_003415D0_gen(void);
+extern void sub_00341A70_gen(void);
+
+/* Nested lock and unlock. CRI only takes the lock when its count (0x005AC5A4) is
+ * zero, so the main thread could see the tick's count and skip the lock. */
+void sub_003444D0(void) { cri_acquire(); sub_003444D0_gen(); }
+void sub_003444F0(void) { sub_003444F0_gen(); cri_release(); }
+
+/* ADXF_ReadNw32: start loading a file. It stores the buffer handle (adxf+8)
+ * last. If the tick finished the load before that, the handle was never cleared,
+ * the next load was refused, and its status still said "done" from this one.
+ * PSO loads a file's last partial sector separately, so it got a file without
+ * its tail and crashed in 0x0016C320 or 0x003138C3. */
+void sub_003415D0(void) { cri_acquire(); sub_003415D0_gen(); cri_release(); }
+
+/* ADXF_GetStat: is the load done? The tick (0x00341860) writes the status before
+ * it moves the file position on, so only read it between ticks. */
+void sub_00341A70(void) { cri_acquire(); sub_00341A70_gen(); cri_release(); }
+
+/* ── USB pad transfer wait ─────────────────────────────────── */
+
+/*
+ * XPP sends the pad a control transfer (0x003FF7CD), waits 50 ms, and on a
+ * timeout cancels it without checking whether it has finished meanwhile. If it
+ * has, the cancel walks freed descriptors and crashes in 0x00401CC8. The
+ * emulated controller answers in a few ms, but a busy PC can delay it past
+ * 50 ms, so give this one wait two seconds.
+ */
+#define KERNEL_KE_WAIT_SINGLE   0xFE0000DCu     /* import slot 55, 0x0040449C */
+#define XPP_PAD_WAIT_RETURN     0x003FF7FAu
+
+static void ke_wait_single(void)
+{
+    uint32_t timeout = MEM32(g_esp + 20);       /* LARGE_INTEGER * */
+
+    if (MEM32(g_esp) == XPP_PAD_WAIT_RETURN && timeout) {
+        MEM32(timeout) = (uint32_t)-20000000;   /* relative, in 100 ns */
+        MEM32(timeout + 4) = 0xFFFFFFFFu;
+    }
+    recomp_lookup_kernel(KERNEL_KE_WAIT_SINGLE)();
 }
 
 /* ── Manual function overrides ─────────────────────────────── */
@@ -151,6 +201,7 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
     case 0x00342450: return cri_tick_adxt;
     case 0x00342460: return cri_tick_server;
     case 0x003426B0: return cri_wait_frame;
+    case KERNEL_KE_WAIT_SINGLE: return ke_wait_single;
     }
     return (recomp_func_t)0;
 }

@@ -1,13 +1,16 @@
 # PSO Recomp Plan
 
-Goal: boot Phantasy Star Online Episode I & II (Xbox) to the title screen as a native
-64-bit Windows executable.
-Long-term goal: fake the Xbox Live sign-in and connect to [newserv](https://github.com/fuzziqersoftware/newserv).
+Goal: Phantasy Star Online Episode I & II as a native 64-bit Windows executable that matches
+the Xbox version 1:1 offline. Everything after that is in the roadmap at the end.
+Status (2026-12-12): plays from boot through Tyrell and Pioneer 2 into Forest 1 at a locked
+30 fps. Details of every pass are in `notes/recomp-report.md`.
 
 Tool: [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) (sp00nznet). It translates the
 XBE's x86 code to C ahead of time. Only the Xbox kernel is replaced (with Win32). The
 statically linked XDK libraries (D3D8, DSOUND, XAPI, XNet, XOnline) are recompiled along with
 the game and drive emulated hardware: an NV2A pushbuffer executor, the MCPX APU and USB OHCI.
+Drawing goes through a Direct3D 11 renderer from Nightfire-Recomp (`src/nv2a_d3d11_backend.c`);
+`RECOMP_GPU=cpu` goes back to the SDK's software rasteriser.
 It reads each game's layout from the XBE, so it needs no XDK signature database.
 (We switched from XboxXBERecomp on 2026-12-10 because xboxrecomp is more mature and makes
 future ports easier.)
@@ -45,6 +48,8 @@ Each step ends with a check. Don't move on until the check passes.
 ### 2. Game repo setup
 - [x] Add xboxrecomp as `sdk/` (submodule, v0.19.0) and copy `sdk/templates/new-game` into
       this repo. Point `XBOXRECOMP_DIR` at `sdk/`.
+- [x] Local SDK edits are kept in `patches/sdk-local.patch`. After a fresh clone, run
+      `git -C sdk apply ../patches/sdk-local.patch` from the repo root.
 - [x] Game data stays in `private/disc/` (gitignored): `default.xbe` plus `dvd/`. The game
       opens `D:\dvd\...`, so `private\disc` is the D: root. Paths in `main.c` are relative
       to the working directory, so run the exe from the repo root.
@@ -56,13 +61,14 @@ Each step ends with a check. Don't move on until the check passes.
 Run from `sdk/`, in order:
 - [x] `tools.xbe_parser` (with `--json ..\private\disc\default_analysis.json`; the name
       must be `<xbe stem>_analysis.json`)
-- [x] `tools.disasm --text-only --extra-sections D3D,D3DX,DSOUND,XONLINE,XNET,PSGSFD00,PSGSFD_I,PSGSFD_B,PSGSFD_P,XPP`
+- [x] `tools.disasm --text-only --extra-sections D3D,D3DX,DSOUND,XONLINE,XNET,PSGSFD00,PSGSFD_I,PSGSFD_B,PSGSFD_P,XPP --seed-functions ..\config\seed_functions.json`
       (without the extra sections every XDK function becomes a no-op stub)
 - [x] `tools.func_id`
 - [x] `tools.abi_analysis` (don't skip)
 - [ ] Optional: Ghidra naming (`run_ghidra.sh`, then `merge_names.py --apply`)
-- [x] `tools.recomp --all --split 250 --gen-dir <repo>\src\recomp\gen`
-      (`--split 1000` can run out of memory)
+- [x] `tools.recomp --all --split 250 --gen-dir ..\src\recomp\gen --exclude-manual ..\src\recomp_manual.c --manual-functions ..\config\manual_functions.json`
+      (`--split 1000` can run out of memory. `--exclude-manual` takes one file, so functions
+      replaced in any other file, like `xonline_shim.c`, are listed in `manual_functions.json`)
 - [x] Record the XDK version that `xbe_parser` reports, and anything `func_id` or `recomp`
       can't resolve, in `notes/`. (See `notes/recomp-report.md`.)
 - Check: the `recomp_*.c` files are generated and the reports are written down.
@@ -72,11 +78,11 @@ Run from `sdk/`, in order:
 - Check: `build\Release\<project>.exe` is produced (crashing on launch is expected).
 
 ### 5. Boot loop (run → trap/crash → fix → repeat)
-Fixes go in `src/recomp/recomp_manual.c` (function overrides, registered in the
+Fixes go in `src/recomp_manual.c` (function overrides, registered in the
 manual lookup table) or in the dispatch table. Log every fix in `notes/` with the reason.
 
 Run from the repo root. `src/main.c` sets the runtime switches PSO needs as defaults
-(why: `notes/recomp-report.md`, passes 2-4). Seeds from observed ICALL
+(why: `notes/recomp-report.md`). Seeds from observed ICALL
 misses go in `config/seed_functions.json`.
 
 Checkpoints:
@@ -86,8 +92,8 @@ Checkpoints:
       `private\disc\xboxdash.xbe` and `private\disc\XODash\xonlinedash.xbe`;
       `XOnlineGetUsers` (`sub_003CD1C1`) is replaced in `src/xonline_shim.c` with one
       fake account ("Hunter"), so PSO reaches GAME DATA / GAMERTAG select instead of
-      launching the dashboard's account signup. The recompile must pass
-      `--exclude-manual ..\src\xonline_shim.c`; sign-in for newserv goes in the same file.
+      launching the dashboard's account signup. The function must stay listed in
+      `config/manual_functions.json`; sign-in for newserv goes in the same file.
 - [x] D3D device created
 - [x] First file read from disc
 - [x] First frame presented (anything on screen): Now Loading, SEGA, Sofdec/ADX logos (2026-12-11)
@@ -98,12 +104,99 @@ Checkpoints:
       side by side with xemu.
 - Check: title screen looks the same as in xemu, side by side.
 
-## Out of scope for now
-Audio correctness, input, save data, and online play. Online play is the long-term goal,
-covered below.
+### 7. Playable offline
+- [x] USB pad and keyboard input
+- [x] Menus, character creation, save and load
+- [x] Reaches the Principal Tyrell scene
+- [x] GPU renderer (pass 7)
+- [x] ADX freeze: a real lock around CRI's audio (pass 8). 12 of 14 boots reached Tyrell and none
+      froze, so this is good evidence but not proof.
+- [x] Locked to the 30 fps PSO asks for (pass 9)
+- [x] Startup crash in XPP's USB interrupt code (pass 10)
+- [x] Startup crash from files loaded without their last part (pass 10)
+- [x] Tyrell said "Are you Nort, the ?": three functions were missing from the recompile (pass 10)
+- [x] Fog on fixed-function geometry. Specular isn't needed: PSO never turns it on (pass 11)
+- [x] Disc scan at boot: about 6 s, not 2 min (pass 10)
+- [ ] Audio compared with xemu
+- [ ] Walk around Pioneer 2: reached, and the arrival area works (pass 10). Shops, the Hunter's
+      Guild, the hospital and the bank are untested.
+- Check: finish a Forest run, from Pioneer 2 and back, without a crash or freeze.
 
-## Later: online via newserv
-newserv already handles the PSO Xbox login (commands `DB`, `9A`, `9E`) and keys Xbox
+## Roadmap
+Offline parity comes first. The order within each group after that isn't settled.
+
+### Goal 1: offline parity with the Xbox version
+Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; the full
+parity checklist is still to be written.
+- [ ] Offline split-screen multiplayer, up to 4 players
+
+### Near
+- Online play through newserv (notes below)
+- High resolution
+- Widescreen
+- High frame rate by interpolation: the renderer draws in-between frames and the game keeps
+  running at 30 fps, because changing the flip interval changes game speed (pass 9)
+- Keyboard typing in every text input field, including chat
+
+### Further out
+- Custom frontend: options, profile management, control rebinding, and a guided first-time setup
+  that recompiles the game from the user's own ISO (notes below)
+- P2P online with room codes, for easy co-op with friends
+- Linux and Android (notes below)
+
+### Furthest out
+- Mod support
+
+### Notes: guided setup
+The user picks their ISO and waits; the setup brings every tool it needs and builds the game on
+their PC. We never ship a prebuilt game, because it would contain PSO's translated code. The same
+goes for game content: artwork, icons and captured shaders (`shader_cache/`).
+- Start from the installer in [Nightfire-Recomp](https://github.com/stefredcore/Nightfire-Recomp)
+  (`installer/`, MIT). It bundles Zig as the C compiler, Python with capstone, CMake and Ninja, so
+  users don't need Visual Studio.
+- Add two things [Otogi XUnchain](https://github.com/Guuzzeji/otogi-xunchain) does: take the ISO
+  directly (`sdk/tools/xiso` can unpack one) and check that it's the supported disc version.
+
+To do first:
+- [x] Build PSO with Zig: works with Nightfire's toolchain file (pass 10). Loading looked slower
+      than with Visual Studio's build; not looked into.
+- [x] Shorten the recompile: about 5 min 40 s for the whole pipeline plus 45 s to build with Zig
+      (1 min 30 s with Visual Studio). It was about 20 min plus 5 min. Otogi's whole setup takes
+      about 10 min.
+
+### Notes: Linux and Android
+The SDK already runs on Linux, ARM64 included: a POSIX version of the Win32 calls it uses
+(`sdk/src/platform/win32_compat.*`), and SDL2 for the window, input and audio. It has no Android support.
+Our kernel-layer patch, `main.c`, `recomp_manual.c`, `xonline_shim.c` and all the generated code pass a
+syntax check with GCC on x86-64 Linux (2026-12-12). Nothing has been linked or run there.
+
+Rules to keep it that way:
+- Game fixes and `main.c` use only Windows calls that `win32_compat.h` also has, and `RECOMP_TLS` for
+  thread-local variables. Code for one system goes in its own file, like `src/host_win32.c`.
+- The renderer stays behind the SDK's `Nv2aBackend` interface. High resolution needs a way to show a frame
+  without the 640x480 copy in guest memory; make that a general "present" step, not a D3D11 link to the window.
+- PSO's threads stay on one core, and our own fixes use real locks. ARM reorders memory accesses that x86
+  doesn't.
+- Keep the recompiled game code separable from the runtime, so it can become its own library.
+
+Still needed:
+- A `host_posix.c` (entry point and fault handler; example in `sdk/docs/runtime/README.md`) and CMake
+  conditions around the Windows files and libraries.
+- A POSIX version of `RECOMP_PGRAPH_TRAP`, which is an empty stub off Windows. The title sequence runs without
+  it, but PSO hangs on a black screen after Start (2026-12-12): it locks a texture the GPU hasn't finished with,
+  and D3D (`sub_0039E640`) queues `NO_OPERATION` 5 and waits with no timeout for its trap handler to set an
+  event. The SDK's POSIX fault handler already emulates the AC'97 page's writes without single-stepping, so
+  PGRAPH's page could go the same way.
+- A second renderer, probably Vulkan. Ours generates HLSL and compiles it with `D3DCompile`. The SDK's
+  software rasteriser could do for a first boot.
+- ARM: the vertex worker pool in our SDK patch (`transform_span`) reads its `done` counter without a memory
+  barrier.
+
+Android: the PC builds a game pack from the user's ISO and the app imports it. Building on the phone might
+come later. Before starting a native Linux build, try the Windows build under Proton.
+
+### Notes: online via newserv
+[newserv](https://github.com/fuzziqersoftware/newserv) already handles the PSO Xbox login (commands `DB`, `9A`, `9E`) and keys Xbox
 accounts on gamertag, user ID and account ID. Approach: override XNet's Winsock-style
 functions (`socket`/`connect`/`send`/`recv`, `XNetGetTitleXnAddr`, …) and forward them to
 real Winsock. Fake the `XOnline*` sign-in with a made-up gamertag, user ID and XNADDR (the
