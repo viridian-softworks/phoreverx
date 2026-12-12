@@ -258,14 +258,38 @@ pixels that differ and writes images to `logs/compare/`. Add `RECOMP_TEX_BILINEA
 for a few dozen pixels. In the Tyrell scene the one visible difference is the glowing pillars,
 where the GPU is right: the CPU ignores polygon offset, which gave them a checkerboard pattern.
 
-**The ADX freeze is still there.** One comparison run hung going from the title to GAME DATA, in
+**The ADX freeze was still there.** One comparison run hung going from the title to GAME DATA, in
 `sub_00344500` again, with `RECOMP_GUEST_CPUS=0` on. Pinning to one core only makes the race rare:
-Windows can still switch threads mid-decode. `RECOMP_GUEST_LOCK=1` switches only at kernel calls, but
-deadlocks at boot because the game was lifted without `--back-edge-yield`. Re-lifting with it is the
-next thing to try.
-
-**Eight boots to the Tyrell scene:** seven got there; none hit the ADX freeze. The other crashed at
-startup with an access violation (reading guest `0x7FFFFF1E`) in XPP's USB interrupt code, called from
-`0x00401E01`. Cause not found. That code relies on `cli`/`sti`, which are no-ops here.
+Windows can still switch threads mid-decode. Pass 8 fixes it.
 
 Not done: specular, and fog on fixed-function geometry (both belong in the executor's lighting code).
+
+## Pass 8: a real lock for CRI's audio (2026-12-11)
+
+**Cause of the ADX freeze.** CRI's lock (`0x00342640` / `0x00342680`) only raises the caller to
+priority 15 and starts a spinning thread, so nothing else runs on the console's one CPU. The VBlank
+thread's audio tick takes no lock at all. Windows doesn't keep to those priorities, so the main
+thread could stop a stream while the tick was decoding it.
+
+**Fix,** in `src/recomp_manual.c`: one real lock around CRI's lock and the two VBlank tick callbacks
+(`0x00342450`, `0x00342460`). It's released while `0x003426B0` waits for the frame thread. All five
+are only called through pointers, so `recomp_lookup_manual()` catches them and no re-lift is needed.
+`RECOMP_GUEST_LOCK=1` was not used: it deadlocks at boot without `--back-edge-yield`, and with it could
+still switch threads mid-decode.
+
+**Tests.** A temporary counter saw about 360 collisions between the threads per run to Tyrell. On the
+final build, 12 of 14 boots reached Tyrell and none froze (normal 9 of 10, `RECOMP_GPUBE_SHADOW=1` 3 of
+4). The freeze was already rare, so this is good evidence but not proof. If it comes back, look for a
+thread in `sub_00344500`. The other two:
+- One startup crash, the known one below.
+- One run stayed on SELECT GAME MODE at ~57 fps after four `down` presses. Not known whether the game
+  or the test's scripted pad dropped them.
+
+**Open: startup crash in XPP's USB interrupt code.** Access violation reading guest `0x7FFFFF1E`,
+guest returns `0x00401E01`, `0x00401F15`, `0x004021CB`. Seen twice, once before this lock existed.
+Cause not found. That code relies on `cli`/`sti`, which are no-ops here.
+
+**Test scripts must check they reached the scene.** Presses sent before the title screen are lost and
+leave the run in the menus. `map_city` appears 20 times in the log from boot's file listing alone, and
+more only once the city loads. An earlier check of eight boots to Tyrell didn't look, and its logs show
+none of the eight got there.

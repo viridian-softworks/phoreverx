@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <stddef.h>   /* ptrdiff_t */
+#include <windows.h>
 
 /* ── ICALL trace ring buffer ───────────────────────────────── */
 
@@ -48,6 +49,63 @@ typedef void (*recomp_func_t)(void);
 
 extern uint32_t g_eax;
 extern ptrdiff_t g_xbox_mem_offset;
+
+/* ── CRI audio lock ────────────────────────────────────────── */
+
+/*
+ * CRI's lock (0x00342640 / 0x00342680) is not a lock: it raises the caller to
+ * priority 15 and starts a spinning thread, so on the console's one CPU no
+ * other thread gets to run. The VBlank thread's audio tick takes no lock at
+ * all, since it already outranks the main thread. Windows breaks both rules (it
+ * boosts a thread that wakes from a wait), so the main thread could stop a
+ * stream while the tick was decoding it. CRI's ring buffer then finds itself
+ * inconsistent and hangs in 0x00344500.
+ *
+ * Here one real lock covers CRI's lock and the two tick callbacks. CRI's own
+ * code still runs inside it: 0x0034CF10 reads the thread's priority to count
+ * how many times it holds the lock.
+ */
+extern void sub_00342640(void);     /* lock */
+extern void sub_00342680(void);     /* unlock */
+extern void sub_00342450(void);     /* tick: ADXT server */
+extern void sub_00342460(void);     /* tick: file and decode server */
+extern void sub_003426B0(void);     /* wait for the frame thread's callbacks */
+
+static SRWLOCK s_cri_lock = SRWLOCK_INIT;
+static __declspec(thread) int t_cri_depth;
+
+static void cri_acquire(void)
+{
+    if (t_cri_depth++ == 0)
+        AcquireSRWLockExclusive(&s_cri_lock);
+}
+
+static void cri_release(void)
+{
+    if (t_cri_depth > 0 && --t_cri_depth == 0)
+        ReleaseSRWLockExclusive(&s_cri_lock);
+}
+
+static void cri_lock(void)        { cri_acquire(); sub_00342640(); }
+static void cri_unlock(void)      { sub_00342680(); cri_release(); }
+static void cri_tick_adxt(void)   { cri_acquire(); sub_00342450(); cri_release(); }
+static void cri_tick_server(void) { cri_acquire(); sub_00342460(); cri_release(); }
+
+/* The frame thread may need the lock to finish, so let go of it meanwhile. */
+static void cri_wait_frame(void)
+{
+    int depth = t_cri_depth;
+
+    if (depth) {
+        t_cri_depth = 0;
+        ReleaseSRWLockExclusive(&s_cri_lock);
+    }
+    sub_003426B0();
+    if (depth) {
+        AcquireSRWLockExclusive(&s_cri_lock);
+        t_cri_depth = depth;
+    }
+}
 
 /* ── Manual function overrides ─────────────────────────────── */
 
@@ -87,15 +145,13 @@ extern ptrdiff_t g_xbox_mem_offset;
  */
 recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
 {
-    /*
-     * TODO: Add your overrides here. Examples:
-     *
-     * if (xbox_va == 0x00012345) return traced_sub_00012345;
-     * if (xbox_va == 0x00067890) return stub_00067890;
-     * if (xbox_va == 0x000ABCDE) return fixed_sub_000ABCDE;
-     */
-
-    (void)xbox_va;
+    switch (xbox_va) {
+    case 0x00342640: return cri_lock;
+    case 0x00342680: return cri_unlock;
+    case 0x00342450: return cri_tick_adxt;
+    case 0x00342460: return cri_tick_server;
+    case 0x003426B0: return cri_wait_frame;
+    }
     return (recomp_func_t)0;
 }
 
