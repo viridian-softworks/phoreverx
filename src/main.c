@@ -324,7 +324,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      *   RECOMP_GUEST_CPUS=0     title threads share one core, as on the console;
      *                           CRI's ring-buffer lock is only a counter, so on
      *                           several cores a reset can land mid-decode and
-     *                           hang all ADX streaming and file loads */
+     *                           hang all ADX streaming and file loads
+     *   RECOMP_GPU=d3d11        draw on the graphics card (nv2a_d3d11_backend.c);
+     *                           cpu uses the SDK's software rasteriser */
     {
         static const char *const defaults[][2] = {
             { "RECOMP_ETH_LINK", "0" },
@@ -337,6 +339,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
             { "RECOMP_KEYBOARD", "1" },
             { "RECOMP_CONTIG_AVOID_IMAGE", "1" },
             { "RECOMP_GUEST_CPUS", "0" },
+            { "RECOMP_GPU", "d3d11" },
         };
         size_t i;
         for (i = 0; i < sizeof(defaults) / sizeof(defaults[0]); i++)
@@ -388,6 +391,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         g_apu_state = mcpx_apu_init_standalone((uint8_t *)xbox_GetMemoryBase());
         fprintf(stderr, "[BOOT] emulated APU %s\n",
                 g_apu_state ? "up" : "FAILED to initialise");
+    }
+
+    if (strcmp(getenv("RECOMP_GPU"), "d3d11") == 0) {
+        extern void pso_gpu_backend_register(void);
+        pso_gpu_backend_register();
     }
 
     /* Bring up the USB host controllers (the pad path). XAPI drives the OHCI

@@ -9,3 +9,5 @@ out/
 *.xbe
 notes/logs/
 xbox_kernel.log
+shader_cache/
+logs/

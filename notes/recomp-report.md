@@ -212,7 +212,8 @@ Character creation, save and load work, and the game reaches the Principal Tyrel
   (`0x0034CD00`/`0x0034CD20`) is only a counter, which is safe only on one core. Inferred: the
   main thread did the reset, probably stopping the menu music.
 - Fix: `RECOMP_GUEST_CPUS=0` (title threads pinned to one core), now a default in `src/main.c`.
-  Two runs out of two got past it. It's a race, so that isn't proof.
+  Two runs out of two got past it. It's a race, so that isn't proof. **It isn't a full fix:**
+  see pass 7.
 
 **Black window in the Principal scene.** The game was rendering correctly; the window showed
 the wrong surface.
@@ -231,3 +232,40 @@ Local SDK edits (this fix and the `ohci.c` give-up deadline) are saved in
 `patches/sdk-local.patch`, made against SDK v0.19.0. After a fresh clone, from the repo root:
 `git -C sdk apply ../patches/sdk-local.patch`. After changing the SDK again, re-export with
 `git -C sdk diff --binary --output=../patches/sdk-local.patch`.
+
+## Pass 7: drawing on the GPU (2026-12-11)
+
+The SDK rasterises on the CPU, which held PSO to 10-13 fps. `src/nv2a_d3d11_backend.c`, a
+Direct3D 11 renderer taken from Nightfire-Recomp (MIT, see `THIRD_PARTY_NOTICES.md`), now draws
+instead. It's the default; `RECOMP_GPU=cpu` goes back to the SDK's rasteriser.
+
+It needs renderer-interface additions that only exist in that author's SDK fork
+(`stefredcore/xboxrecomp` at `ae477a43`). They were three-way merged into our v0.19.0 and are part of
+`patches/sdk-local.patch`. Left out: the fork's window, kernel and input changes, and its vertex
+program decoder (v0.19.0 has its own). The renderer registers `be_flip` as upstream's
+`present_sync`, so the SDK's own back-end tests still hold.
+
+| Scene | CPU | GPU |
+|---|---|---|
+| Title | ~10 fps | ~57-60 fps |
+| GAME DATA | ~12 | ~57-60 |
+| Character select (660 draws) | ~10 | ~54-60 |
+| Principal Tyrell (998 draws) | ~12 | ~55 |
+
+**Checking it against the CPU:** `RECOMP_GPUBE_SHADOW=1` draws every frame both ways, counts the
+pixels that differ and writes images to `logs/compare/`. Add `RECOMP_TEX_BILINEAR=1` and
+`RECOMP_GPUBE_MIPMAPS=0`, or texture filtering alone makes them differ. Title and menus match but
+for a few dozen pixels. In the Tyrell scene the one visible difference is the glowing pillars,
+where the GPU is right: the CPU ignores polygon offset, which gave them a checkerboard pattern.
+
+**The ADX freeze is still there.** One comparison run hung going from the title to GAME DATA, in
+`sub_00344500` again, with `RECOMP_GUEST_CPUS=0` on. Pinning to one core only makes the race rare:
+Windows can still switch threads mid-decode. `RECOMP_GUEST_LOCK=1` switches only at kernel calls, but
+deadlocks at boot because the game was lifted without `--back-edge-yield`. Re-lifting with it is the
+next thing to try.
+
+**Eight boots to the Tyrell scene:** seven got there; none hit the ADX freeze. The other crashed at
+startup with an access violation (reading guest `0x7FFFFF1E`) in XPP's USB interrupt code, called from
+`0x00401E01`. Cause not found. That code relies on `cli`/`sti`, which are no-ops here.
+
+Not done: specular, and fog on fixed-function geometry (both belong in the executor's lighting code).
