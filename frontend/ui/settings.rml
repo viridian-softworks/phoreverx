@@ -1,0 +1,24 @@
+<rml>
+<head>
+    <title>Settings</title>
+    <link type="text/rcss" href="common.rcss"/>
+    <link type="text/rcss" href="settings.rcss"/>
+</head>
+<body data-model="settings" data-class-ingame="ingame">
+    <div id="panel">
+        <h1>SETTINGS</h1>
+        <div data-for="row : rows">
+            <div class="section" data-if="row.section != ''">{{row.section}}</div>
+            <button class="row" data-event-focus="focus(it_index)" data-event-click="step(it_index, 1)">
+                <span class="label">{{row.label}}</span>
+                <span class="restart" data-if="ingame && row.restart">after restart</span>
+                <span class="arrow" data-event-click="step(it_index, 1)">&gt;</span>
+                <span class="value">{{row.value}}</span>
+                <span class="arrow" data-event-click="step(it_index, -1)">&lt;</span>
+            </button>
+        </div>
+        <button id="back" data-event-focus="focus(-1)" data-event-click="back">{{ingame ? 'Back to the game' : 'Back'}}</button>
+        <p id="help">{{help}}</p>
+    </div>
+</body>
+</rml>

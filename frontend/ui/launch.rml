@@ -1,6 +1,7 @@
 <rml>
 <head>
     <title>Phantasy Star Online</title>
+    <link type="text/rcss" href="common.rcss"/>
     <link type="text/rcss" href="launch.rcss"/>
 </head>
 <body>
@@ -10,7 +11,7 @@
     </div>
     <div id="menu">
         <button id="play" autofocus>Play</button>
-        <button id="settings" class="unavailable">Settings</button>
+        <button id="settings">Settings</button>
         <button id="controls" class="unavailable">Controls</button>
         <button id="quit">Quit</button>
     </div>

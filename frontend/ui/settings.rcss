@@ -1,0 +1,62 @@
+/* Over the game the picture shows through. */
+body.ingame {
+    decorator: none;
+    background-color: #04101fc8;
+}
+
+#panel {
+    position: absolute;
+    left: 8%;
+    top: 7%;
+    width: 760dp;
+}
+
+h1 { margin-bottom: 10dp; }
+
+.section {
+    margin: 20dp 0dp 8dp 0dp;
+    font-size: 16dp;
+    font-weight: bold;
+    letter-spacing: 2dp;
+    color: #7fd0e8;
+}
+
+.row {
+    margin-bottom: 6dp;
+    padding: 10dp 20dp;
+}
+
+/* Floated right, so the last in the row is the leftmost. */
+.arrow, .value, .restart { float: right; }
+
+.arrow {
+    width: 32dp;
+    text-align: center;
+    color: #7fd0e8;
+}
+
+.arrow:hover { color: #ffb347; }
+
+.value {
+    width: 170dp;
+    text-align: center;
+}
+
+.restart {
+    margin-left: 16dp;
+    float: none;
+    font-size: 15dp;
+    color: #ffb347;
+}
+
+#back {
+    width: 340dp;
+    margin-top: 24dp;
+}
+
+#help {
+    margin-top: 14dp;
+    min-height: 24dp;
+    font-size: 18dp;
+    color: #7fd0e8;
+}

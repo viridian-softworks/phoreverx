@@ -20,21 +20,19 @@ typedef struct WindowGame {
     int  (*copy_frame)(uint32_t *bgra);     /* GAME_W x GAME_H; 0: no picture yet */
     int  (*input)(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *result);
                                             /* 1: the message was the game's */
+    void (*block_input)(int on);            /* the screens have the input */
     void (*title)(wchar_t *out, int max);   /* asked once a second */
     void (*closing)(void);                  /* just before the process ends */
 } WindowGame;
 
 typedef struct WindowOptions {
-    int scale;                  /* times GAME_W x GAME_H, less if it won't fit */
-    int fullscreen;             /* start borderless; F11 or Alt+Enter switch */
-    int vsync;
-    int sharp;                  /* scale with hard pixels, not smoothly */
     int skip_launch;            /* start the game at once */
     const wchar_t *shot;        /* save the launch screen here, unseen, and quit */
 } WindowOptions;
 
 /* Runs the window on the calling thread until it closes or the game returns,
- * and returns the exit code. Closing it while the game runs ends the process:
+ * and returns the exit code. The display settings are settings.h's, followed as
+ * they change. Closing it while the game runs ends the process:
  * the game has no way to stop. */
 int window_main(const WindowGame *game, const WindowOptions *options);
 

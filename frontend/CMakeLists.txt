@@ -34,6 +34,7 @@ add_subdirectory("${EXTERN_DIR}/RmlUi" rmlui EXCLUDE_FROM_ALL)
 add_library(pso_frontend STATIC
     window_win32.cpp
     frontend.cpp
+    settings.c
     "${EXTERN_DIR}/RmlUi/Backends/RmlUi_Platform_Win32.cpp"
     "${EXTERN_DIR}/RmlUi/Backends/RmlUi_Renderer_DX11.cpp"
 )

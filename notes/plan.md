@@ -94,6 +94,7 @@ misses go in `config/seed_functions.json`.
 
 The game opens on our launch screen; start the exe with `--play` to skip it. `RECOMP_HEADLESS=1` runs
 without a window or launch screen. Player settings are in `pso.ini`, written on the first run.
+In the game, Esc or Back+Start opens the settings.
 
 Checkpoints:
 - [x] Reaches `main`
@@ -183,11 +184,11 @@ Found by reading the code on 2026-12-12; apart from the player's layout, nothing
 One RmlUi frontend, drawn with D3D11 in the game's own window: the launch screen and the in-game menu are
 the same screens. It sits in `frontend/` and builds without the SDK or any game code. The in-game menu blocks
 the game's input but doesn't pause it, and going back to the launch screen restarts the program.
-- [x] RmlUi builds with Zig and Visual Studio and draws the same picture (`frontend/frontend_test.cpp`,
+- [x] RmlUi builds with Zig and Visual Studio and draws the same picture (`frontend/frontend_test.c`,
       2026-12-12). A clean Zig build took 32 s, plus about a minute the first time Zig runs on a PC.
 - [x] Our own window and D3D11 swap chain, open from startup, and `pso.ini` (pass 14)
-- [ ] Launch screen: Play and Quit work; Settings and Controls are shown but not built
-- [ ] The same settings as a menu in the game
+- [x] Settings screen on the launch screen and over the game (pass 15)
+- [ ] Controls screen: shown on the launch screen but not built
 - [ ] Rebinding, volume and live graphics changes
 - [ ] Setup app in the same style (below)
 

@@ -51,7 +51,6 @@ file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "src/recomp/gen/*.c")
 # Core game sources
 set(GAME_SOURCES
     src/main.c
-    src/settings.c
     src/host_win32.c
     src/guest_frame.c
     src/recomp_manual.c

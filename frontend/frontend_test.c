@@ -15,8 +15,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
 
     (void)inst; (void)prev; (void)cmd; (void)show;
-    o.scale = 2;
-    o.vsync = 1;
     if (argc == 3 && !wcscmp(argv[1], L"--shot"))
         o.shot = argv[2];
     return window_main(NULL, &o);

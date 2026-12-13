@@ -14,7 +14,9 @@
 #include <xbox/xboxrecomp.h>
 
 #include "input/keyboard.h"
+#include "usb/usb_gamepad.h"
 #include "platform/recomp_exit_hook.h"
+#include "settings.h"
 #include "window.h"
 
 #include "guest_frame.h"
@@ -213,6 +215,10 @@ static int game_input(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *result)
     switch (m) {
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
+        /* Down already: either in the table, or pressed in the settings
+         * screen, which the game must not see. */
+        if (l & (1 << 30))
+            return m == WM_KEYDOWN;
         xbox_InputKeySet((int)w, 1);
         /* Shift, Ctrl and Alt are also their own side's key. */
         side = xbox_InputWin32SideVk((int)w, (uint32_t)l);
@@ -256,32 +262,38 @@ static int game_input(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *result)
     return 0;
 }
 
+/* The settings screen has the input: the game sees pads nobody touches. */
+static volatile LONG s_blocked;
+
+static void filter_input(int pad, XBOX_INPUT_STATE *state)
+{
+    (void)pad;
+    if (s_blocked)
+        memset(&state->Gamepad, 0, sizeof state->Gamepad);
+    else if (state->Gamepad.wButtons & XBOX_GAMEPAD_BACK)
+        state->Gamepad.wButtons &= ~XBOX_GAMEPAD_START;     /* opens the settings */
+}
+
+static void block_input(int on)
+{
+    InterlockedExchange(&s_blocked, on);
+    xbox_InputKeysClear();
+    ReleaseCapture();
+}
+
 static void game_closing(void)
 {
     recomp_exit_hook_run("window");
 }
 
-/* A switch that is on unless it starts with 0. */
-static int env_on(const char *name, int unset)
-{
-    const char *e = getenv(name);
-    return e && *e ? *e != '0' : unset;
-}
-
 static int run_window(int skip_launch)
 {
-    static const WindowGame game = { pso_boot, guest_frame_copy, game_input, guest_frame_title, game_closing };
-    const char *scale = getenv("RECOMP_WINDOW_SCALE"), *filter = getenv("RECOMP_PRESENT_FILTER");
+    static const WindowGame game = { pso_boot, guest_frame_copy, game_input, block_input, guest_frame_title, game_closing };
     WindowOptions o = { 0 };
 
-    o.scale = scale ? atoi(scale) : 2;
-    if (o.scale < 1 || o.scale > 8)
-        o.scale = 2;
-    o.fullscreen = env_on("RECOMP_FULLSCREEN", 0);
-    o.vsync = env_on("RECOMP_PRESENT_VSYNC", 1);
-    o.sharp = filter && (*filter == 'p' || *filter == 'P');
     o.skip_launch = skip_launch;
     guest_frame_enable();
+    usb_gamepad_set_filter(filter_input);
     return window_main(&game, &o);
 }
 
@@ -298,7 +310,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
 
-    pso_load_settings();
+    settings_load();
+    settings_export();
     pso_set_defaults();
 
     /* Install VEH handler (first handler in chain) */

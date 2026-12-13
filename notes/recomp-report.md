@@ -439,8 +439,8 @@ frame. It replaces the SDK's window without patching the SDK: `src/guest_frame.c
 don't define, the link fails with duplicate symbols. `RECOMP_FB_VA`, `RECOMP_FB_DUMP`, `RECOMP_D3D_PRESENT` and
 `RECOMP_CLOSE_KEEPS_RUNNING` no longer do anything; `RECOMP_FB_DUMP_FLIPS` still works.
 
-**Settings.** `src/settings.c` turns `pso.ini` into `RECOMP_*` switches. The environment wins over the file, and
-the file over `pso_set_defaults`. All of them are read once, at startup.
+**Settings.** `frontend/settings.c` turns `pso.ini` into `RECOMP_*` switches. The environment wins over the file, and
+the file over `pso_set_defaults`. See pass 15 for when changes apply.
 
 **Memory.** The SDK maps the game's memory at fixed addresses below 4 GB without holding them first, and now D3D11
 loads before that. At the launch screen nothing but Windows' own two pages was there in 3 of 3 runs (one PC, one
@@ -450,3 +450,25 @@ alternative.
 Checked: 8 boots to the title or past it with Visual Studio's build and 2 with Zig's, all at 30 fps; keyboard
 input; resizing; starting in fullscreen and leaving it with F11; closing at the launch screen, while starting and
 in the game; a headless run; a real controller (by the user). Not checked: anything past the GAME DATA menu.
+
+## Pass 15: Settings screen (2026-12-13)
+
+One screen, opened from the launch screen or over the running game (Esc, or Start while Back is held). Its rows,
+choices and help come from the table in `frontend/settings.c`, so a new setting needs only an entry there and
+code that uses it. A change is saved at once, replacing only that line of `pso.ini`. F11 and Alt+Enter change the
+Fullscreen setting, so they are remembered too.
+
+**When changes apply.** The window follows the display settings as they change. The runtime reads the others from
+the environment, which is written last when Play is chosen: changes before that reach the game, later ones wait
+for a restart.
+
+**Input.** While the screen is open the game sees pads that nobody touches, and it keeps running. After the screen
+closes, the block lasts until the pads are let go, so the game doesn't see the button that closed it. This needed
+a hook in the SDK, `usb_gamepad_set_filter` (in `patches/sdk-local.patch`). Start is also hidden from the game
+whenever Back is held.
+
+Checked at the title screen, with keyboard, mouse and a stand-in XInput DLL playing the pad: every way of opening
+and closing; Start, A and B in the screen not reaching the game, then Start working after; fullscreen and window
+size from the screen; anisotropy set before Play reaching the renderer; a hand-edited `pso.ini` keeping its other
+lines; a read-only `pso.ini` giving a message. Zig's build too. Not checked: a real controller, or the screen open
+during play.

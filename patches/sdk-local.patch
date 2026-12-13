@@ -2229,6 +2229,57 @@ index 94c6b17..6052621 100644
              continue;
          }
          if (!(enable & INTR_MIE))
+diff --git a/src/usb/usb_gamepad.c b/src/usb/usb_gamepad.c
+index 1374888..7a60a62 100644
+--- a/src/usb/usb_gamepad.c
++++ b/src/usb/usb_gamepad.c
+@@ -803,6 +803,13 @@ static void pad_movie_apply(int pad, uint8_t *out)
+     }
+ }
+ 
++static void (*s_filter)(int pad, XBOX_INPUT_STATE *state);
++
++void usb_gamepad_set_filter(void (*filter)(int pad, XBOX_INPUT_STATE *state))
++{
++    s_filter = filter;
++}
++
+ int usb_gamepad_report(int pad, uint8_t *out, int max)
+ {
+     XBOX_INPUT_STATE state;
+@@ -862,6 +869,8 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
+         return 20;
+     }
+ 
++    if (s_filter)
++        s_filter(pad, &state);
+     g = &state.Gamepad;
+     out[2] = (uint8_t)((g->wButtons & 0xFF) | synth);
+     out[3] = (uint8_t)((g->wButtons >> 8) & 0xFF);
+diff --git a/src/usb/usb_gamepad.h b/src/usb/usb_gamepad.h
+index 18291d7..aa20107 100644
+--- a/src/usb/usb_gamepad.h
++++ b/src/usb/usb_gamepad.h
+@@ -14,6 +14,7 @@
+ #define XBOX_USB_GAMEPAD_H
+ 
+ #include <stdint.h>
++#include "../input/xinput_xbox.h"
+ 
+ /* USB setup packet, as it arrives in a SETUP transfer's buffer. */
+ typedef struct {
+@@ -36,6 +37,11 @@ int usb_gamepad_control(int pad, const UsbSetup *setup, uint8_t *out, int max);
+ /* Fill in pad `pad`'s 20-byte input report. Returns the byte count written. */
+ int usb_gamepad_report(int pad, uint8_t *out, int max);
+ 
++/* Called with every host pad state before it goes in a report, for the port to
++ * change: to hold the title's input back while its own menu is up, say. On the
++ * thread that polls the pads. NULL for none. */
++void usb_gamepad_set_filter(void (*filter)(int pad, XBOX_INPUT_STATE *state));
++
+ /* The address the host assigned pad `pad` with SET_ADDRESS, 0 until it does,
+  * and whether it has been configured. */
+ uint8_t usb_gamepad_address(int pad);
 diff --git a/src/video/CMakeLists.txt b/src/video/CMakeLists.txt
 index 3fafbe7..024e20e 100644
 --- a/src/video/CMakeLists.txt

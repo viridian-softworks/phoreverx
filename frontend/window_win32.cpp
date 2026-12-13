@@ -10,13 +10,15 @@
 #include <vector>
 
 #include "frontend.h"
+#include "settings.h"
 #include "window.h"
 
 static const WindowGame *s_game;
 static HWND s_hwnd;
 static bool s_running = true;
+static bool s_ready;            /* the screens are loaded */
 static HANDLE s_thread;         /* the game, once it has been started */
-static bool s_playing;          /* it has shown a picture: the screens are gone */
+static bool s_playing;          /* it has shown a picture */
 
 static ID3D11Device *s_dev;
 static ID3D11DeviceContext *s_ctx;
@@ -26,7 +28,7 @@ static UINT s_w, s_h;           /* back buffer */
 
 static ID3D11Texture2D *s_frame;
 static ID3D11ShaderResourceView *s_srv;
-static ID3D11SamplerState *s_samp;
+static ID3D11SamplerState *s_samp[2];   /* smooth, sharp */
 static ID3D11VertexShader *s_vs;
 static ID3D11PixelShader *s_ps;
 
@@ -48,29 +50,72 @@ static int fail(const wchar_t *what)
 
 /* ── Window ────────────────────────────────────────────────── */
 
-static void toggle_fullscreen(HWND h)
+static bool setting_on(int setting)
+{
+    return *setting_value(setting) != '0';
+}
+
+/* The window's outer size for a scale, or for the largest that fits. */
+static SIZE window_size(int scale, DWORD style, UINT dpi, const RECT *work)
+{
+    for (;; scale--) {
+        RECT r = { 0, 0, MulDiv(GAME_W * scale, dpi, 96), MulDiv(GAME_H * scale, dpi, 96) };
+        AdjustWindowRectExForDpi(&r, style, FALSE, 0, dpi);
+        const SIZE s = { r.right - r.left, r.bottom - r.top };
+        if (scale <= 1 || !work || (s.cx <= work->right - work->left && s.cy <= work->bottom - work->top))
+            return s;
+    }
+}
+
+static int scale_setting()
+{
+    const int scale = atoi(setting_value(SET_WINDOW_SCALE));
+    return scale < 1 || scale > 8 ? 2 : scale;
+}
+
+/* Makes the window follow its settings. Cheap when nothing changed. */
+static void apply_settings()
 {
     static bool full;
-    static RECT saved;
-    static LONG_PTR style;
+    static int scale;           /* as last applied; the player may resize it */
+    static RECT windowed;
+    MONITORINFO mi = {};
 
-    if (!full) {
-        MONITORINFO mi = {};
-        mi.cbSize = sizeof mi;
-        if (!GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi))
-            return;
-        GetWindowRect(h, &saved);
-        style = GetWindowLongPtrW(h, GWL_STYLE);
-        SetWindowLongPtrW(h, GWL_STYLE, (style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP);
-        SetWindowPos(h, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
-                     mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
-                     SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-    } else {
-        SetWindowLongPtrW(h, GWL_STYLE, style);
-        SetWindowPos(h, nullptr, saved.left, saved.top, saved.right - saved.left, saved.bottom - saved.top,
-                     SWP_FRAMECHANGED | SWP_NOZORDER | SWP_SHOWWINDOW);
+    const bool want_full = setting_on(SET_FULLSCREEN);
+    const int want_scale = scale_setting();
+    if (!scale)
+        scale = want_scale;     /* open_window did it */
+    if (want_full == full && want_scale == scale)
+        return;
+    mi.cbSize = sizeof mi;
+    if (!GetMonitorInfoW(MonitorFromWindow(s_hwnd, MONITOR_DEFAULTTONEAREST), &mi))
+        return;
+    if (want_full && !full)
+        GetWindowRect(s_hwnd, &windowed);
+    if (want_scale != scale) {
+        if (IsZoomed(s_hwnd))
+            ShowWindow(s_hwnd, SW_RESTORE);
+        const SIZE s = window_size(want_scale, WS_OVERLAPPEDWINDOW, GetDpiForWindow(s_hwnd), &mi.rcWork);
+        windowed.left = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - s.cx) / 2;
+        windowed.top = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - s.cy) / 2;
+        windowed.right = windowed.left + s.cx;
+        windowed.bottom = windowed.top + s.cy;
     }
-    full = !full;
+    if (want_full != full) {
+        const LONG_PTR style = GetWindowLongPtrW(s_hwnd, GWL_STYLE);
+        SetWindowLongPtrW(s_hwnd, GWL_STYLE, want_full ? (style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP
+                                                       : (style & ~WS_POPUP) | WS_OVERLAPPEDWINDOW);
+    }
+    const RECT &r = want_full ? mi.rcMonitor : windowed;
+    SetWindowPos(s_hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                 SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    full = want_full;
+    scale = want_scale;
+}
+
+static void toggle_fullscreen()
+{
+    setting_change(SET_FULLSCREEN, setting_on(SET_FULLSCREEN) ? "0" : "1");
 }
 
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
@@ -91,23 +136,28 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_SYSKEYDOWN:
         if (w == VK_RETURN) {                   /* Alt+Enter, not its repeats */
             if (!(l & (1 << 30)))
-                toggle_fullscreen(h);
+                toggle_fullscreen();
             return 0;
         }
         break;
     case WM_KEYDOWN:
         if (w == VK_F11) {
             if (!(l & (1 << 30)))
-                toggle_fullscreen(h);
+                toggle_fullscreen();
+            return 0;
+        }
+        if (w == VK_ESCAPE && s_playing && !frontend_visible()) {
+            if (!(l & (1 << 30)))
+                frontend_open_settings();
             return 0;
         }
         break;
     }
-    if (s_thread) {
-        if (s_game->input(h, m, w, l, &result))
-            return result;
-    } else if (frontend_message(h, m, w, l)) {
-        return 0;
+    if (s_ready && frontend_visible()) {
+        if (frontend_message(h, m, w, l))
+            return 0;
+    } else if (s_thread && s_game->input(h, m, w, l, &result)) {
+        return result;
     }
     return DefWindowProcW(h, m, w, l);
 }
@@ -119,9 +169,8 @@ static bool open_window(const WindowOptions *o)
     const HINSTANCE inst = GetModuleHandleW(nullptr);
     /* A picture is drawn at 96 dpi whatever the monitor's, so two compare. */
     const UINT dpi = hidden ? 96 : GetDpiForSystem();
-    RECT r, work = { 0, 0, 1920, 1080 };
+    RECT work = { 0, 0, 1920, 1080 };
     WNDCLASSW wc = {};
-    int scale = o->scale;
 
     wc.lpfnWndProc = wndproc;
     wc.hInstance = inst;
@@ -130,14 +179,8 @@ static bool open_window(const WindowOptions *o)
     RegisterClassW(&wc);
 
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    for (;; scale--) {
-        r = { 0, 0, MulDiv(GAME_W * scale, dpi, 96), MulDiv(GAME_H * scale, dpi, 96) };
-        AdjustWindowRectExForDpi(&r, style, FALSE, 0, dpi);
-        if (scale <= 1 || hidden
-            || (r.right - r.left <= work.right - work.left && r.bottom - r.top <= work.bottom - work.top))
-            break;
-    }
-    const int w = r.right - r.left, h = r.bottom - r.top;
+    const SIZE size = window_size(hidden ? 2 : scale_setting(), style, dpi, hidden ? nullptr : &work);
+    const int w = size.cx, h = size.cy;
     s_hwnd = CreateWindowExW(0, wc.lpszClassName, L"Phantasy Star Online", style,
                              work.left + (work.right - work.left - w) / 2,
                              work.top + (work.bottom - work.top - h) / 2, w, h, nullptr, nullptr, inst, nullptr);
@@ -205,7 +248,7 @@ static ID3DBlob *compile(const char *entry, const char *target)
     return code;
 }
 
-static bool open_picture(bool sharp)
+static bool open_picture()
 {
     D3D11_TEXTURE2D_DESC td = {};
     D3D11_SAMPLER_DESC smp = {};
@@ -217,13 +260,15 @@ static bool open_picture(bool sharp)
     td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     td.SampleDesc.Count = 1;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    smp.Filter = sharp ? D3D11_FILTER_MIN_MAG_MIP_POINT : D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     smp.AddressU = smp.AddressV = smp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     smp.MaxLOD = D3D11_FLOAT32_MAX;
-    const bool ok = vs && ps
+    smp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    bool ok = SUCCEEDED(s_dev->CreateSamplerState(&smp, &s_samp[0]));
+    smp.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    ok = ok && vs && ps
         && SUCCEEDED(s_dev->CreateTexture2D(&td, nullptr, &s_frame))
         && SUCCEEDED(s_dev->CreateShaderResourceView(s_frame, nullptr, &s_srv))
-        && SUCCEEDED(s_dev->CreateSamplerState(&smp, &s_samp))
+        && SUCCEEDED(s_dev->CreateSamplerState(&smp, &s_samp[1]))
         && SUCCEEDED(s_dev->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &s_vs))
         && SUCCEEDED(s_dev->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &s_ps));
     drop(vs);
@@ -250,7 +295,7 @@ static void draw_picture(const uint32_t *pixels)
     s_ctx->VSSetShader(s_vs, nullptr, 0);
     s_ctx->PSSetShader(s_ps, nullptr, 0);
     s_ctx->PSSetShaderResources(0, 1, &s_srv);
-    s_ctx->PSSetSamplers(0, 1, &s_samp);
+    s_ctx->PSSetSamplers(0, 1, &s_samp[(*setting_value(SET_FILTER) | 32) == 'p']);
     s_ctx->Draw(3, 0);
 }
 
@@ -309,6 +354,7 @@ static bool start_game()
         return true;
     }
     frontend_status("Starting...");
+    settings_export();
     /* Recompiled code recurses on the native stack; the SDK's SDL window gives
      * the game 64 MB too. */
     s_thread = CreateThread(nullptr, 64u << 20, game_thread, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
@@ -321,20 +367,19 @@ int window_main(const WindowGame *game, const WindowOptions *o)
     const float no_colour[4] = { 0, 0, 0, 1 };
     DWORD titled = 0;
     int frames = 0, rc = 0;
+    bool blocked = false;
 
     s_game = game;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (!open_window(o))
         return fail(L"Could not open a window.");
-    if (!open_device() || !open_picture(o->sharp != 0))
+    if (!open_device() || !open_picture())
         return fail(L"Could not start Direct3D 11. The game needs a graphics card that supports it.");
     if (!frontend_init(s_hwnd, s_dev))
         return fail(L"Could not load the launch screen from the \"ui\" folder beside the program.");
-    if (!o->shot) {
+    s_ready = true;
+    if (!o->shot)
         ShowWindow(s_hwnd, SW_SHOW);
-        if (o->fullscreen)
-            toggle_fullscreen(s_hwnd);
-    }
     if (o->skip_launch && !start_game())
         return fail(L"Could not start the game.");
 
@@ -353,12 +398,11 @@ int window_main(const WindowGame *game, const WindowOptions *o)
             s_thread = nullptr;
             break;
         }
-        if (!s_thread) {
-            if (GetForegroundWindow() == s_hwnd)
-                frontend_poll_pads();
+        const bool held = GetForegroundWindow() == s_hwnd && frontend_poll_pads();
+        if (!s_playing) {
             switch (frontend_action()) {
             case FRONTEND_PLAY:
-                if (!start_game()) {
+                if (!s_thread && !start_game()) {
                     rc = fail(L"Could not start the game.");
                     s_running = false;
                 }
@@ -372,11 +416,20 @@ int window_main(const WindowGame *game, const WindowOptions *o)
         }
         if (!s_running)
             break;
+        if (!o->shot)
+            apply_settings();
 
         const bool picture = s_thread && s_game->copy_frame(pixels.data());
         if (picture && !s_playing) {
             s_playing = true;
-            frontend_shutdown();
+            frontend_in_game();
+        }
+        /* After a screen closes the game waits for the pads to be let go, so it
+         * doesn't see the button that closed it. */
+        const bool block = frontend_visible() || (blocked && held);
+        if (s_thread && block != blocked) {
+            s_game->block_input(block);
+            blocked = block;
         }
         if (s_thread && GetTickCount() - titled >= 1000) {
             wchar_t title[128];
@@ -397,8 +450,8 @@ int window_main(const WindowGame *game, const WindowOptions *o)
         s_ctx->ClearRenderTargetView(s_rtv, no_colour);
         if (s_playing)
             draw_picture(pixels.data());
-        else
-            frontend_draw(s_rtv, c.right, c.bottom, o->shot ? 1.0f : (float)GetDpiForWindow(s_hwnd) / 96.0f);
+        if (frontend_visible())
+            frontend_draw(s_rtv, c.right, c.bottom);
 
         /* Half a second in, the opening transition has finished. */
         if (o->shot && ++frames == 30) {
@@ -407,7 +460,8 @@ int window_main(const WindowGame *game, const WindowOptions *o)
             break;
         }
         /* Present returns at once without vsync, or when nothing is visible. */
-        if (s_chain->Present(o->vsync ? 1 : 0, 0) != S_OK || !o->vsync || o->shot)
+        const bool vsync = !o->shot && setting_on(SET_VSYNC);
+        if (s_chain->Present(vsync ? 1 : 0, 0) != S_OK || !vsync)
             Sleep(16);
     }
 
@@ -419,10 +473,12 @@ int window_main(const WindowGame *game, const WindowOptions *o)
         fflush(stderr);
         TerminateProcess(GetCurrentProcess(), (UINT)rc);
     }
+    s_ready = false;
     frontend_shutdown();
     drop(s_ps);
     drop(s_vs);
-    drop(s_samp);
+    drop(s_samp[0]);
+    drop(s_samp[1]);
     drop(s_srv);
     drop(s_frame);
     drop(s_rtv);
