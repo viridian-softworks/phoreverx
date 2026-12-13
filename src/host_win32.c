@@ -293,8 +293,6 @@ static DWORD read_pad(DWORD port, XBOX_INPUT_STATE *state)
 
         pad_pressed(pressed, p->wButtons, p->bLeftTrigger, p->bRightTrigger,
                     p->sThumbLX, p->sThumbLY, p->sThumbRX, p->sThumbRY);
-        if (p->wButtons & XINPUT_GAMEPAD_BACK)
-            pressed[PAD_CODE(CTL_START)] = 0;           /* opens the settings */
         layout_resolve(LAYOUT_PAD, pressed, in);
     }
     if (keyboard) {

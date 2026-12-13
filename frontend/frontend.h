@@ -15,7 +15,7 @@ void frontend_shutdown();
 bool frontend_message(HWND h, UINT m, WPARAM w, LPARAM l);
 
 /* Reads the pads; call once a frame while the window has the focus. They move
- * around the screens, and Back with Start opens the settings over the game.
+ * around the screens, and the Guide button opens the settings over the game.
  * True while any button is held. */
 bool frontend_poll_pads();
 

@@ -453,7 +453,7 @@ in the game; a headless run; a real controller (by the user). Not checked: anyth
 
 ## Pass 15: Settings screen (2026-12-13)
 
-One screen, opened from the launch screen or over the running game (Esc, or Start while Back is held). Its rows,
+One screen, opened from the launch screen or over the running game (Esc or the Guide button, pass 16). Its rows,
 choices and help come from the table in `frontend/settings.c`, so a new setting needs only an entry there and
 code that uses it. A change is saved at once, replacing only that line of `pso.ini`. F11 and Alt+Enter change the
 Fullscreen setting, so they are remembered too.
@@ -464,8 +464,7 @@ for a restart.
 
 **Input.** While the screen is open the game sees pads that nobody touches, and it keeps running. After the screen
 closes, the block lasts until the pads are let go, so the game doesn't see the button that closed it. This needed
-a hook in the SDK (now `usb_gamepad_set_source`, pass 16; in `patches/sdk-local.patch`). Start is also hidden from the game
-whenever Back is held.
+a hook in the SDK (now `usb_gamepad_set_source`, pass 16; in `patches/sdk-local.patch`).
 
 Checked at the title screen, with keyboard, mouse and a stand-in XInput DLL playing the pad: every way of opening
 and closing; Start, A and B in the screen not reaching the game, then Start working after; fullscreen and window
@@ -498,5 +497,8 @@ timeout, reset, reloading; Start moved to the pad's X and to the P key, in the g
 button doing nothing. A stand-in XInput DLL played the pad. Visual Studio's and Zig's builds. Not checked: a real
 controller, more than one pad.
 
-Known: opening the settings with Back+Start still gives the game the Back press. On the GAME DATA menu that goes
-back to the title screen. Esc doesn't have this.
+**Guide button.** The controller's logo button opens and closes the settings in the game. It replaced Back+Start,
+which also gave PSO the Back press. XInput reports it only through an export without a name, number 100 of
+`xinput1_4.dll`; without that, only Esc opens the settings. Windows' Game Bar and Steam can be set to react to the
+same button. Checked with the stand-in DLL; the real call works with a connected pad, but the button itself is
+not checked.
