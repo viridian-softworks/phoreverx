@@ -162,10 +162,9 @@ Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; 
 - Mod support
 
 ### Notes: test cheats and debug tools
-Found by reading the code on 2026-12-12; apart from the player's layout, nothing has been run. All of it would be off by default.
-- **Invincibility** (easiest): skip damage to the player's HP. newserv's `EnemyHPBarsXB.s` puts an enemy's
-  current HP at `+0x330` (16-bit) and max HP at `+0x2BC`. `sub_002A9B00` and `sub_002A9AC0` subtract from
-  `+0x330` too. The player (`TObjPlayer`) has the same layout, with its position as three floats at `+0x38`:
+Found by reading the code on 2026-12-12; apart from invincibility and the player's layout, nothing has been run. All of it would be off by default.
+- [x] **Invincibility:** set `RECOMP_INVINCIBLE=1` (pass 17). Current HP is at `+0x330` (16-bit) and max HP at
+  `+0x2BC`, for enemies and for the player (`TObjPlayer`), with its position as three floats at `+0x38`:
   writing that moves the player within the loaded area, which made testing pass 13 much quicker.
 - **Free camera** (most useful for checking graphics): `sub_002B7AA0` creates `TFreeCamera`. It may expect a
   controller port or input we don't provide.

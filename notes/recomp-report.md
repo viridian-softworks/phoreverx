@@ -504,3 +504,27 @@ the GAME DATA menu. A real controller works (checked by the user). The launch sc
 
 **Exit game.** The last button of the settings in the game. It asks for a second press, as unsaved progress is lost,
 then ends the program the same way closing the window does.
+
+## Pass 17: invincibility for testing (2026-12-13)
+
+`RECOMP_INVINCIBLE=1` turns it on. It's off by default and has no entry in `pso.ini` or the Settings screen. Attacks still hit
+the player and knock them down, but take no HP, so a hit at 1 HP doesn't kill.
+
+Everything that hurts the player goes through four entries of its virtual function table (`0x0044ED50`):
+
+| Entry | Function | What |
+|---|---|---|
+| `+0x50` | `0x00202230` | techniques and areas |
+| `+0x54` | `0x002A7CC0` | attacks |
+| `+0x58` | `0x002A87C0` | attacks |
+| `+0x84` | `0x002002E0` | poison |
+
+They are only reached through pointers when the target is the player, so `recomp_lookup_manual()` catches them and
+no recompile is needed. The wrapper in `recomp_manual.c` puts the HP back and clears the "dead" flag (`0x800` at
+`+0x30`), which the same functions set. It leaves healing alone, and covers every player with a controller on this
+console (`+0x328` is 1), so split-screen too. HP spent by the player's own equipment (`0x0018A270`, `0x0018CD10`,
+`0x00195220`, `0x00196680`) still counts.
+
+Checked in Forest 1 with one Rag Rappy. On: about a dozen hits with HP set to 1 and no loss, and the player still killed
+it. Off: 7 HP a hit, then death and the "return to Pioneer 2?" question. Not checked: techniques, poison,
+bosses, split-screen.

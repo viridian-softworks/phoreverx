@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <stddef.h>   /* ptrdiff_t */
+#include <stdlib.h>   /* getenv */
 #include "platform/xbox_winnt.h"     /* SRWLOCK: windows.h, or the SDK's */
 #include "platform/win32_compat.h"  /* POSIX version of it */
 #include "gen/recomp_types.h"
@@ -157,6 +158,59 @@ static void ke_wait_single(void)
     recomp_lookup_kernel(KERNEL_KE_WAIT_SINGLE)();
 }
 
+/* ── Invincibility (test cheat) ────────────────────────────── */
+
+/*
+ * RECOMP_INVINCIBLE=1: attacks and poison still hit the player and knock them
+ * down, but take no HP. Every one reaches the player (TObjPlayer) through one of
+ * four entries in its virtual function table, so wrapping those covers them all.
+ * Each can also mark the player dead; that is undone here, before the player's
+ * next update looks at it. HP spent by the player's own equipment still counts.
+ */
+extern void sub_00202230(void);     /* +0x50: techniques and areas */
+extern void sub_002A7CC0(void);     /* +0x54: attacks */
+extern void sub_002A87C0(void);     /* +0x58: attacks */
+extern void sub_002002E0(void);     /* +0x84: poison */
+
+#define PLAYER_VTABLE   0x0044ED50u
+#define PLAYER_FLAGS    0x30
+#define PLAYER_DEAD     0x800u
+#define PLAYER_CONTROL  0x328       /* 1: by a controller on this console */
+#define PLAYER_HP       0x330
+
+static int invincible(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_INVINCIBLE");
+        on = e && *e && *e != '0';
+    }
+    return on;
+}
+
+static void take_hit(recomp_func_t hit)
+{
+    uint32_t player = g_ecx;
+    int16_t hp;
+
+    if (!invincible() || MEM32(player) != PLAYER_VTABLE || MEM16(player + PLAYER_CONTROL) != 1 ||
+        (MEM32(player + PLAYER_FLAGS) & PLAYER_DEAD)) {
+        hit();
+        return;
+    }
+    hp = (int16_t)MEM16(player + PLAYER_HP);
+    hit();
+    if ((int16_t)MEM16(player + PLAYER_HP) < hp)    /* not if it healed */
+        MEM16(player + PLAYER_HP) = (uint16_t)hp;
+    MEM32(player + PLAYER_FLAGS) &= ~PLAYER_DEAD;
+}
+
+static void hit_technique(void) { take_hit(sub_00202230); }
+static void hit_attack(void)    { take_hit(sub_002A7CC0); }
+static void hit_attack2(void)   { take_hit(sub_002A87C0); }
+static void hit_poison(void)    { take_hit(sub_002002E0); }
+
 /* ── Manual function overrides ─────────────────────────────── */
 
 /*
@@ -202,6 +256,10 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
     case 0x00342460: return cri_tick_server;
     case 0x003426B0: return cri_wait_frame;
     case KERNEL_KE_WAIT_SINGLE: return ke_wait_single;
+    case 0x00202230: return hit_technique;
+    case 0x002A7CC0: return hit_attack;
+    case 0x002A87C0: return hit_attack2;
+    case 0x002002E0: return hit_poison;
     }
     return (recomp_func_t)0;
 }
