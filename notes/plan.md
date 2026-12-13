@@ -116,6 +116,7 @@ Checkpoints:
 - [x] Startup crash from files loaded without their last part (pass 10)
 - [x] Tyrell said "Are you Nort, the ?": three functions were missing from the recompile (pass 10)
 - [x] Fog on fixed-function geometry. Specular isn't needed: PSO never turns it on (pass 11)
+- [x] Butterfly wings and water effects drawn black (pass 13)
 - [x] Disc scan at boot: about 6 s, not 2 min (pass 10)
 - [ ] Audio compared with xemu
 - [ ] Walk around Pioneer 2: reached, and the arrival area works (pass 10). Shops, the Hunter's
@@ -137,6 +138,7 @@ parity checklist is still to be written.
 - High frame rate by interpolation: the renderer draws in-between frames and the game keeps
   running at 30 fps, because changing the flip interval changes game speed (pass 9)
 - Keyboard typing in every text input field, including chat
+- Test-only cheats and Sega's leftover debug tools (notes below)
 
 ### Further out
 - Custom frontend: options, profile management, control rebinding, and a guided first-time setup
@@ -146,6 +148,26 @@ parity checklist is still to be written.
 
 ### Furthest out
 - Mod support
+
+### Notes: test cheats and debug tools
+Found by reading the code on 2026-12-12; apart from the player's layout, nothing has been run. All of it would be off by default.
+- **Invincibility** (easiest): skip damage to the player's HP. newserv's `EnemyHPBarsXB.s` puts an enemy's
+  current HP at `+0x330` (16-bit) and max HP at `+0x2BC`. `sub_002A9B00` and `sub_002A9AC0` subtract from
+  `+0x330` too. The player (`TObjPlayer`) has the same layout, with its position as three floats at `+0x38`:
+  writing that moves the player within the loaded area, which made testing pass 13 much quicker.
+- **Free camera** (most useful for checking graphics): `sub_002B7AA0` creates `TFreeCamera`. It may expect a
+  controller port or input we don't provide.
+- **Other developer modes:** a table at `0x55F474` lists functions that create `TCameraEditor` (`0xB7B10`),
+  `TFogEditor` (`0x16F050`), `TLightEditor` (`0xD29B0`), `TSeqVarsEdit` (`0xD2A00`), `TSetEvtScriptTest`
+  (`0xD2A50`) and what look like object and enemy placement editors. Nothing found reads the table, so we
+  would have to start a mode ourselves.
+- **Debug text:** `sub_002F76A0` is empty but is called in about 900 places, often with a screen position in
+  `ecx` and a format string in `edx`. Filling it in could bring the text back. It also stands in for other
+  empty functions, so the calls need filtering.
+- **Debug window:** `sub_0025A9A0` creates `TWindowDebug`; its only direct caller is `sub_00257F50`.
+- **Area warp:** not looked into. `TDebugForceWarp` survives only as a name, as far as we found.
+- newserv's `system/client-functions` has Xbox patches with addresses for our build. Its `$warp`, `$next` and
+  `$infhp` commands need a connection to its server.
 
 ### Notes: guided setup
 The user picks their ISO and waits; the setup brings every tool it needs and builds the game on
@@ -205,4 +227,4 @@ Insignia.
 Open questions:
 - Where are XNet's socket functions in the XBE?
 - Does PSO find its server through XOnline matchmaking or a hardcoded hostname?
-- Which build is it: US disc `4OED` or title update `4OEU`?
+- ~~Which build is it?~~ US disc `4OED`: its memory allocator addresses match newserv's table.

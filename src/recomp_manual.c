@@ -134,6 +134,19 @@ void sub_003415D0(void) { cri_acquire(); sub_003415D0_gen(); cri_release(); }
  * it moves the file position on, so only read it between ticks. */
 void sub_00341A70(void) { cri_acquire(); sub_00341A70_gen(); cri_release(); }
 
+/* ── Model blend mode ──────────────────────────────────────── */
+
+/*
+ * Set the model renderer's blend mode (ecx: 0 opaque, 1 cut-out, 2 translucent).
+ * A bug in PSO itself, not in the recompile: 0x002FDDB0 skips a change when
+ * 0x00589B30 says the mode is already set, but 0x002FCD80 also calls this
+ * function directly, which left 0x00589B30 as it was. In a model with several
+ * parts, each cut-out part after the first was then drawn opaque: one wing of a
+ * butterfly had its black background. So this keeps 0x00589B30 right.
+ */
+extern void sub_002FDC90_gen(void);
+void sub_002FDC90(void) { MEM32(0x589B30) = g_ecx; sub_002FDC90_gen(); }
+
 /* ── USB pad transfer wait ─────────────────────────────────── */
 
 /*

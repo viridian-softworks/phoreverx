@@ -404,3 +404,24 @@ Calling a missing function does nothing except log `[ICALL] Failed`.
 They're in `config/seed_functions.json`. No other function's code changed. Eleven dispatch entries went away: all
 were jump tables or the middle of functions, misread as functions. None of the nine has been seen running
 yet. The scan skips unaligned pointers and functions with no known neighbours, so keep checking logs.
+
+## Pass 13: butterflies and water (2026-12-12)
+
+**Butterflies had one black wing.** The bug is in PSO's own code, not the recompile. The model renderer keeps its
+blend mode in `0x00589B30` so it can skip changes, but `0x002FCD80` also sets the mode directly through
+`0x002FDC90`, which doesn't update it. From a model's second cut-out part on, the renderer thought blending was
+already on and drew the part opaque, ignoring the texture's alpha. Transparent DXT1 texels are black, so a
+black box showed. `recomp_manual.c` now wraps `0x002FDC90` to keep `0x00589B30` right. This may well
+happen on a real Xbox too; not checked.
+
+**Water splashes and ripples were black.** They bend what is behind them, using a copy of the screen. Two things
+were missing from the SDK's `nv2a_pb_exec.c`:
+- The GPU's image blit (`D3DDevice_CopyRects`), which makes the copy. PSO sends one every frame in the areas
+  visited, from the 640x480 back buffer to a texture. It is done in guest memory; the new `cpu_access` callback
+  has our renderer write its surface out first and drop stale textures after.
+- Eye-linear texture coordinates (`SET_TEXGEN` `0x2400`), which place that copy on the screen. Without them the
+  ripples were sky blue.
+
+Checked in Forest 1: both wings cut out on three butterflies, and clear ripples with white foam. Still 30 fps with
+the copy each frame. Not compared with xemu. The wrapper was put into the generated code by hand; the next
+recompile does the same by itself.

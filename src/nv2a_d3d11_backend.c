@@ -3550,9 +3550,35 @@ static void be_sync(void)
         rt_complete_all();
 }
 
+/* An image blit, which the executor does in guest memory: surfaces in the range
+ * go to memory before it, and are read in again after it if it wrote there.
+ * PSO copies the 640x480 back buffer this way before it draws water effects.
+ * In shadow mode memory is the rasteriser's, and already right. */
+static void be_cpu_access(uint32_t va, uint32_t bytes, int written)
+{
+    uint32_t i;
+
+    if (!s_ready)
+        return;
+    for (i = 0; i < MAX_RT && !nv2a_backend_shadow(); i++) {
+        Rt *r = &s_rt[i];
+        if (!r->tex || r->va >= va + bytes || r->va + rt_bytes(r) <= va)
+            continue;
+        if (!written) {
+            rt_download(r);
+        } else {
+            r->frame = s_frame - 1;     /* bind reads it in again */
+            if (r == s_cur_rt)
+                s_cur_rt = NULL;
+        }
+    }
+    if (written)
+        tex_invalidate_range(va, bytes);
+}
+
 /* Vertex programs run here unless RECOMP_GPU_VSH=0 (the executor asks). */
 static const Nv2aBackend s_backend = { be_clear, be_draw, NULL, be_sync,
-                                       NV2A_BACKEND_CAP_PROGRAM };
+                                       NV2A_BACKEND_CAP_PROGRAM, be_cpu_access };
 
 void pso_gpu_backend_register(void)
 {
