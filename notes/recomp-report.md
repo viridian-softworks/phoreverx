@@ -449,4 +449,4 @@ alternative.
 
 Checked: 8 boots to the title or past it with Visual Studio's build and 2 with Zig's, all at 30 fps; keyboard
 input; resizing; starting in fullscreen and leaving it with F11; closing at the launch screen, while starting and
-in the game; a headless run. Not checked: a real controller, and anything past the GAME DATA menu.
+in the game; a headless run; a real controller (by the user). Not checked: anything past the GAME DATA menu.
