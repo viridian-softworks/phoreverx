@@ -399,20 +399,18 @@ int window_main(const WindowGame *game, const WindowOptions *o)
             break;
         }
         const bool held = GetForegroundWindow() == s_hwnd && frontend_poll_pads();
-        if (!s_playing) {
-            switch (frontend_action()) {
-            case FRONTEND_PLAY:
-                if (!s_thread && !start_game()) {
-                    rc = fail(L"Could not start the game.");
-                    s_running = false;
-                }
-                break;
-            case FRONTEND_QUIT:
+        switch (frontend_action()) {
+        case FRONTEND_PLAY:
+            if (!s_thread && !start_game()) {
+                rc = fail(L"Could not start the game.");
                 s_running = false;
-                break;
-            default:
-                break;
             }
+            break;
+        case FRONTEND_QUIT:
+            s_running = false;
+            break;
+        default:
+            break;
         }
         if (!s_running)
             break;

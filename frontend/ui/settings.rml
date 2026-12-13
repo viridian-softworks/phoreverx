@@ -19,6 +19,7 @@
         </div>
         <button id="controls" data-event-focus="focus(-1)" data-event-click="controls">Controls</button>
         <button id="back" data-event-focus="focus(-1)" data-event-click="back">{{ingame ? 'Back to the game' : 'Back'}}</button>
+        <button id="exit" data-if="ingame" data-event-focus="focus(-1)" data-event-click="exit">{{exiting ? 'Press again to exit' : 'Exit game'}}</button>
         <p id="help">{{help}}</p>
     </div>
 </body>

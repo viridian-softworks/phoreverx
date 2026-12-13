@@ -15,6 +15,7 @@
         <button id="controls">Controls</button>
         <button id="quit">Quit</button>
     </div>
+    <div id="hint">In the game, press Esc or click both sticks (L3+R3) to open the settings.</div>
     <div id="status"></div>
 </body>
 </rml>

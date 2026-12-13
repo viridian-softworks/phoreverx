@@ -500,4 +500,7 @@ controller, more than one pad.
 **L3+R3.** Clicking both sticks, in either order, opens and closes the settings in the game. Two others were tried or
 considered: Back+Start also gave PSO the Back press, which could leave a menu, and the Guide (logo) button is one
 that Steam, Android and Windows react to themselves. PSO still gets the first of the two clicks. They did nothing on
-the GAME DATA menu; not checked during play. Checked with the stand-in DLL.
+the GAME DATA menu. A real controller works (checked by the user). The launch screen says how to open the settings.
+
+**Exit game.** The last button of the settings in the game. It asks for a second press, as unsaved progress is lost,
+then ends the program the same way closing the window does.

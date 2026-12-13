@@ -116,6 +116,7 @@ struct Frontend {
     int row = -1;               /* the one with the focus */
     Rml::Element *focus = nullptr;  /* the button that has it, or had it last */
     bool ingame = false;
+    bool exiting = false;       /* Exit game has been pressed once */
 
     Rml::DataModelHandle controls_model;
     /* The layouts on the screen, from the right: a cell floats that way. With
@@ -194,13 +195,24 @@ static bool bind_settings()
     m.Bind("rows", &s_ui->rows);
     m.Bind("help", &s_ui->help);
     m.Bind("ingame", &s_ui->ingame);
+    m.Bind("exiting", &s_ui->exiting);
     m.BindEventCallback("focus", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        s_ui->exiting = false;
+        s_ui->model.DirtyVariable("exiting");
         s_ui->row = args[0].Get<int>();
         set_help(s_ui->row < 0 ? "" : g_settings[s_ui->row].help);
     });
     m.BindEventCallback("step", [](Rml::DataModelHandle, Rml::Event &event, const Rml::VariantList &args) {
         step(args[0].Get<int>(), args[1].Get<int>());
         event.StopPropagation();        /* an arrow is inside its row */
+    });
+    /* Twice, as the game loses what it has not saved. */
+    m.BindEventCallback("exit", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        if (s_ui->exiting)
+            s_action = FRONTEND_QUIT;
+        s_ui->exiting = true;
+        s_ui->model.DirtyVariable("exiting");
+        set_help("Anything you haven't saved will be lost.");
     });
     m.BindEventCallback("controls", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
         open_controls();
