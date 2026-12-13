@@ -470,5 +470,5 @@ whenever Back is held.
 Checked at the title screen, with keyboard, mouse and a stand-in XInput DLL playing the pad: every way of opening
 and closing; Start, A and B in the screen not reaching the game, then Start working after; fullscreen and window
 size from the screen; anisotropy set before Play reaching the renderer; a hand-edited `pso.ini` keeping its other
-lines; a read-only `pso.ini` giving a message. Zig's build too. Not checked: a real controller, or the screen open
-during play.
+lines; a read-only `pso.ini` giving a message. Zig's build too. A real controller works on the launch screen
+and in the game (checked by the user).
