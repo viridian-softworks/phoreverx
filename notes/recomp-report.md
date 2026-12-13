@@ -453,7 +453,7 @@ in the game; a headless run; a real controller (by the user). Not checked: anyth
 
 ## Pass 15: Settings screen (2026-12-13)
 
-One screen, opened from the launch screen or over the running game (Esc or the Guide button, pass 16). Its rows,
+One screen, opened from the launch screen or over the running game (Esc or L3+R3, pass 16). Its rows,
 choices and help come from the table in `frontend/settings.c`, so a new setting needs only an entry there and
 code that uses it. A change is saved at once, replacing only that line of `pso.ini`. F11 and Alt+Enter change the
 Fullscreen setting, so they are remembered too.
@@ -497,8 +497,7 @@ timeout, reset, reloading; Start moved to the pad's X and to the P key, in the g
 button doing nothing. A stand-in XInput DLL played the pad. Visual Studio's and Zig's builds. Not checked: a real
 controller, more than one pad.
 
-**Guide button.** The controller's logo button opens and closes the settings in the game. It replaced Back+Start,
-which also gave PSO the Back press. XInput reports it only through an export without a name, number 100 of
-`xinput1_4.dll`; without that, only Esc opens the settings. Windows' Game Bar and Steam can be set to react to the
-same button. Checked with the stand-in DLL; the real call works with a connected pad, but the button itself is
-not checked.
+**L3+R3.** Clicking both sticks, in either order, opens and closes the settings in the game. Two others were tried or
+considered: Back+Start also gave PSO the Back press, which could leave a menu, and the Guide (logo) button is one
+that Steam, Android and Windows react to themselves. PSO still gets the first of the two clicks. They did nothing on
+the GAME DATA menu; not checked during play. Checked with the stand-in DLL.

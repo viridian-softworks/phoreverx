@@ -509,30 +509,6 @@ bool frontend_message(HWND h, UINT m, WPARAM w, LPARAM l)
     return !RmlWin32::WindowProcedure(s_ui->context, s_ui->ime, h, m, w, l);
 }
 
-#define GUIDE 0x0400            /* the logo button, in wButtons */
-
-/* XInputGetState, with the Guide button if Windows will say. XInput exports the
- * one that does without a name, as number 100; SDL reads the button this way
- * too. */
-static DWORD pad_state(DWORD pad, XINPUT_STATE *state)
-{
-    struct StateEx {
-        XINPUT_STATE state;
-        DWORD reserved;
-    } ex = {};
-    typedef DWORD(WINAPI * GetStateEx)(DWORD, StateEx *);
-    static const GetStateEx get = [] {
-        const HMODULE dll = LoadLibraryW(L"xinput1_4.dll");
-        return dll ? (GetStateEx)(void *)GetProcAddress(dll, (LPCSTR)100) : nullptr;
-    }();
-
-    if (!get)
-        return XInputGetState(pad, state);
-    const DWORD result = get(pad, &ex);
-    *state = ex.state;
-    return result;
-}
-
 /* The pads as the keys RmlUi navigates with. */
 bool frontend_poll_pads()
 {
@@ -544,7 +520,6 @@ bool frontend_poll_pads()
         { XINPUT_GAMEPAD_A, Rml::Input::KI_RETURN },
         { XINPUT_GAMEPAD_START, Rml::Input::KI_RETURN },
         { XINPUT_GAMEPAD_B, Rml::Input::KI_ESCAPE },
-        { GUIDE, Rml::Input::KI_ESCAPE },
     };
     static WORD last;
     static int absent[XUSER_MAX_COUNT];
@@ -557,7 +532,7 @@ bool frontend_poll_pads()
         /* Asking for a pad that isn't there is slow: once a second or so. */
         if (absent[i] && absent[i]--)
             continue;
-        if (pad_state(i, &st) != ERROR_SUCCESS) {
+        if (XInputGetState(i, &st) != ERROR_SUCCESS) {
             absent[i] = 60;
             continue;
         }
@@ -575,6 +550,9 @@ bool frontend_poll_pads()
         if (codes[PAD_CODE(CTL_LS_UP + c)] >= PRESS_FULL / 2)
             now |= (WORD)(XINPUT_GAMEPAD_DPAD_UP << c);
     const WORD pressed = now & ~last;
+    /* Both stick clicks, in either order. */
+    const WORD chord = XINPUT_GAMEPAD_LEFT_THUMB | XINPUT_GAMEPAD_RIGHT_THUMB;
+    const bool toggle = (now & chord) == chord && (pressed & chord);
     last = now;
 
     if (s_ui->waiting >= 0) {
@@ -586,8 +564,10 @@ bool frontend_poll_pads()
         s_ui->context->ProcessKeyUp(key, 0);
     };
     if (!frontend_visible()) {
-        if (pressed & GUIDE)
+        if (toggle)
             frontend_open_settings();
+    } else if (toggle) {
+        press(Rml::Input::KI_ESCAPE);
     } else {
         for (const auto &m : map)
             if (pressed & m.button)

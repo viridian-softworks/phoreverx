@@ -94,7 +94,7 @@ misses go in `config/seed_functions.json`.
 
 The game opens on our launch screen; start the exe with `--play` to skip it. `RECOMP_HEADLESS=1` runs
 without a window or launch screen. Player settings are in `pso.ini`, written on the first run.
-In the game, Esc or the controller's Guide button opens the settings.
+In the game, Esc or L3+R3 (both stick clicks) opens the settings.
 
 Checkpoints:
 - [x] Reaches `main`
