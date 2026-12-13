@@ -66,9 +66,13 @@ Run from `sdk/`, in order:
 - [x] `tools.func_id`
 - [x] `tools.abi_analysis` (don't skip)
 - [ ] Optional: Ghidra naming (`run_ghidra.sh`, then `merge_names.py --apply`)
-- [ ] Optional: names from the GameCube decomp. From the repo root, `python tools/name_map.py <pso-decomp clone>`
-      writes `gen/names.json` and the readable `gen/vtables.txt`. Not applied to a recompile yet; to do that:
-      `merge_names.py --names-json ..\gen\names.json --apply`. Reference only: copy no source from the decomp.
+- [x] Optional: names from the GameCube decomp, applied last, just before `tools.recomp`. From the repo root,
+      `python tools/name_map.py <pso-decomp clone>` writes `gen/names.json` and the readable `gen/vtables.txt`;
+      from `sdk/`, `python tools/ghidra_naming/merge_names.py --names-json ../gen/names.json --apply`.
+      Running `tools.disasm` again drops the names. Only the names change in the generated code (checked 2026-12-13;
+      it boots to Pioneer 2). Named functions lose `sub_XXXXXXXX`, so search the code for `0xXXXXXXXX` instead.
+      `sub_` calls in `recomp_manual.c` keep working; in any other file of ours, use the new name.
+      Reference only: copy no source from the decomp.
 - [x] `tools.recomp --all --split 250 --gen-dir ..\src\recomp\gen --exclude-manual ..\src\recomp_manual.c --manual-functions ..\config\manual_functions.json`
       (`--split 1000` can run out of memory. `--exclude-manual` takes one file, so functions
       replaced in any other file, like `xonline_shim.c`, are listed in `manual_functions.json`)
