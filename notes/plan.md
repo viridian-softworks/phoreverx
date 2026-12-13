@@ -138,8 +138,8 @@ Checkpoints:
 Offline parity comes first. The order within each group after that isn't settled.
 
 ### Goal 1: offline parity with the Xbox version
-Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; the full
-parity checklist is still to be written.
+Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; the full list is in
+`notes/parity-checklist.md`.
 - [ ] Offline split-screen multiplayer, up to 4 players
 
 ### Near
@@ -149,6 +149,7 @@ parity checklist is still to be written.
 - High frame rate by interpolation: the renderer draws in-between frames and the game keeps
   running at 30 fps, because changing the flip interval changes game speed (pass 9)
 - Keyboard typing in every text input field, including chat
+- Import saves from a Memory Unit image, instead of emulating Memory Units (decided 2026-12-13)
 - Test-only cheats and Sega's leftover debug tools (notes below)
 
 ### Further out
