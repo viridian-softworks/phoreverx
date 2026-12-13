@@ -407,12 +407,16 @@ yet. The scan skips unaligned pointers and functions with no known neighbours, s
 
 ## Pass 13: butterflies and water (2026-12-12)
 
-**Butterflies had one black wing.** The bug is in PSO's own code, not the recompile. The model renderer keeps its
-blend mode in `0x00589B30` so it can skip changes, but `0x002FCD80` also sets the mode directly through
-`0x002FDC90`, which doesn't update it. From a model's second cut-out part on, the renderer thought blending was
-already on and drew the part opaque, ignoring the texture's alpha. Transparent DXT1 texels are black, so a
-black box showed. `recomp_manual.c` now wraps `0x002FDC90` to keep `0x00589B30` right. This may well
-happen on a real Xbox too; not checked.
+**Butterflies had one black wing.** The renderer ignored alpha kill (`ALPHA_KILL_ENABLE`, bit 2 of
+`SET_TEXTURE_CONTROL0`): the GPU drops any pixel whose texel has alpha 0, even with blending and the alpha test
+out of the picture. PSO turns it on for stage 0 in `0x003053D0`. `nv2a_pb_exec.c` now passes it on as
+`Nv2aBatch.alpha_kill`, and both our shader and the CPU rasteriser obey it.
+
+It showed on one wing because the game relies on it there. The model renderer keeps its blend mode in
+`0x00589B30` to skip changes, but `0x002FCD80` also sets the mode directly through `0x002FDC90`, which doesn't
+update it. So a model's second cut-out part on is drawn with blending off, on a real Xbox too, and only alpha kill
+cuts it out. The first fix wrapped `0x002FDC90` to keep `0x00589B30` right and called this a PSO bug that might
+show on a real Xbox. xemu draws both wings properly, which ruled that out; the wrapper is gone.
 
 **Water splashes and ripples were black.** They bend what is behind them, using a copy of the screen. Two things
 were missing from the SDK's `nv2a_pb_exec.c`:
@@ -423,8 +427,8 @@ were missing from the SDK's `nv2a_pb_exec.c`:
   ripples were sky blue.
 
 Checked in Forest 1: both wings cut out on three butterflies, and clear ripples with white foam. Still 30 fps with
-the copy each frame. Not compared with xemu. The wrapper was put into the generated code by hand; the next
-recompile does the same by itself.
+the copy each frame. The splashes and butterflies match xemu (checked side by side with the first
+butterfly fix; alpha kill was then checked in our build only).
 
 ## Pass 14: our own window and settings file (2026-12-12)
 

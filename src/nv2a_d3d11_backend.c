@@ -148,7 +148,7 @@ static const char s_hlsl_full[] =
 "  uint4  fin;        /* final0, final1, control, stage_program */\n"
 "  float4 fc0, fc1;   /* final_c0, final_c1 */\n"
 "  float4 fogc;       /* fog colour rgb */\n"
-"  uint4  stg;        /* clip_plane_mode, stage_valid, cube mask */\n"
+"  uint4  stg;        /* clip_plane_mode, stage_valid, cube mask, alpha kill */\n"
 "  float4 tsc[4];     /* per stage: u, v scale to [0,1] */\n"
 "};\n"
 "struct VI { float3 p : POSITION; float rhw : TEXCOORD8; float4 d0 : COLOR0; float4 d1 : COLOR1;\n"
@@ -210,6 +210,7 @@ static const char s_hlsl_full[] =
 "float4 ps(VO i) : SV_Target {\n"
 "  float4 t[4];\n"
 "  t[0] = fetch(0, i.t0); t[1] = fetch(1, i.t1); t[2] = fetch(2, i.t2); t[3] = fetch(3, i.t3);\n"
+"  [unroll] for (uint q = 0; q < 4; q++) if (((stg.w >> q) & 1) && t[q].a == 0.0) discard;\n"
 "  uint n = min(fin.z & 0xFF, 8), flags = fin.z >> 8;\n"
 "  [unroll] for (uint k = 0; k < 16; k++) R[k] = float4(0, 0, 0, 0);\n"
 "  R[3] = float4(fogc.rgb, i.fog); R[4] = i.d0; R[5] = i.d1;\n"
@@ -2478,6 +2479,7 @@ static void full_consts(const Nv2aBatch *b, FullConsts *pf, ID3D11ShaderResource
     nv2a_rc_unpack(rc->final_c1, f.fc1);
     memcpy(f.fogc, b->fog_color, sizeof f.fogc);
     f.stg[0] = b->clip_plane_mode;
+    f.stg[3] = b->alpha_kill;
     for (st = 0; st < 4; st++) {
         const Nv2aTexture *t = &b->stage[st];
         ID3D11ShaderResourceView *v;
