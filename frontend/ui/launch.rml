@@ -10,10 +10,10 @@
     </div>
     <div id="menu">
         <button id="play" autofocus>Play</button>
-        <button id="settings">Settings</button>
-        <button id="controls">Controls</button>
+        <button id="settings" class="unavailable">Settings</button>
+        <button id="controls" class="unavailable">Controls</button>
         <button id="quit">Quit</button>
     </div>
-    <div id="status">Ready</div>
+    <div id="status"></div>
 </body>
 </rml>

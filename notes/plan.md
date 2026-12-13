@@ -85,6 +85,9 @@ Run from the repo root. `src/main.c` sets the runtime switches PSO needs as defa
 (why: `notes/recomp-report.md`). Seeds from observed ICALL
 misses go in `config/seed_functions.json`.
 
+The game opens on our launch screen; start the exe with `--play` to skip it. `RECOMP_HEADLESS=1` runs
+without a window or launch screen. Player settings are in `pso.ini`, written on the first run.
+
 Checkpoints:
 - [x] Reaches `main`
 - [x] Gets past Xbox Live startup (2026-12-11, run25). Two parts:
@@ -175,8 +178,8 @@ the same screens. It sits in `frontend/` and builds without the SDK or any game 
 the game's input but doesn't pause it, and going back to the launch screen restarts the program.
 - [x] RmlUi builds with Zig and Visual Studio and draws the same picture (`frontend/frontend_test.cpp`,
       2026-12-12). A clean Zig build took 32 s, plus about a minute the first time Zig runs on a PC.
-- [ ] Our own window and D3D11 swap chain, open from startup, and a `pso.ini` that feeds `pso_set_defaults`
-- [ ] Launch screen: Play, Settings, Controls, Quit
+- [x] Our own window and D3D11 swap chain, open from startup, and `pso.ini` (pass 14)
+- [ ] Launch screen: Play and Quit work; Settings and Controls are shown but not built
 - [ ] The same settings as a menu in the game
 - [ ] Rebinding, volume and live graphics changes
 - [ ] Setup app in the same style (below)

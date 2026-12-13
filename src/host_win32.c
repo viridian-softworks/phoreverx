@@ -8,10 +8,16 @@
 #include <windows.h>
 #include <dbghelp.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <xbox/xboxrecomp.h>
 
+#include "input/keyboard.h"
+#include "platform/recomp_exit_hook.h"
+#include "window.h"
+
+#include "guest_frame.h"
 #include "host.h"
 
 /* Guest registers, for the crash report. RECOMP_TLS is not optional: see the
@@ -196,6 +202,89 @@ static LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep)
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+/* ── The window's game ─────────────────────────────────────── */
+
+/* Keys and mouse buttons go in the SDK's key table, which its keyboard pad
+ * reads, the way its own window (fb_present.c) puts them there. */
+static int game_input(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *result)
+{
+    int side, vk, down = 0;
+
+    switch (m) {
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+        xbox_InputKeySet((int)w, 1);
+        /* Shift, Ctrl and Alt are also their own side's key. */
+        side = xbox_InputWin32SideVk((int)w, (uint32_t)l);
+        if (side)
+            xbox_InputKeySet(side, 1);
+        return m == WM_KEYDOWN;         /* Windows still gets Alt+F4 */
+
+    case WM_KEYUP:
+    case WM_SYSKEYUP:
+        xbox_InputKeySet((int)w, 0);
+        side = xbox_InputWin32SideVk((int)w, (uint32_t)l);
+        if (side)
+            xbox_InputKeySet(side, 0);
+        /* With both Shifts down Windows sends one key-up, for the last. */
+        if (w == VK_SHIFT) {
+            xbox_InputKeySet(VK_LSHIFT, 0);
+            xbox_InputKeySet(VK_RSHIFT, 0);
+        }
+        return m == WM_KEYUP;
+
+    case WM_LBUTTONDOWN: case WM_LBUTTONUP:
+    case WM_RBUTTONDOWN: case WM_RBUTTONUP:
+    case WM_MBUTTONDOWN: case WM_MBUTTONUP:
+    case WM_XBUTTONDOWN: case WM_XBUTTONUP:
+        vk = xbox_InputWin32MouseVk(m, (uint32_t)w, &down);
+        if (vk)
+            xbox_InputKeySet(vk, down);
+        /* Captured while one is down, so its release outside the window
+         * still arrives. */
+        if (down)
+            SetCapture(h);
+        else if (!(w & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2)))
+            ReleaseCapture();
+        *result = m == WM_XBUTTONDOWN || m == WM_XBUTTONUP;
+        return 1;
+
+    case WM_KILLFOCUS:                  /* or a held key stays held for ever */
+        xbox_InputKeysClear();
+        return 1;
+    }
+    return 0;
+}
+
+static void game_closing(void)
+{
+    recomp_exit_hook_run("window");
+}
+
+/* A switch that is on unless it starts with 0. */
+static int env_on(const char *name, int unset)
+{
+    const char *e = getenv(name);
+    return e && *e ? *e != '0' : unset;
+}
+
+static int run_window(int skip_launch)
+{
+    static const WindowGame game = { pso_boot, guest_frame_copy, game_input, guest_frame_title, game_closing };
+    const char *scale = getenv("RECOMP_WINDOW_SCALE"), *filter = getenv("RECOMP_PRESENT_FILTER");
+    WindowOptions o = { 0 };
+
+    o.scale = scale ? atoi(scale) : 2;
+    if (o.scale < 1 || o.scale > 8)
+        o.scale = 2;
+    o.fullscreen = env_on("RECOMP_FULLSCREEN", 0);
+    o.vsync = env_on("RECOMP_PRESENT_VSYNC", 1);
+    o.sharp = filter && (*filter == 'p' || *filter == 'P');
+    o.skip_launch = skip_launch;
+    guest_frame_enable();
+    return window_main(&game, &o);
+}
+
 /* ── WinMain ───────────────────────────────────────────────── */
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
@@ -203,13 +292,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 {
     (void)hInstance;
     (void)hPrevInstance;
-    (void)lpCmdLine;
     (void)nCmdShow;
 
     /* Unbuffered output for immediate visibility during debugging */
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
 
+    pso_load_settings();
     pso_set_defaults();
 
     /* Install VEH handler (first handler in chain) */
@@ -220,7 +309,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     SymInitialize(GetCurrentProcess(), NULL, TRUE);
     AddVectoredExceptionHandler(1, veh_handler);
 
-    return pso_boot();
+    /* --play starts the game at once, without the launch screen. A headless run
+     * has neither. */
+    if (!getenv("RECOMP_FB_WINDOW"))
+        return pso_boot();
+    return run_window(strstr(lpCmdLine, "--play") != NULL);
 }
 
 /* Console entry point (for debugging -- lets you see printf output) */

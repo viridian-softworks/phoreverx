@@ -56,6 +56,14 @@ button:focus, button:hover {
     background-color: #1b6f93c0;
 }
 
+/* Not built yet: shown, but neither the pad nor the mouse can reach it. */
+button.unavailable {
+    color: #d8f4ff50;
+    tab-index: none;
+    focus: none;
+    pointer-events: none;
+}
+
 #status {
     position: absolute;
     left: 8%;

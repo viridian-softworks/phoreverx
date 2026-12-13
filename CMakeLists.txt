@@ -10,7 +10,7 @@ cmake_minimum_required(VERSION 3.20)
 #   4. Add any game-specific compile definitions or link libraries
 # ============================================================================
 
-project(pso_recomp C)
+project(pso_recomp C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -51,7 +51,9 @@ file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "src/recomp/gen/*.c")
 # Core game sources
 set(GAME_SOURCES
     src/main.c
+    src/settings.c
     src/host_win32.c
+    src/guest_frame.c
     src/recomp_manual.c
     src/xonline_shim.c
     src/nv2a_d3d11_backend.c
@@ -74,11 +76,17 @@ add_executable(${PROJECT_NAME} WIN32
 # Link against the xboxrecomp umbrella target (all 6 runtime libraries)
 target_link_libraries(${PROJECT_NAME} PRIVATE xboxrecomp)
 
+# The window and its launch screen (RmlUi), with the screens beside the exe
+add_subdirectory(frontend)
+target_link_libraries(${PROJECT_NAME} PRIVATE pso_frontend)
+pso_stage_ui(${PROJECT_NAME})
+
 # Include paths for generated recomp headers
 target_include_directories(${PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/recomp
     ${XBOXRECOMP_DIR}/include
+    ${XBOXRECOMP_DIR}/src      # guest_frame.c
 )
 
 # Windows SDK libraries needed at link time

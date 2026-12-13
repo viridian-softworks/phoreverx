@@ -1,4 +1,5 @@
-# The RmlUi frontend, on its own: builds without the SDK or any game code.
+# The game's window and its RmlUi screens. The game links pso_frontend; on its
+# own this folder builds without the SDK or any game code, as frontend_test:
 #
 #     cmake -S frontend -B build/frontend -A x64
 #     cmake --build build/frontend --config Release
@@ -12,7 +13,8 @@ project(pso_frontend C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+# The game's definitions are not RmlUi's, which sets the same ones itself.
+set_property(DIRECTORY PROPERTY COMPILE_DEFINITIONS "")
 
 set(EXTERN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../extern")
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
@@ -29,25 +31,39 @@ endif()
 set(CMAKE_DISABLE_FIND_PACKAGE_Freetype ON)
 add_subdirectory("${EXTERN_DIR}/RmlUi" rmlui EXCLUDE_FROM_ALL)
 
-add_executable(frontend_test WIN32
-    frontend_test.cpp
+add_library(pso_frontend STATIC
+    window_win32.cpp
+    frontend.cpp
     "${EXTERN_DIR}/RmlUi/Backends/RmlUi_Platform_Win32.cpp"
     "${EXTERN_DIR}/RmlUi/Backends/RmlUi_Renderer_DX11.cpp"
 )
-target_include_directories(frontend_test PRIVATE "${EXTERN_DIR}/RmlUi/Backends")
-target_compile_definitions(frontend_test PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-target_link_libraries(frontend_test PRIVATE
-    RmlUi::RmlUi d3d11 dxgi dxguid imm32
-    $<IF:$<BOOL:${MINGW}>,xinput1_4,xinput>
-    $<IF:$<BOOL:${MINGW}>,d3dcompiler_47,d3dcompiler>
+target_include_directories(pso_frontend
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
+    PRIVATE "${EXTERN_DIR}/RmlUi/Backends")
+target_compile_definitions(pso_frontend PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+target_link_libraries(pso_frontend
+    PRIVATE RmlUi::RmlUi
+    PUBLIC d3d11 dxgi dxguid imm32
+        $<IF:$<BOOL:${MINGW}>,xinput1_4,xinput>
+        $<IF:$<BOOL:${MINGW}>,d3dcompiler_47,d3dcompiler>
 )
 
-# The screens and fonts go beside the exe.
-set(FONT_DIR "${EXTERN_DIR}/RmlUi/Samples/assets")
-add_custom_command(TARGET frontend_test POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-            "${CMAKE_CURRENT_SOURCE_DIR}/ui" "$<TARGET_FILE_DIR:frontend_test>/ui"
-    COMMAND ${CMAKE_COMMAND} -E copy
-            "${FONT_DIR}/LatoLatin-Regular.ttf" "${FONT_DIR}/LatoLatin-Bold.ttf"
-            "${FONT_DIR}/LICENSE.txt" "$<TARGET_FILE_DIR:frontend_test>/ui"
-)
+# Puts the screens and fonts beside a program, on every build: editing a screen
+# doesn't relink anything.
+function(pso_stage_ui target)
+    set(_fonts "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../extern/RmlUi/Samples/assets")
+    add_custom_target(${target}_ui
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ui" "$<TARGET_FILE_DIR:${target}>/ui"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${_fonts}/LatoLatin-Regular.ttf" "${_fonts}/LatoLatin-Bold.ttf"
+                "${_fonts}/LICENSE.txt" "$<TARGET_FILE_DIR:${target}>/ui")
+    add_dependencies(${target} ${target}_ui)
+endfunction()
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_executable(frontend_test WIN32 frontend_test.c)
+    target_link_libraries(frontend_test PRIVATE pso_frontend)
+    pso_stage_ui(frontend_test)
+endif()

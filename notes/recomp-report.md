@@ -425,3 +425,24 @@ were missing from the SDK's `nv2a_pb_exec.c`:
 Checked in Forest 1: both wings cut out on three butterflies, and clear ripples with white foam. Still 30 fps with
 the copy each frame. Not compared with xemu. The wrapper was put into the generated code by hand; the next
 recompile does the same by itself.
+
+## Pass 14: our own window and settings file (2026-12-12)
+
+**Window.** `frontend/window_win32.cpp` opens a window with a D3D11 swap chain at startup, shows the RmlUi launch
+screen, and runs the game on its own thread once Play is chosen. The launch screen stays up until PSO's first
+frame. It replaces the SDK's window without patching the SDK: `src/guest_frame.c` defines the same
+`xbox_FramebufferWindow*` functions, so the linker never takes `fb_present.c`. If an SDK update adds one that we
+don't define, the link fails with duplicate symbols. `RECOMP_FB_VA`, `RECOMP_FB_DUMP`, `RECOMP_D3D_PRESENT` and
+`RECOMP_CLOSE_KEEPS_RUNNING` no longer do anything; `RECOMP_FB_DUMP_FLIPS` still works.
+
+**Settings.** `src/settings.c` turns `pso.ini` into `RECOMP_*` switches. The environment wins over the file, and
+the file over `pso_set_defaults`. All of them are read once, at startup.
+
+**Memory.** The SDK maps the game's memory at fixed addresses below 4 GB without holding them first, and now D3D11
+loads before that. At the launch screen nothing but Windows' own two pages was there in 3 of 3 runs (one PC, one
+graphics card). If a PC ever fails at startup after Play, look here first; `RECOMP_WIN_PLACEHOLDER=1` is the SDK's
+alternative.
+
+Checked: 8 boots to the title or past it with Visual Studio's build and 2 with Zig's, all at 30 fps; keyboard
+input; resizing; starting in fullscreen and leaving it with F11; closing at the launch screen, while starting and
+in the game; a headless run. Not checked: a real controller, and anything past the GAME DATA menu.

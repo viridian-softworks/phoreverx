@@ -9,5 +9,6 @@ out/
 *.xbe
 notes/logs/
 xbox_kernel.log
+pso.ini
 shader_cache/
 logs/
