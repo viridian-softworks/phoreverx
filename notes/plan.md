@@ -66,6 +66,9 @@ Run from `sdk/`, in order:
 - [x] `tools.func_id`
 - [x] `tools.abi_analysis` (don't skip)
 - [ ] Optional: Ghidra naming (`run_ghidra.sh`, then `merge_names.py --apply`)
+- [ ] Optional: names from the GameCube decomp. From the repo root, `python tools/name_map.py <pso-decomp clone>`
+      writes `gen/names.json` and the readable `gen/vtables.txt`. Not applied to a recompile yet; to do that:
+      `merge_names.py --names-json ..\gen\names.json --apply`. Reference only: copy no source from the decomp.
 - [x] `tools.recomp --all --split 250 --gen-dir ..\src\recomp\gen --exclude-manual ..\src\recomp_manual.c --manual-functions ..\config\manual_functions.json`
       (`--split 1000` can run out of memory. `--exclude-manual` takes one file, so functions
       replaced in any other file, like `xonline_shim.c`, are listed in `manual_functions.json`)
