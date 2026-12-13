@@ -2,7 +2,7 @@
 
 Goal: Phantasy Star Online Episode I & II as a native 64-bit Windows executable that matches
 the Xbox version 1:1 offline. Everything after that is in the roadmap at the end.
-Status (2026-12-12): plays from boot through Tyrell and Pioneer 2 into Forest 1 at a locked
+Status (2026-12-13, first alpha, tag `v0.1.0-alpha`): plays from boot through Tyrell and Pioneer 2 into Forest 1 at a locked
 30 fps. Details of every pass are in `notes/recomp-report.md`.
 
 Tool: [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) (sp00nznet). It translates the
