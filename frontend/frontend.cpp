@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "controls.h"
 #include "frontend.h"
 #include "settings.h"
 
@@ -33,6 +34,7 @@ public:
 };
 
 static FrontendAction s_action;
+static void open_controls();
 
 class MenuListener : public Rml::EventListener {
     void ProcessEvent(Rml::Event &event) override
@@ -42,6 +44,8 @@ class MenuListener : public Rml::EventListener {
             s_action = FRONTEND_PLAY;
         else if (id == "settings")
             frontend_open_settings();
+        else if (id == "controls")
+            open_controls();
         else if (id == "quit")
             s_action = FRONTEND_QUIT;
     }
@@ -61,6 +65,7 @@ class HoverListener : public Rml::EventListener {
 };
 
 static void step(int setting, int by);
+static void close_controls();
 static void close_settings();
 
 /* A row's button has the focus; Left and Right change its value. */
@@ -73,6 +78,26 @@ struct Row {
     bool restart;
 };
 
+class ControlsKeys : public Rml::EventListener {
+    void ProcessEvent(Rml::Event &event) override;
+};
+
+/* Controls screen: a block is one part of the pad, a cell one layout's answer
+ * for one control. */
+struct Cell {
+    Rml::String text;
+    bool waiting;               /* for the key or button to put there */
+};
+struct Control {
+    int control;
+    Rml::String label;
+    std::vector<Cell> cells;
+};
+struct Block {
+    Rml::String title;
+    std::vector<Control> rows;
+};
+
 struct Frontend {
     UiFiles files;
     SystemInterface_Win32 system;
@@ -81,14 +106,28 @@ struct Frontend {
     MenuListener menu;
     HoverListener hover;
     SettingsKeys keys;
+    ControlsKeys controls_keys;
     Rml::Context *context = nullptr;
-    Rml::ElementDocument *launch = nullptr, *settings = nullptr;
+    Rml::ElementDocument *launch = nullptr, *settings = nullptr, *controls = nullptr;
 
     Rml::DataModelHandle model;
     std::vector<Row> rows;
     Rml::String help;
     int row = -1;               /* the one with the focus */
+    Rml::Element *focus = nullptr;  /* the button that has it, or had it last */
     bool ingame = false;
+
+    Rml::DataModelHandle controls_model;
+    /* The layouts on the screen, from the right: a cell floats that way. With
+     * layouts of their own, players would be chosen by changing these. */
+    int column[2] = { LAYOUT_PAD, LAYOUT_KEYBOARD };
+    std::vector<Rml::String> columns{ "Controller", "Keyboard" };
+    std::vector<Block> blocks;
+    Rml::String controls_help;
+    bool from_settings = false;
+    int waiting = -1, waiting_column = 0;   /* the control to be bound */
+    DWORD waiting_since = 0;
+    bool released = false;      /* the pads, since the wait began */
 
     explicit Frontend(ID3D11Device *dev) : render(dev) {}
 };
@@ -163,6 +202,9 @@ static bool bind_settings()
         step(args[0].Get<int>(), args[1].Get<int>());
         event.StopPropagation();        /* an arrow is inside its row */
     });
+    m.BindEventCallback("controls", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        open_controls();
+    });
     m.BindEventCallback("back", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
         close_settings();
     });
@@ -200,17 +242,219 @@ static void close_settings()
     }
 }
 
+/* ── Controls screen ───────────────────────────────────────── */
+
+#define WAIT_MS 5000            /* a pad alone has no other way to cancel */
+
+static const char s_controls_help[] = "Choose a box to change it.";
+
+static void set_controls_help(const char *text)
+{
+    s_ui->controls_help = text;
+    s_ui->controls_model.DirtyVariable("help");
+}
+
+static int waiting_layout()
+{
+    return s_ui->waiting < 0 ? -1 : s_ui->column[s_ui->waiting_column];
+}
+
+static void stop_waiting()
+{
+    s_ui->waiting = -1;
+    set_controls_help(s_controls_help);
+}
+
+static void saved(bool ok)
+{
+    set_controls_help(ok ? s_controls_help : "Could not save pso.ini: this holds only until the program ends.");
+}
+
+/* The key or button came. One with no name (Esc among them) is not an answer. */
+static void bind(int code)
+{
+    const int layout = waiting_layout();
+
+    if (!layout_can_bind(layout, code))
+        return;
+    const int control = s_ui->waiting;
+    s_ui->waiting = -1;
+    saved(layout_bind(layout, control, code) != 0);
+}
+
+static bool bind_controls()
+{
+    static const struct { const char *title; std::vector<int> controls; } blocks[] = {
+        { "Buttons", { CTL_A, CTL_B, CTL_X, CTL_Y, CTL_BLACK, CTL_WHITE, CTL_LEFT_TRIGGER, CTL_RIGHT_TRIGGER,
+                       CTL_START, CTL_BACK, CTL_LEFT_THUMB, CTL_RIGHT_THUMB } },
+        { "D-pad", { CTL_UP, CTL_DOWN, CTL_LEFT, CTL_RIGHT } },
+        { "Left stick", { CTL_LS_UP, CTL_LS_DOWN, CTL_LS_LEFT, CTL_LS_RIGHT } },
+        { "Right stick", { CTL_RS_UP, CTL_RS_DOWN, CTL_RS_LEFT, CTL_RS_RIGHT } },
+    };
+    Rml::DataModelConstructor m = s_ui->context->CreateDataModel("controls");
+    if (!m)
+        return false;
+    for (const auto &b : blocks) {
+        s_ui->blocks.push_back({ b.title, {} });
+        for (int c : b.controls)
+            s_ui->blocks.back().rows.push_back({ c, g_control_labels[c], std::vector<Cell>(s_ui->columns.size()) });
+    }
+    if (auto cell = m.RegisterStruct<Cell>()) {
+        cell.RegisterMember("text", &Cell::text);
+        cell.RegisterMember("waiting", &Cell::waiting);
+    }
+    m.RegisterArray<std::vector<Cell>>();
+    if (auto row = m.RegisterStruct<Control>()) {
+        row.RegisterMember("control", &Control::control);
+        row.RegisterMember("label", &Control::label);
+        row.RegisterMember("cells", &Control::cells);
+    }
+    m.RegisterArray<std::vector<Control>>();
+    if (auto block = m.RegisterStruct<Block>()) {
+        block.RegisterMember("title", &Block::title);
+        block.RegisterMember("rows", &Block::rows);
+    }
+    m.RegisterArray<std::vector<Block>>();
+    m.RegisterArray<std::vector<Rml::String>>();
+    m.Bind("blocks", &s_ui->blocks);
+    m.Bind("columns", &s_ui->columns);
+    m.Bind("help", &s_ui->controls_help);
+    m.Bind("ingame", &s_ui->ingame);
+    m.BindEventCallback("bind", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        s_ui->waiting = args[0].Get<int>();
+        s_ui->waiting_column = args[1].Get<int>();
+        s_ui->waiting_since = GetTickCount();
+        s_ui->released = false;
+        set_controls_help(waiting_layout() == LAYOUT_KEYBOARD
+            ? "Press the new key or mouse button. Esc cancels."
+            : "Press the new button, trigger or stick. Esc cancels, or wait.");
+    });
+    m.BindEventCallback("reset", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        bool ok = true;
+        for (int layout : s_ui->column) {
+            layout_defaults(layout);
+            ok = layout_save(layout) && ok;
+        }
+        saved(ok);
+    });
+    m.BindEventCallback("back", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        close_controls();
+    });
+    s_ui->controls_model = m.GetModelHandle();
+    return true;
+}
+
+static void refresh_controls()
+{
+    char text[64];
+
+    if (s_ui->waiting >= 0 && GetTickCount() - s_ui->waiting_since >= WAIT_MS)
+        stop_waiting();
+    for (Block &b : s_ui->blocks)
+        for (Control &r : b.rows)
+            for (size_t i = 0; i < r.cells.size(); i++) {
+                const bool waiting = r.control == s_ui->waiting && (int)i == s_ui->waiting_column;
+                const char *now = waiting ? "Press..." : layout_text(s_ui->column[i], r.control, text, sizeof text);
+                if (r.cells[i].text != now || r.cells[i].waiting != waiting) {
+                    r.cells[i] = { now, waiting };
+                    s_ui->controls_model.DirtyVariable("blocks");
+                }
+            }
+}
+
+static void open_controls()
+{
+    s_ui->from_settings = s_ui->settings->IsVisible();
+    s_ui->launch->Hide();
+    s_ui->settings->Hide();
+    s_ui->controls->Show();
+    stop_waiting();
+    if (Rml::Element *first = s_ui->controls->QuerySelector("button.cell"))
+        first->Focus();
+}
+
+static void close_controls()
+{
+    Rml::ElementDocument *to = s_ui->from_settings ? s_ui->settings : s_ui->launch;
+
+    s_ui->controls->Hide();
+    to->Show();
+    to->GetElementById("controls")->Focus();
+}
+
+void ControlsKeys::ProcessEvent(Rml::Event &event)
+{
+    if (event.GetParameter<int>("key_identifier", 0) == Rml::Input::KI_ESCAPE)
+        close_controls();
+}
+
+/* While a cell waits, every key and mouse button is its answer. */
+static bool waiting_message(UINT m, WPARAM w)
+{
+    const bool keyboard = waiting_layout() == LAYOUT_KEYBOARD;
+    int button = 0;
+
+    switch (m) {
+    case WM_KEYDOWN:
+        if (w == VK_ESCAPE)
+            stop_waiting();
+        else if (keyboard)
+            bind((int)w);
+        return true;
+    case WM_LBUTTONDOWN: button = VK_LBUTTON; break;
+    case WM_RBUTTONDOWN: button = VK_RBUTTON; break;
+    case WM_MBUTTONDOWN: button = VK_MBUTTON; break;
+    case WM_XBUTTONDOWN: button = HIWORD(w) == XBUTTON1 ? VK_XBUTTON1 : VK_XBUTTON2; break;
+    default: return false;
+    }
+    if (keyboard)
+        bind(button);
+    else
+        stop_waiting();
+    return true;
+}
+
+/* The same for the pads, once the press that chose the cell is over. */
+static void waiting_pads(const int *pressed)
+{
+    int code = 0;
+
+    for (int i = 1; i < PAD_CODES; i++)
+        if (pressed[i] >= PRESS_FULL / 2 && pressed[i] > pressed[code])
+            code = i;
+    if (!code)
+        s_ui->released = true;
+    else if (s_ui->released && waiting_layout() == LAYOUT_PAD)
+        bind(code);
+    else if (s_ui->released && code == PAD_CODE(CTL_B))
+        stop_waiting();
+}
+
 /* ── For the window ────────────────────────────────────────── */
+
+/* A click beside the buttons takes the focus away, and the keys and pad could
+ * not bring it back. */
+static void keep_focus()
+{
+    Rml::Element *now = s_ui->context->GetFocusElement();
+
+    if (now && now->GetTagName() == "button")
+        s_ui->focus = now;
+    else if (s_ui->focus && s_ui->focus->GetOwnerDocument()->IsVisible())
+        s_ui->focus->Focus();
+}
 
 bool frontend_visible()
 {
-    return s_ui->launch->IsVisible() || s_ui->settings->IsVisible();
+    return s_ui->launch->IsVisible() || s_ui->settings->IsVisible() || s_ui->controls->IsVisible();
 }
 
 void frontend_in_game()
 {
     s_ui->ingame = true;
     s_ui->model.DirtyVariable("ingame");
+    s_ui->controls_model.DirtyVariable("ingame");
+    s_ui->from_settings = true;     /* there is no launch screen to go back to */
     s_ui->launch->Hide();
 }
 
@@ -225,11 +469,12 @@ bool frontend_init(HWND hwnd, ID3D11Device *dev)
     Rml::Initialise();
     if (Rml::LoadFontFace("ui/LatoLatin-Regular.ttf") && Rml::LoadFontFace("ui/LatoLatin-Bold.ttf"))
         s_ui->context = Rml::CreateContext("main", Rml::Vector2i(1, 1));
-    if (s_ui->context && bind_settings()) {
+    if (s_ui->context && bind_settings() && bind_controls()) {
         s_ui->launch = s_ui->context->LoadDocument("ui/launch.rml");
         s_ui->settings = s_ui->context->LoadDocument("ui/settings.rml");
+        s_ui->controls = s_ui->context->LoadDocument("ui/controls.rml");
     }
-    if (!s_ui->launch || !s_ui->settings) {
+    if (!s_ui->launch || !s_ui->settings || !s_ui->controls) {
         frontend_shutdown();
         return false;
     }
@@ -237,7 +482,9 @@ bool frontend_init(HWND hwnd, ID3D11Device *dev)
     s_ui->launch->AddEventListener(Rml::EventId::Mousemove, &s_ui->hover);
     s_ui->settings->AddEventListener(Rml::EventId::Mousemove, &s_ui->hover);
     s_ui->settings->AddEventListener(Rml::EventId::Keydown, &s_ui->keys);
-    s_ui->context->Update();    /* makes the settings' rows */
+    s_ui->controls->AddEventListener(Rml::EventId::Mousemove, &s_ui->hover);
+    s_ui->controls->AddEventListener(Rml::EventId::Keydown, &s_ui->controls_keys);
+    s_ui->context->Update();    /* makes the rows */
     s_ui->launch->Show();
     return true;
 }
@@ -252,7 +499,14 @@ void frontend_shutdown()
 
 bool frontend_message(HWND h, UINT m, WPARAM w, LPARAM l)
 {
-    return s_ui && !RmlWin32::WindowProcedure(s_ui->context, s_ui->ime, h, m, w, l);
+    if (!s_ui)
+        return false;
+    /* A held key's repeats move the focus, but press nothing. */
+    if (m == WM_KEYDOWN && (l & (1 << 30)) && !(w >= VK_LEFT && w <= VK_DOWN && s_ui->waiting < 0))
+        return true;
+    if (s_ui->waiting >= 0 && waiting_message(m, w))
+        return true;
+    return !RmlWin32::WindowProcedure(s_ui->context, s_ui->ime, h, m, w, l);
 }
 
 /* The pads as the keys RmlUi navigates with. */
@@ -269,9 +523,11 @@ bool frontend_poll_pads()
     static WORD last;
     static int absent[XUSER_MAX_COUNT];
     WORD now = 0;
+    int codes[PAD_CODES] = {};
 
     for (DWORD i = 0; i < XUSER_MAX_COUNT; i++) {
         XINPUT_STATE st = {};
+        int one[PAD_CODES];
         /* Asking for a pad that isn't there is slow: once a second or so. */
         if (absent[i] && absent[i]--)
             continue;
@@ -281,18 +537,24 @@ bool frontend_poll_pads()
         }
         const XINPUT_GAMEPAD &g = st.Gamepad;
         now |= g.wButtons;
-        if (g.sThumbLY > 16000)
-            now |= XINPUT_GAMEPAD_DPAD_UP;
-        if (g.sThumbLY < -16000)
-            now |= XINPUT_GAMEPAD_DPAD_DOWN;
-        if (g.sThumbLX < -16000)
-            now |= XINPUT_GAMEPAD_DPAD_LEFT;
-        if (g.sThumbLX > 16000)
-            now |= XINPUT_GAMEPAD_DPAD_RIGHT;
+        pad_pressed(one, g.wButtons, g.bLeftTrigger, g.bRightTrigger, g.sThumbLX, g.sThumbLY, g.sThumbRX, g.sThumbRY);
+        for (int c = 0; c < PAD_CODES; c++)
+            codes[c] = Rml::Math::Max(codes[c], one[c]);
     }
+    /* Sticks and triggers count as held too; the left stick is the D-pad. */
+    bool held = now != 0;
+    for (int code : codes)
+        held = held || code >= PRESS_FULL / 2;
+    for (int c = 0; c < 4; c++)
+        if (codes[PAD_CODE(CTL_LS_UP + c)] >= PRESS_FULL / 2)
+            now |= (WORD)(XINPUT_GAMEPAD_DPAD_UP << c);
     const WORD pressed = now & ~last;
     last = now;
 
+    if (s_ui->waiting >= 0) {
+        waiting_pads(codes);
+        return held;
+    }
     const auto press = [](Rml::Input::KeyIdentifier key) {
         s_ui->context->ProcessKeyDown(key, 0);
         s_ui->context->ProcessKeyUp(key, 0);
@@ -308,7 +570,7 @@ bool frontend_poll_pads()
             if (pressed & m.button)
                 press(m.key);
     }
-    return now != 0;
+    return held;
 }
 
 FrontendAction frontend_action()
@@ -334,7 +596,9 @@ void frontend_draw(ID3D11RenderTargetView *rtv, int width, int height)
     /* Laid out for 1280x960; the screens scale with the window, as the game's
      * picture does. */
     s_ui->context->SetDensityIndependentPixelRatio(Rml::Math::Min(width / 1280.0f, height / 960.0f));
+    keep_focus();
     refresh_rows();
+    refresh_controls();
     s_ui->context->Update();
     s_ui->render.BeginFrame();
     s_ui->context->Render();

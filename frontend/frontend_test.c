@@ -4,6 +4,7 @@
  *     frontend_test                  look at it
  *     frontend_test --shot out.bmp   save its picture without showing it
  */
+#include "settings.h"
 #include "window.h"
 #include <shellapi.h>
 #include <wchar.h>
@@ -17,5 +18,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     (void)inst; (void)prev; (void)cmd; (void)show;
     if (argc == 3 && !wcscmp(argv[1], L"--shot"))
         o.shot = argv[2];
+    if (!o.shot)
+        settings_load();
     return window_main(NULL, &o);
 }

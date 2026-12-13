@@ -17,6 +17,7 @@
                 <span class="arrow" data-event-click="step(it_index, -1)">&lt;</span>
             </button>
         </div>
+        <button id="controls" data-event-focus="focus(-1)" data-event-click="controls">Controls</button>
         <button id="back" data-event-focus="focus(-1)" data-event-click="back">{{ingame ? 'Back to the game' : 'Back'}}</button>
         <p id="help">{{help}}</p>
     </div>

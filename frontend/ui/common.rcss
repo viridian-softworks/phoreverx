@@ -11,6 +11,12 @@ body {
     decorator: vertical-gradient(#04101f #0b3a52);
 }
 
+/* Over the game the picture shows through. */
+body.ingame {
+    decorator: none;
+    background-color: #04101fc8;
+}
+
 h1 {
     font-size: 48dp;
     font-weight: bold;

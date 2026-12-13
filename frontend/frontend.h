@@ -10,7 +10,8 @@ enum FrontendAction { FRONTEND_NONE, FRONTEND_PLAY, FRONTEND_QUIT };
 bool frontend_init(HWND hwnd, ID3D11Device *dev);
 void frontend_shutdown();
 
-/* True when the screens used the message. */
+/* True when the screens used the message. While the controls screen waits for a
+ * key, that is every key and mouse button. */
 bool frontend_message(HWND h, UINT m, WPARAM w, LPARAM l);
 
 /* Reads the pads; call once a frame while the window has the focus. They move

@@ -7,6 +7,7 @@
 
 #include <windows.h>
 #include <dbghelp.h>
+#include <xinput.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,8 +15,10 @@
 #include <xbox/xboxrecomp.h>
 
 #include "input/keyboard.h"
+#include "input/mkb_input.h"
 #include "usb/usb_gamepad.h"
 #include "platform/recomp_exit_hook.h"
+#include "controls.h"
 #include "settings.h"
 #include "window.h"
 
@@ -262,16 +265,60 @@ static int game_input(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *result)
     return 0;
 }
 
-/* The settings screen has the input: the game sees pads nobody touches. */
+/* A screen has the input: the game sees pads nobody touches. */
 static volatile LONG s_blocked;
 
-static void filter_input(int pad, XBOX_INPUT_STATE *state)
+static SHORT stick(int v)
 {
-    (void)pad;
-    if (s_blocked)
-        memset(&state->Gamepad, 0, sizeof state->Gamepad);
-    else if (state->Gamepad.wButtons & XBOX_GAMEPAD_BACK)
-        state->Gamepad.wButtons &= ~XBOX_GAMEPAD_START;     /* opens the settings */
+    return (SHORT)(v > 32767 ? 32767 : v);
+}
+
+/* A port's pad, through the player's layouts. Port n is XInput's pad n, and the
+ * keyboard plays on the first. Every port has the same layouts; to give players
+ * their own, choose them here. */
+static DWORD read_pad(DWORD port, XBOX_INPUT_STATE *state)
+{
+    const int keyboard = port == 0 && *setting_value(SET_KEYBOARD) != '0';
+    static DWORD packet;
+    XINPUT_STATE xi;
+    XBOX_GAMEPAD *g = &state->Gamepad;
+    int in[CONTROL_COUNT] = { 0 }, c;
+    const DWORD result = XInputGetState(port, &xi);
+
+    memset(state, 0, sizeof *state);
+    state->dwPacketNumber = ++packet;
+    if (result == ERROR_SUCCESS) {
+        const XINPUT_GAMEPAD *p = &xi.Gamepad;
+        int pressed[PAD_CODES];
+
+        pad_pressed(pressed, p->wButtons, p->bLeftTrigger, p->bRightTrigger,
+                    p->sThumbLX, p->sThumbLY, p->sThumbRX, p->sThumbRY);
+        if (p->wButtons & XINPUT_GAMEPAD_BACK)
+            pressed[PAD_CODE(CTL_START)] = 0;           /* opens the settings */
+        layout_resolve(LAYOUT_PAD, pressed, in);
+    }
+    if (keyboard) {
+        int pressed[KEY_CODES];
+
+        for (c = 0; c < KEY_CODES; c++)
+            pressed[c] = xbox_FramebufferKeyDown(c) ? PRESS_FULL : 0;
+        layout_resolve(LAYOUT_KEYBOARD, pressed, in);
+    }
+    if (!s_blocked) {
+        for (c = CTL_UP; c <= CTL_RIGHT_THUMB; c++)
+            if (in[c] >= PRESS_FULL / 2)
+                g->wButtons |= (WORD)(1 << c);
+        for (c = CTL_A; c <= CTL_WHITE; c++)
+            g->bAnalogButtons[c - CTL_A] = in[c] >= PRESS_FULL / 2 ? 255 : 0;
+        for (c = CTL_LEFT_TRIGGER; c <= CTL_RIGHT_TRIGGER; c++)
+            g->bAnalogButtons[c - CTL_A] = (BYTE)(in[c] >= 255 * 128 ? 255 : in[c] / 128);
+        g->sThumbLX = stick(in[CTL_LS_RIGHT] - in[CTL_LS_LEFT]);
+        g->sThumbLY = stick(in[CTL_LS_UP] - in[CTL_LS_DOWN]);
+        g->sThumbRX = stick(in[CTL_RS_RIGHT] - in[CTL_RS_LEFT]);
+        g->sThumbRY = stick(in[CTL_RS_UP] - in[CTL_RS_DOWN]);
+        mkb_merge(port, state);
+    }
+    return keyboard || (port == 0 && mkb_enabled()) ? ERROR_SUCCESS : result;
 }
 
 static void block_input(int on)
@@ -293,7 +340,7 @@ static int run_window(int skip_launch)
 
     o.skip_launch = skip_launch;
     guest_frame_enable();
-    usb_gamepad_set_filter(filter_input);
+    usb_gamepad_set_source(read_pad);
     return window_main(&game, &o);
 }
 

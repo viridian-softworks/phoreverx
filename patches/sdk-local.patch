@@ -2230,34 +2230,34 @@ index 94c6b17..6052621 100644
          }
          if (!(enable & INTR_MIE))
 diff --git a/src/usb/usb_gamepad.c b/src/usb/usb_gamepad.c
-index 1374888..7a60a62 100644
+index 1374888..f4aa4ef 100644
 --- a/src/usb/usb_gamepad.c
 +++ b/src/usb/usb_gamepad.c
 @@ -803,6 +803,13 @@ static void pad_movie_apply(int pad, uint8_t *out)
      }
  }
  
-+static void (*s_filter)(int pad, XBOX_INPUT_STATE *state);
++static DWORD (*s_source)(DWORD pad, XBOX_INPUT_STATE *state) = xbox_InputGetState;
 +
-+void usb_gamepad_set_filter(void (*filter)(int pad, XBOX_INPUT_STATE *state))
++void usb_gamepad_set_source(DWORD (*source)(DWORD pad, XBOX_INPUT_STATE *state))
 +{
-+    s_filter = filter;
++    s_source = source ? source : xbox_InputGetState;
 +}
 +
  int usb_gamepad_report(int pad, uint8_t *out, int max)
  {
      XBOX_INPUT_STATE state;
-@@ -862,6 +869,8 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
-         return 20;
-     }
- 
-+    if (s_filter)
-+        s_filter(pad, &state);
-     g = &state.Gamepad;
-     out[2] = (uint8_t)((g->wButtons & 0xFF) | synth);
-     out[3] = (uint8_t)((g->wButtons >> 8) & 0xFF);
+@@ -855,7 +862,7 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
+     /* The synthetic press and the host pad drive pad n from host pad n. */
+     if (pad != 0)
+         synth = 0;
+-    if (xbox_InputGetState((DWORD)pad, &state) != 0) {
++    if (s_source((DWORD)pad, &state) != 0) {
+         out[2] = synth;
+         pad_script_apply(pad, out);
+         pad_movie_apply(pad, out);
 diff --git a/src/usb/usb_gamepad.h b/src/usb/usb_gamepad.h
-index 18291d7..aa20107 100644
+index 18291d7..48568c6 100644
 --- a/src/usb/usb_gamepad.h
 +++ b/src/usb/usb_gamepad.h
 @@ -14,6 +14,7 @@
@@ -2268,14 +2268,15 @@ index 18291d7..aa20107 100644
  
  /* USB setup packet, as it arrives in a SETUP transfer's buffer. */
  typedef struct {
-@@ -36,6 +37,11 @@ int usb_gamepad_control(int pad, const UsbSetup *setup, uint8_t *out, int max);
+@@ -36,6 +37,12 @@ int usb_gamepad_control(int pad, const UsbSetup *setup, uint8_t *out, int max);
  /* Fill in pad `pad`'s 20-byte input report. Returns the byte count written. */
  int usb_gamepad_report(int pad, uint8_t *out, int max);
  
-+/* Called with every host pad state before it goes in a report, for the port to
-+ * change: to hold the title's input back while its own menu is up, say. On the
-+ * thread that polls the pads. NULL for none. */
-+void usb_gamepad_set_filter(void (*filter)(int pad, XBOX_INPUT_STATE *state));
++/* Read the pads from here instead of xbox_InputGetState, which it must behave
++ * like: for a port with its own key and button layouts, or a menu that holds
++ * the title's input back. Called on the thread that polls the pads. NULL puts
++ * xbox_InputGetState back. */
++void usb_gamepad_set_source(DWORD (*source)(DWORD pad, XBOX_INPUT_STATE *state));
 +
  /* The address the host assigned pad `pad` with SET_ADDRESS, 0 until it does,
   * and whether it has been configured. */

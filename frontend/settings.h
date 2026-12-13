@@ -27,7 +27,7 @@ typedef struct Setting {
 
 extern const Setting g_settings[SETTING_COUNT];
 
-/* Read pso.ini, or write it with the defaults if it is missing. A switch
+/* Read pso.ini, controls included, or write it with the defaults if it is missing. A switch
  * already in the environment wins over the file. */
 void settings_load(void);
 

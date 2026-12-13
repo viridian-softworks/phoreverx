@@ -464,7 +464,7 @@ for a restart.
 
 **Input.** While the screen is open the game sees pads that nobody touches, and it keeps running. After the screen
 closes, the block lasts until the pads are let go, so the game doesn't see the button that closed it. This needed
-a hook in the SDK, `usb_gamepad_set_filter` (in `patches/sdk-local.patch`). Start is also hidden from the game
+a hook in the SDK (now `usb_gamepad_set_source`, pass 16; in `patches/sdk-local.patch`). Start is also hidden from the game
 whenever Back is held.
 
 Checked at the title screen, with keyboard, mouse and a stand-in XInput DLL playing the pad: every way of opening
@@ -472,3 +472,31 @@ and closing; Start, A and B in the screen not reaching the game, then Start work
 size from the screen; anisotropy set before Play reaching the renderer; a hand-edited `pso.ini` keeping its other
 lines; a read-only `pso.ini` giving a message. Zig's build too. A real controller works on the launch screen
 and in the game (checked by the user).
+
+## Pass 16: Controls screen (2026-12-13)
+
+Rebinds all 24 controls of the Xbox pad (each stick direction is one) on the keyboard and the controller, from the
+launch screen or from Settings in the game. The new key or button swaps with whatever had it. Changes apply at once.
+
+**Layouts.** `frontend/controls.c` keeps named layouts, each a section of `pso.ini`: `[Keyboard]` and
+`[Controller]`. A control can have two keys; the screen changes the first. The sections are written the first time
+something is rebound. Reading and writing `pso.ini` moved to `frontend/ini.c`, and sections now count: a setting
+outside its own section is ignored, with a message.
+
+**Reading the pads.** `read_pad` in `src/host_win32.c` now does it instead of the SDK's `xbox_InputGetState`,
+through the hook `usb_gamepad_set_source`. With the default layouts it gives what the SDK gave, except that when
+the keyboard and a pad push a stick at once they add up instead of the keyboard winning. Each port is read
+separately: XInput pad n plays port n, and the keyboard also plays port 1.
+
+**For controls per player.** Add layouts to the table in `controls.c` ("Controller 2"), let `read_pad` choose the
+port's layout (and which pad or keyboard plays it), and add a player choice to the screen that changes
+`Frontend::column`. Rumble goes to the pad with the port's number (`ohci.c`), so it must follow if pads can be
+moved between ports.
+
+Checked: every key gives the same control as the SDK's map (compared in code); swapping, cancelling, the 5 second
+timeout, reset, reloading; Start moved to the pad's X and to the P key, in the game and before it, with the old
+button doing nothing. A stand-in XInput DLL played the pad. Visual Studio's and Zig's builds. Not checked: a real
+controller, more than one pad.
+
+Known: opening the settings with Back+Start still gives the game the Back press. On the GAME DATA menu that goes
+back to the title screen. Esc doesn't have this.

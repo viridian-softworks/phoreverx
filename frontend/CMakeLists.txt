@@ -35,6 +35,8 @@ add_library(pso_frontend STATIC
     window_win32.cpp
     frontend.cpp
     settings.c
+    controls.c
+    ini.c
     "${EXTERN_DIR}/RmlUi/Backends/RmlUi_Platform_Win32.cpp"
     "${EXTERN_DIR}/RmlUi/Backends/RmlUi_Renderer_DX11.cpp"
 )

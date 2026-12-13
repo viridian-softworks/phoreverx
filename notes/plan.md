@@ -188,8 +188,9 @@ the game's input but doesn't pause it, and going back to the launch screen resta
       2026-12-12). A clean Zig build took 32 s, plus about a minute the first time Zig runs on a PC.
 - [x] Our own window and D3D11 swap chain, open from startup, and `pso.ini` (pass 14)
 - [x] Settings screen on the launch screen and over the game (pass 15)
-- [ ] Controls screen: shown on the launch screen but not built
-- [ ] Rebinding, volume and live graphics changes
+- [x] Controls screen: rebinding for the keyboard and controller (pass 16)
+- [ ] Controls for each player or controller; pass 16 lists what to add
+- [ ] Volume and live graphics changes
 - [ ] Setup app in the same style (below)
 
 ### Notes: guided setup

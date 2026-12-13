@@ -1,0 +1,27 @@
+<rml>
+<head>
+    <title>Controls</title>
+    <link type="text/rcss" href="common.rcss"/>
+    <link type="text/rcss" href="controls.rcss"/>
+</head>
+<body data-model="controls" data-class-ingame="ingame">
+    <div id="panel">
+        <h1>CONTROLS</h1>
+        <div class="block" data-for="block : blocks">
+            <div class="head">
+                <span class="column" data-for="name : columns">{{name}}</span>
+                {{block.title}}
+            </div>
+            <div class="control" data-for="row : block.rows">
+                <button class="cell" data-for="cell : row.cells" data-class-waiting="cell.waiting" data-event-click="bind(row.control, it_index)">{{cell.text}}</button>
+                {{row.label}}
+            </div>
+        </div>
+        <div id="bottom">
+            <button id="back" data-event-click="back">Back</button>
+            <button id="reset" data-event-click="reset">Reset to defaults</button>
+            <p id="help">{{help}}</p>
+        </div>
+    </div>
+</body>
+</rml>

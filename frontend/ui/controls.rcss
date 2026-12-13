@@ -1,0 +1,75 @@
+#panel {
+    position: absolute;
+    left: 50%;
+    top: 5%;
+    width: 1160dp;
+    margin-left: -580dp;
+}
+
+h1 { margin-bottom: 6dp; }
+
+/* The first block has the left side to itself, the others stack on the right. */
+.block {
+    float: right;
+    width: 560dp;
+}
+
+.block:first-child, h1 + .block { float: left; }
+
+.head {
+    height: 24dp;
+    margin: 16dp 0dp 6dp 0dp;
+    font-size: 16dp;
+    font-weight: bold;
+    letter-spacing: 2dp;
+    color: #7fd0e8;
+}
+
+.control {
+    height: 40dp;
+    margin-bottom: 6dp;
+    line-height: 40dp;
+}
+
+.column, .cell {
+    float: right;
+    width: 190dp;
+    margin: 0dp 0dp 0dp 8dp;
+    text-align: center;
+}
+
+.column { font-weight: normal; letter-spacing: 0dp; }
+
+.cell, .cell:focus {
+    height: 40dp;
+    padding: 0dp 4dp;
+    font-size: 18dp;
+    line-height: 40dp;
+    white-space: nowrap;
+    nav: auto;
+}
+
+.cell.waiting {
+    color: #04101f;
+    background-color: #ffb347;
+}
+
+#bottom {
+    clear: both;
+    padding-top: 22dp;
+}
+
+#bottom button {
+    float: left;
+    width: 270dp;
+    margin-right: 20dp;
+    nav: auto;
+}
+
+#help {
+    float: left;
+    width: 560dp;
+    margin-top: 12dp;
+    font-size: 18dp;
+    color: #7fd0e8;
+}

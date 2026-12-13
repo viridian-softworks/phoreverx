@@ -1,9 +1,3 @@
-/* Over the game the picture shows through. */
-body.ingame {
-    decorator: none;
-    background-color: #04101fc8;
-}
-
 #panel {
     position: absolute;
     left: 8%;
@@ -49,10 +43,8 @@ h1 { margin-bottom: 10dp; }
     color: #ffb347;
 }
 
-#back {
-    width: 340dp;
-    margin-top: 24dp;
-}
+#controls, #back { width: 340dp; }
+#controls { margin-top: 24dp; }
 
 #help {
     margin-top: 14dp;
