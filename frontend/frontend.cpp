@@ -11,6 +11,7 @@
 #include "controls.h"
 #include "frontend.h"
 #include "settings.h"
+#include "setup_run.h"
 
 /* The screens and fonts are beside the exe, wherever the game is run from. */
 class UiFiles : public Rml::FileInterface {
@@ -109,6 +110,7 @@ struct Frontend {
     ControlsKeys controls_keys;
     Rml::Context *context = nullptr;
     Rml::ElementDocument *launch = nullptr, *settings = nullptr, *controls = nullptr;
+    Rml::ElementDocument *setup = nullptr;      /* only in the setup program, which has no others */
 
     Rml::DataModelHandle model;
     std::vector<Row> rows;
@@ -129,6 +131,11 @@ struct Frontend {
     int waiting = -1, waiting_column = 0;   /* the control to be bound */
     DWORD waiting_since = 0;
     bool released = false;      /* the pads, since the wait began */
+
+    Rml::DataModelHandle setup_model;
+    Rml::String setup_state, setup_text;
+    int setup_percent = 0;
+    HWND hwnd = nullptr;
 
     explicit Frontend(ID3D11Device *dev) : render(dev) {}
 };
@@ -442,6 +449,60 @@ static void waiting_pads(const int *pressed)
         stop_waiting();
 }
 
+/* ── Setup screen ──────────────────────────────────────────── */
+
+static bool bind_setup()
+{
+    Rml::DataModelConstructor m = s_ui->context->CreateDataModel("setup");
+    if (!m)
+        return false;
+    m.Bind("state", &s_ui->setup_state);
+    m.Bind("text", &s_ui->setup_text);
+    m.Bind("percent", &s_ui->setup_percent);
+    m.BindEventCallback("choose", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        const std::wstring iso = setup_ask_iso(s_ui->hwnd);
+        if (!iso.empty())
+            setup_start(iso.c_str());
+    });
+    m.BindEventCallback("cancel", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        setup_cancel();
+    });
+    m.BindEventCallback("log", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        setup_open_log();
+    });
+    m.BindEventCallback("play", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        if (setup_play())
+            s_action = FRONTEND_QUIT;
+    });
+    m.BindEventCallback("quit", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        s_action = FRONTEND_QUIT;
+    });
+    s_ui->setup_model = m.GetModelHandle();
+    return true;
+}
+
+static void refresh_setup()
+{
+    static const struct { const char *name, *button; } states[] = {
+        { "choose", "choose" }, { "working", "cancel" }, { "failed", "again" }, { "done", "play" },
+    };
+    const SetupStatus &now = setup_poll();
+    const auto &state = states[now.state];
+
+    if (s_ui->setup_text != now.text || s_ui->setup_percent != now.percent) {
+        s_ui->setup_text = now.text;
+        s_ui->setup_percent = now.percent;
+        s_ui->setup_model.DirtyVariable("text");
+        s_ui->setup_model.DirtyVariable("percent");
+    }
+    if (s_ui->setup_state != state.name) {
+        s_ui->setup_state = state.name;
+        s_ui->setup_model.DirtyVariable("state");
+        s_ui->context->Update();        /* shows the buttons of this state */
+        s_ui->setup->GetElementById(state.button)->Focus();
+    }
+}
+
 /* ── For the window ────────────────────────────────────────── */
 
 /* A click beside the buttons takes the focus away, and the keys and pad could
@@ -458,7 +519,7 @@ static void keep_focus()
 
 bool frontend_visible()
 {
-    return s_ui->launch->IsVisible() || s_ui->settings->IsVisible() || s_ui->controls->IsVisible();
+    return s_ui->setup || s_ui->launch->IsVisible() || s_ui->settings->IsVisible() || s_ui->controls->IsVisible();
 }
 
 void frontend_in_game()
@@ -470,9 +531,10 @@ void frontend_in_game()
     s_ui->launch->Hide();
 }
 
-bool frontend_init(HWND hwnd, ID3D11Device *dev)
+bool frontend_init(HWND hwnd, ID3D11Device *dev, bool setup)
 {
     s_ui = std::make_unique<Frontend>(dev);
+    s_ui->hwnd = hwnd;
     s_ui->system.SetWindow(hwnd);
     Rml::SetFileInterface(&s_ui->files);
     Rml::SetSystemInterface(&s_ui->system);
@@ -481,6 +543,17 @@ bool frontend_init(HWND hwnd, ID3D11Device *dev)
     Rml::Initialise();
     if (Rml::LoadFontFace("ui/LatoLatin-Regular.ttf") && Rml::LoadFontFace("ui/LatoLatin-Bold.ttf"))
         s_ui->context = Rml::CreateContext("main", Rml::Vector2i(1, 1));
+    if (setup) {
+        if (s_ui->context && bind_setup())
+            s_ui->setup = s_ui->context->LoadDocument("ui/setup.rml");
+        if (!s_ui->setup) {
+            frontend_shutdown();
+            return false;
+        }
+        s_ui->setup->AddEventListener(Rml::EventId::Mousemove, &s_ui->hover);
+        s_ui->setup->Show();
+        return true;
+    }
     if (s_ui->context && bind_settings() && bind_controls()) {
         s_ui->launch = s_ui->context->LoadDocument("ui/launch.rml");
         s_ui->settings = s_ui->context->LoadDocument("ui/settings.rml");
@@ -612,8 +685,12 @@ void frontend_draw(ID3D11RenderTargetView *rtv, int width, int height)
      * picture does. */
     s_ui->context->SetDensityIndependentPixelRatio(Rml::Math::Min(width / 1280.0f, height / 960.0f));
     keep_focus();
-    refresh_rows();
-    refresh_controls();
+    if (s_ui->setup) {
+        refresh_setup();
+    } else {
+        refresh_rows();
+        refresh_controls();
+    }
     s_ui->context->Update();
     s_ui->render.BeginFrame();
     s_ui->context->Render();

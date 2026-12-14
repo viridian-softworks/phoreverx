@@ -25,6 +25,11 @@ foreach(_lib ZLIB BZIP2 PNG HARFBUZZ BROTLI)
     set(FT_DISABLE_${_lib} ON CACHE BOOL "" FORCE)
 endforeach()
 add_subdirectory("${EXTERN_DIR}/freetype" freetype EXCLUDE_FROM_ALL)
+# Its version resource is only of use in a DLL, and Zig's toolchain file has no
+# resource compiler: CMake would take whatever windres the PC has.
+get_target_property(_ft_sources freetype SOURCES)
+list(REMOVE_ITEM _ft_sources src/base/ftver.rc)
+set_target_properties(freetype PROPERTIES SOURCES "${_ft_sources}")
 if(NOT TARGET Freetype::Freetype)
     add_library(Freetype::Freetype ALIAS freetype)
 endif()
@@ -34,6 +39,7 @@ add_subdirectory("${EXTERN_DIR}/RmlUi" rmlui EXCLUDE_FROM_ALL)
 add_library(pso_frontend STATIC
     window_win32.cpp
     frontend.cpp
+    setup_run.cpp
     settings.c
     controls.c
     ini.c
@@ -46,7 +52,7 @@ target_include_directories(pso_frontend
 target_compile_definitions(pso_frontend PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 target_link_libraries(pso_frontend
     PRIVATE RmlUi::RmlUi
-    PUBLIC d3d11 dxgi dxguid imm32
+    PUBLIC d3d11 dxgi dxguid imm32 ole32 shell32
         $<IF:$<BOOL:${MINGW}>,xinput1_4,xinput>
         $<IF:$<BOOL:${MINGW}>,d3dcompiler_47,d3dcompiler>
 )
@@ -69,4 +75,9 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(frontend_test WIN32 frontend_test.c)
     target_link_libraries(frontend_test PRIVATE pso_frontend)
     pso_stage_ui(frontend_test)
+
+    # What players download (tools/package_setup.ps1)
+    add_executable(phorever_setup WIN32 setup_main.c)
+    target_link_libraries(phorever_setup PRIVATE pso_frontend)
+    pso_stage_ui(phorever_setup)
 endif()

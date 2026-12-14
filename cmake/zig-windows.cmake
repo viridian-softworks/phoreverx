@@ -20,8 +20,14 @@ endif()
 # Passed on to try_compile's own configure runs.
 list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES ZIG_EXE)
 
-file(TO_NATIVE_PATH "${ZIG_EXE}" _zig)
 set(_wrap "${CMAKE_BINARY_DIR}/zig-wrap")
+# From the .cmd's own folder where it can be: cmd misreads accented letters
+# written in the file, but not those in %~dp0.
+file(RELATIVE_PATH _zig "${_wrap}" "${ZIG_EXE}")
+if(NOT IS_ABSOLUTE "${_zig}")
+    set(_zig "%~dp0${_zig}")
+endif()
+file(TO_NATIVE_PATH "${_zig}" _zig)
 file(MAKE_DIRECTORY "${_wrap}")
 file(WRITE "${_wrap}/zig-cc.cmd"     "@\"${_zig}\" cc -target x86_64-windows-gnu %*\r\n")
 file(WRITE "${_wrap}/zig-cxx.cmd"    "@\"${_zig}\" c++ -target x86_64-windows-gnu %*\r\n")

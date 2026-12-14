@@ -588,3 +588,28 @@ raised-IRQL section. Two 6-minute city runs with the switch on were fine. It sta
 scheduling, and nothing yet shows that it helps.
 
 **Left over.** The game's main thread still keeps most of a core busy, partly in D3D's own wait loop (`0x0039E4E4`).
+
+## Pass 21: guided setup (2026-12-14)
+
+Players can now build the game from their own disc image without installing anything. The download holds our code, the SDK with
+our patch, and the build tools. It has no game code or content: `tools/package_setup.ps1` packs only committed files.
+
+- `tools/setup_game.py` does the work: checks that it's the US disc (SHA-1 of `default.xbe`), copies the files, runs the
+  pipeline and compiles with Zig. The log is `logs/setup.log`.
+- `frontend/setup_run.cpp` runs it for the setup screen (`ui/setup.rml`). Cancel or closing the window ends everything it started.
+- The result is `Phorever.exe` in the same folder, with the disc files in `private/disc`.
+
+**Result.** 7 min 30 s from ISO to game on this PC at idle priority, and 3.6 GB on disk. The download is 172 MB. The generated
+code is identical to the development build's (105 files). The run had only Windows' own folders on PATH, and a space and an
+accent in the folder's name.
+
+**Fixed on the way.**
+- A folder with an accented letter broke the compiler wrappers, because cmd misreads such letters inside a `.cmd`. They now
+  find Zig from their own folder (`cmake/zig-windows.cmake`).
+- FreeType's version resource was compiled with whatever `windres` the PC had. It is left out now.
+
+**Speed of Zig's build.** Pass 10 thought it loaded more slowly. Headless and muted, both builds take the same: about 30 s for
+the disc scan, then the same number of frames by 45 s. (Pass 10 measured the scan at 6 s; not looked into.)
+
+**Not checked.** A PC without developer tools, a real click through the file dialog, a virus scanner's opinion, and the game
+past its first logos in this build.
