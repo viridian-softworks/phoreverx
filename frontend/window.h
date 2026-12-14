@@ -27,7 +27,9 @@ typedef struct WindowGame {
 
 typedef struct WindowOptions {
     int skip_launch;            /* start the game at once */
-    const wchar_t *shot;        /* save the launch screen here, unseen, and quit */
+    const wchar_t *shot;        /* save the first screen here, unseen, and quit */
+    int setup;                  /* the setup screen, instead of the launch screen */
+    const wchar_t *setup_iso;   /* the disc image to start the setup with, or NULL */
 } WindowOptions;
 
 /* Runs the window on the calling thread until it closes or the game returns,

@@ -190,9 +190,18 @@ the game's input but doesn't pause it, and going back to the launch screen resta
 - [x] Controls screen: rebinding for the keyboard and controller (pass 16)
 - [ ] Controls for each player or controller; pass 16 lists what to add
 - [ ] Volume and live graphics changes
-- [ ] Setup app in the same style (below)
+- [x] Setup app in the same style (below, and pass 21)
 
 ### Notes: guided setup
+Works (pass 21). `tools/package_setup.ps1` makes `out/Phorever-Setup.zip`; the player unpacks it, starts
+`Phorever Setup.exe` and picks their ISO. From a clone, `python tools/setup_game.py <iso>` does the same work.
+Still to do:
+- [ ] Try it on a PC that has never had developer tools
+- [ ] Updating an installed game without starting over
+- [ ] An icon, and signing: Windows warns about unsigned programs from the internet
+
+How it was planned:
+
 The user picks their ISO and waits; the setup brings every tool it needs and builds the game on
 their PC. We never ship a prebuilt game, because it would contain PSO's translated code. The same
 goes for game content: artwork, icons and captured shaders (`shader_cache/`).

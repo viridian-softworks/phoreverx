@@ -1,0 +1,37 @@
+#title {
+    position: absolute;
+    left: 8%;
+    top: 14%;
+}
+
+.step {
+    position: absolute;
+    left: 8%;
+    top: 36%;
+    width: 760dp;
+}
+
+p {
+    margin: 6dp 0dp 14dp 0dp;
+    font-size: 22dp;
+    color: #7fd0e8;
+}
+
+.step p { color: #d8f4ff; }
+.step p.small { font-size: 18dp; color: #7fd0e8; }
+.step p.problem { color: #ffb347; }
+
+button { width: 340dp; }
+
+#bar {
+    height: 14dp;
+    margin: 10dp 0dp;
+    border-radius: 7dp;
+    background-color: #0a2a40;
+}
+
+#fill {
+    height: 14dp;
+    border-radius: 7dp;
+    background-color: #21b6e8;
+}

@@ -7,7 +7,8 @@
 
 enum FrontendAction { FRONTEND_NONE, FRONTEND_PLAY, FRONTEND_QUIT };
 
-bool frontend_init(HWND hwnd, ID3D11Device *dev);
+/* setup: the setup program's screen instead of the game's. */
+bool frontend_init(HWND hwnd, ID3D11Device *dev, bool setup);
 void frontend_shutdown();
 
 /* True when the screens used the message. While the controls screen waits for a

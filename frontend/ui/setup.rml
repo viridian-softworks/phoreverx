@@ -1,0 +1,36 @@
+<rml>
+<head>
+    <title>Setup</title>
+    <link type="text/rcss" href="common.rcss"/>
+    <link type="text/rcss" href="setup.rcss"/>
+</head>
+<body data-model="setup">
+    <div id="title">
+        <h1>PHANTASY STAR ONLINE</h1>
+        <p>Episode I &amp; II</p>
+    </div>
+    <div class="step" data-if="state == 'choose'">
+        <p>This builds the game on your PC from your own disc.</p>
+        <p>You need a disc image (.iso) of the US Xbox version and about 4 GB of free space. It takes about 10 minutes.</p>
+        <button id="choose" data-event-click="choose">Choose disc image</button>
+        <button data-event-click="quit">Quit</button>
+    </div>
+    <div class="step" data-if="state == 'working'">
+        <p>{{text}}</p>
+        <div id="bar"><div id="fill" data-style-width="percent + '%'"></div></div>
+        <p class="small">{{percent}}%. You can use your PC for other things meanwhile.</p>
+        <button id="cancel" data-event-click="cancel">Cancel</button>
+    </div>
+    <div class="step" data-if="state == 'failed'">
+        <p class="problem">{{text}}</p>
+        <button id="again" data-event-click="choose">Choose disc image</button>
+        <button data-event-click="log">Open the log</button>
+        <button data-event-click="quit">Quit</button>
+    </div>
+    <div class="step" data-if="state == 'done'">
+        <p>The game is ready. From now on, start Phorever.exe in this folder.</p>
+        <button id="play" data-event-click="play">Play</button>
+        <button data-event-click="quit">Quit</button>
+    </div>
+</body>
+</rml>

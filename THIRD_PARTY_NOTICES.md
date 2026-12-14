@@ -7,6 +7,8 @@
 | `patches/sdk-local.patch` | The renderer interface changes in `src/kernel/nv2a_*`, from [stefredcore/xboxrecomp](https://github.com/stefredcore/xboxrecomp) at `ae477a43` | MIT, (c) 2026 sp00nz |
 | `src/guest_frame.c`, `frontend/window_win32.cpp` | Parts of xboxrecomp's window (`src/video/fb_present.c`, `gpu_present.c`), rewritten for our own | MIT, (c) 2026 sp00nz |
 | `cmake/zig-windows.cmake` | Zig toolchain file from Nightfire-Recomp at `ca8b34ac`, with C++ added | MIT, (c) 2026 stefredcore |
+| `tools/package_setup.ps1` | The list of bundled build tools and how they are packed, from Nightfire-Recomp's `installer/build.ps1` at `52843959` | MIT, (c) 2026 stefredcore |
+| `toolchain/` (only in the setup download) | Zig 0.16.0, Python 3.14.6, capstone 5.0.7, CMake 4.4.3 and Ninja 1.13.2, unmodified | Each one's licence is in `toolchain/licenses/` |
 | `extern/RmlUi/` (submodule) | [RmlUi](https://github.com/mikke89/RmlUi) 6.3, the frontend's UI library | MIT; see its `LICENSE.txt` and the third-party list in its `readme.md`. The frontend uses its Lato fonts, which are under the SIL Open Font License (`Samples/assets/LICENSE.txt`). |
 | `extern/freetype/` (submodule) | [FreeType](https://freetype.org) 2.14.3, font rendering for RmlUi | FreeType License (`docs/FTL.TXT`). Portions of this software are copyright (c) 2026 The FreeType Project (https://freetype.org). All rights reserved. |
 

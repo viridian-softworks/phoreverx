@@ -11,6 +11,7 @@
 
 #include "frontend.h"
 #include "settings.h"
+#include "setup_run.h"
 #include "window.h"
 
 static const WindowGame *s_game;
@@ -375,9 +376,11 @@ int window_main(const WindowGame *game, const WindowOptions *o)
         return fail(L"Could not open a window.");
     if (!open_device() || !open_picture())
         return fail(L"Could not start Direct3D 11. The game needs a graphics card that supports it.");
-    if (!frontend_init(s_hwnd, s_dev))
-        return fail(L"Could not load the launch screen from the \"ui\" folder beside the program.");
+    if (!frontend_init(s_hwnd, s_dev, o->setup != 0))
+        return fail(L"Could not load the screens from the \"ui\" folder beside the program.");
     s_ready = true;
+    if (o->setup_iso)
+        setup_start(o->setup_iso);
     if (!o->shot)
         ShowWindow(s_hwnd, SW_SHOW);
     if (o->skip_launch && !start_game())
