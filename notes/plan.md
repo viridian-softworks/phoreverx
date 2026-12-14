@@ -110,9 +110,8 @@ Checkpoints:
 - [x] First frame presented (anything on screen): Now Loading, SEGA, Sofdec/ADX logos (2026-12-11)
 
 ### 6. Title screen
-- [ ] Fix textures / render states until it matches xemu.
-      Title screen reached and renders plausibly (2026-12-11, run17); not yet compared
-      side by side with xemu.
+- [x] Fix textures / render states until it matches xemu.
+      Title screen reached 2026-12-11 (run17); compared with a real Xbox by 2026-12-14.
 - Check: title screen looks the same as in xemu, side by side.
 
 ### 7. Playable offline
@@ -151,10 +150,10 @@ Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; 
 - Keyboard typing in every text input field, including chat
 - Import saves from a Memory Unit image, instead of emulating Memory Units (decided 2026-12-13)
 - Test-only cheats and Sega's leftover debug tools (notes below)
-
-### Further out
 - Custom frontend: options, profile management, control rebinding, and a guided first-time setup
   that recompiles the game from the user's own ISO (notes below)
+
+### Further out
 - P2P online with room codes, for easy co-op with friends
 - Linux and Android (notes below)
 

@@ -6,14 +6,29 @@ disc: names come from its text file, quest files and executable. Nothing here wa
 - `[ ]` not tested
 - `[~]` works in our build, but not compared with xemu
 - `[x]` works and matches xemu
+- `Xbox: same` or `Xbox: <difference>` after an item: compared with a real Xbox, which overrides xemu
 
 An item works if it runs without a crash or freeze and adds no `[ICALL] Failed` line to the log. Compare with xemu
 at the same spot for picture, sound and speed. Put bugs in `recomp-report.md` and the date beside the item.
 
 Order: sections 1-3 with Forest (the plan's Forest run), then the rest of Episode I, Episode II, and the other modes.
 
+## Real Xbox: compare these first
+xemu can't settle these, or nothing has been compared yet. For pictures, use the same class, spot and camera angle
+on both, and note the Xbox's video mode (480i or 480p, widescreen or not).
+
+| Check                         | What to look for                                        | Phorever so far       | Real Xbox |
+|-------------------------------|---------------------------------------------------------|-----------------------|-----------|
+| Combat in Forest 1            | enemy behavior, hit timing, damage numbers, drops       | not compared          |           |
+| Sound                         | missing or cut-off effects, music loops, volume balance | not compared          |           |
+| Speed in the Pioneer 2 city   | film the same walk: does the Xbox drop below 30 fps?    | steady 30 fps         |           |
+| Character shadow on Pioneer 2 | shape, darkness, edges                                  | not compared up close |           |
+| Water in Forest 1             | ripples, reflection, see-through                        | matches xemu          | matches   |
+| Thin lines                    | width and brightness                                    | matches xemu          | matches   |
+| Forest 1 map on arrival       | a grey floor shape, or only red doors and the arrow?    | depends on the layout |           |
+
 ## 1. Startup and menus
-- [~] Logos and title screen
+- [x] Logos and title screen `Xbox: same`
 - [ ] Opening movies: Episode I (`pso_x_op_e`) and Episode II (`pso_x_op_ep2`)
 - [~] GAME DATA and GAMERTAG select
 - [ ] New, second and deleted GAME DATA
@@ -21,7 +36,7 @@ Order: sections 1-3 with Forest (the plan's Forest run), then the rest of Episod
 - [ ] All five languages: English, Japanese, German, French, Spanish
 
 ## 2. Characters and saving
-- [~] Create a character, save it and load it
+- [x] Create a character, save it and load it `Xbox: same`
 - [ ] All 12 classes: HUmar, HUnewearl, HUcast, HUcaseal, RAmar, RAmarl, RAcast, RAcaseal, FOmar, FOmarl, FOnewm,
       FOnewearl. For each: create, enter Pioneer 2, attack
 - [ ] Dressing Room, Recreate, Change name, delete
@@ -29,14 +44,14 @@ Order: sections 1-3 with Forest (the plan's Forest run), then the rest of Episod
 - [ ] After closing without Quit Game, the game's own warning and item loss are the same as on the Xbox
 
 ## 3. Pioneer 2
-- [~] Principal Tyrell's scene
-- [~] Arrival area
+- [x] Principal Tyrell's scene `Xbox: same`
+- [x] Arrival area `Xbox: same`
 - [ ] Shops: weapons, armor and items, buying and selling
 - [ ] Tekker (item identification)
 - [ ] Bank: items and Meseta, in and out
-- [ ] Medical Center
+- [x] Medical Center `Xbox: same`
 - [ ] Hunter's Guild: list, accept, cancel, report, reward
-- [~] Transporter to Ragol
+- [x] Transporter to Ragol `Xbox: same`
 - [ ] Transporter to areas already reached; Ryuker's gate both ways
 - [ ] The Lab (Episode II's hub), with the same services
 
