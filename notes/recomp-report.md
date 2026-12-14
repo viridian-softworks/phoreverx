@@ -557,3 +557,34 @@ times finishing, so it still shows 35-45 ms frames.
 **Left over.** About 1 frame in 100 in the city misses its slot by one vblank, because a frame takes about 26 of its 33 ms there.
 No thread is busy for that long, so most of it is probably threads waiting on each other or the GPU; not traced. `RECOMP_FB_DUMP`
 adds a hitch every 10 seconds (it saves a picture with each status report), so leave it off when measuring.
+
+## Pass 20: less waiting on the graphics card (2026-12-14)
+
+**Symptom.** The leftover from pass 19: frames on Pioneer 2 took about 26 of their 33 ms, and some finished late.
+
+**Cause.** PSO draws into a 1024x1024 surface every frame there, then uses it as a texture. The renderer copied it from the
+graphics card to guest memory every frame, though nothing needed it there: about 5.5 ms of waiting and copying.
+
+**Fix.** `nv2a_d3d11_backend.c` leaves such a surface on the graphics card (`rt_keep`), and writes it back only if something
+needs it in memory. Three details matter:
+- The game draws into the surface while it is also set as the texture. Those draws now read a copy made on the card (`rt_snap`).
+- The game may reuse the memory, so it is compared before any late write-back, which is dropped if anything changed (`rt_check`).
+- PSO switches the surface between linear and swizzled every frame. That must not write it back; a first version did, and
+  undid the whole gain.
+
+`RECOMP_GPUBE_LAZY_WB=0` turns it off. Also, the SDK's graphics thread (`nv2a_ack_thread`) now sleeps when it has nothing to
+do, instead of polling: about 82% of a core down to 36% in the city (in `patches/sdk-local.patch`).
+
+**Result.** Frames finishing over 35 ms, in 6-minute city runs of about 6,000 frames, builds alternated: 124 and 91 before;
+5, 2 and 1 after. Forest 1: 0 of 601. The city picture matches the old build's, apart from animation.
+
+**Tried and dropped.** Answering the game's kickoffs while drawing. No better in the city, and it missed a frame now and then
+in a menu.
+
+**Open: crash in the sound code.** Seen once, in a test build that had the dropped change: access violation in `sub_003B1D7C`
+(DirectSound's deferred routine walking its voice lists), in the city. Not seen again in over an hour of city runs. Likely
+cause, not proven: without `RECOMP_DISPATCH_GATE=1` that routine can run while a game thread is inside DirectSound's
+raised-IRQL section. Two 6-minute city runs with the switch on were fine. It stays off for now: the SDK warns that it changes
+scheduling, and nothing yet shows that it helps.
+
+**Left over.** The game's main thread still keeps most of a core busy, partly in D3D's own wait loop (`0x0039E4E4`).

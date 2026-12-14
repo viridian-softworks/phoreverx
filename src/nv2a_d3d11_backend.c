@@ -478,6 +478,11 @@ typedef struct {
     ID3D11ShaderResourceView *lo_srv;
     uint8_t *mem;
     int mem_ok;
+    int kept;                   /* dirty, and left so on purpose (rt_keep) */
+    uint8_t *was;               /* ... with guest memory as it was then */
+    uint32_t checked_frame;     /* s_frame it was last compared in (rt_check) */
+    ID3D11Texture2D *snap;      /* the surface as it was when bound (rt_snap) */
+    ID3D11ShaderResourceView *snap_srv;
 } Rt;
 
 typedef struct {
@@ -1043,12 +1048,83 @@ static int lazy_wb(void)
     return on;
 }
 
+/* A render-to-texture surface (swizzled) stays off memory the same way, from
+ * frame to frame. PSO draws a 1024x1024 one every frame on Pioneer 2 and only
+ * ever samples it, which tex_from_surface does from the surface; writing it
+ * back cost 5.5 ms a frame. But the game can free such a surface and put
+ * something else there, which a late write-back would destroy, so memory is
+ * copied when the surface is first left off it (rt_keep) and compared before
+ * the surface is used as the newer of the two (rt_check): all of it before a
+ * write-back, otherwise words spread over it, once a frame as for textures. */
+static int rt_keep(Rt *r)
+{
+    if (r->kept)
+        return 1;
+    if (!r->was)
+        r->was = (uint8_t *)malloc(rt_bytes(r));
+    if (!r->was)
+        return 0;
+    memcpy(r->was, GUEST(r->va), rt_bytes(r));
+    r->kept = 1;
+    return 1;
+}
+
+static void rt_check(Rt *r, int all)
+{
+    uint32_t n = rt_bytes(r), i;
+    const uint8_t *now = GUEST(r->va);
+    int same = 1;
+
+    if (!r->kept || (!all && r->checked_frame == s_frame))
+        return;
+    r->checked_frame = s_frame;
+    if (all)
+        same = !memcmp(now, r->was, n);
+    else
+        for (i = 0; same && i + 4 <= n; i += (n / 4096 + 1) * 4)
+            same = !memcmp(now + i, r->was + i, 4);
+    if (!same) {
+        r->dirty = 0;               /* the game wrote there since */
+        r->frame = s_frame - 1;
+        r->kept = 0;
+    }
+}
+
+/* PSO draws into its 1024x1024 surface with the surface itself still set as
+ * the texture. Those draws read what it held before this frame's drawing: from
+ * memory once, now from this copy, which stays on the GPU. */
+static void rt_snap(Rt *r)
+{
+    D3D11_TEXTURE2D_DESC td;
+
+    if (!r->swz || !lazy_wb() || nv2a_backend_shadow())
+        return;
+    if (!r->snap) {
+        ID3D11Texture2D_GetDesc(r->tex, &td);
+        if (FAILED(ID3D11Device_CreateTexture2D(s_dev, &td, NULL, &r->snap)))
+            return;
+        if (FAILED(ID3D11Device_CreateShaderResourceView(
+                s_dev, (ID3D11Resource *)r->snap, NULL, &r->snap_srv)))
+            return;
+    }
+    ID3D11DeviceContext_CopyResource(s_ctx, (ID3D11Resource *)r->snap,
+                                     (ID3D11Resource *)r->tex);
+}
+
 static void rt_queue(Rt *r)
 {
     if (!r->dirty)
         return;
-    if (lazy_wb() && r->big && !s_wb_force)
+    if (lazy_wb() && !s_wb_force && !nv2a_backend_shadow()) {
+        if (r->big)
+            return;
+        if (r->swz && rt_keep(r))
+            return;
+    }
+    rt_check(r, 1);
+    if (!r->dirty)
         return;
+    r->kept = 0;
     /* Shadow mode: guest memory holds the CPU rasteriser's frame, the one
      * being compared against. Never write over it. */
     if (nv2a_backend_shadow()) {
@@ -1152,10 +1228,13 @@ static void rt_free(Rt *r)
     if (r->rtv) ID3D11RenderTargetView_Release(r->rtv);
     if (r->tex) ID3D11Texture2D_Release(r->tex);
     if (r->staging) ID3D11Texture2D_Release(r->staging);
+    if (r->snap_srv) ID3D11ShaderResourceView_Release(r->snap_srv);
+    if (r->snap) ID3D11Texture2D_Release(r->snap);
     if (r->lo_srv) ID3D11ShaderResourceView_Release(r->lo_srv);
     if (r->lo_rtv) ID3D11RenderTargetView_Release(r->lo_rtv);
     if (r->lo) ID3D11Texture2D_Release(r->lo);
     free(r->mem);
+    free(r->was);
     memset(r, 0, sizeof *r);
 }
 
@@ -1193,6 +1272,10 @@ static Rt *rt_get(const Nv2aSurface *s)
                 victim = r;
                 break;
             }
+            /* PSO does this to its 1024x1024 surface every frame. It stays off
+             * memory unless the new layout covers a different range. */
+            if (r->kept && r->pitch != r->w * r->bpp)
+                rt_download(r);
             rt_relayout(r, swz);
             return r;
         }
@@ -1340,15 +1423,20 @@ static int bind(const Nv2aSurface *s, const Nv2aRenderState *rs)
     if (rs && rs->zeta_va)
         d = ds_get(rs->zeta_va, r->tw, r->th);
     if (r != s_cur_rt) {
-        if (s_cur_rt)
+        /* Its copy waits for the flip, or for something that reads memory:
+         * queued here, the next semaphore release would wait for the GPU. */
+        if (s_cur_rt && (!lazy_wb() || s_cur_rt->swz))
             rt_queue(s_cur_rt);
+        rt_check(r, 0);
         /* Shadow mode keeps the surface's own drawing from frame to frame
          * instead of reading the rasteriser's back in, so the comparison sees
          * this back end's frame and nothing of the other one. */
-        if (nv2a_backend_shadow() ? r->fresh : r->frame != s_frame) {
+        if (nv2a_backend_shadow() ? r->fresh
+                                  : r->frame != s_frame && !(r->dirty && r->kept)) {
             rt_complete(r);     /* memory first, should a copy be queued */
             rt_upload(r);
         }
+        rt_snap(r);
         r->fresh = 0;
         r->frame = s_frame;
         s_cur_rt = r;
@@ -1790,18 +1878,25 @@ static int tex_range_ok(const Nv2aTexture *t)
  * and size, in A8R8G8B8, whose decode (fast_decode) copies texels unchanged
  * into the same B8G8R8A8 a surface is drawn in. Not the current target (D3D11
  * cannot sample what it draws into), and only a surface made current this
- * frame, which therefore holds memory's contents plus its own drawing. Any
+ * frame, or kept off memory (rt_keep), which therefore holds memory's contents
+ * plus its own drawing. Any
  * other view of a surface's memory -- Nightfire samples a linear 16-bit one as
  * a swizzled texture -- reads guest memory, as before. */
-static int rt_samples_as(const Rt *r, const Nv2aTexture *t)
+static int rt_reads_as(const Rt *r, const Nv2aTexture *t)
 {
-    if (r == s_cur_rt || r->frame != s_frame || nv2a_backend_shadow())
-        return 0;
     if (t->cube || t->offset != r->va || t->width != r->w || t->height != r->h
             || r->bpp != 4)
         return 0;
     return (t->color == 0x06 && r->swz)                         /* swizzled */
         || (t->color == 0x12 && !r->swz && t->pitch == r->pitch); /* linear */
+}
+
+static int rt_samples_as(const Rt *r, const Nv2aTexture *t)
+{
+    if (r == s_cur_rt || (r->frame != s_frame && !(r->dirty && r->kept))
+            || nv2a_backend_shadow())
+        return 0;
+    return rt_reads_as(r, t);
 }
 
 /* A texture over a surface's memory: the surface itself when that reads the
@@ -1816,13 +1911,17 @@ static ID3D11ShaderResourceView *tex_from_surface(const Nv2aTexture *t)
         Rt *r = &s_rt[i];
         if (!r->tex || r->va >= hi || r->va + rt_bytes(r) <= lo)
             continue;
+        if (r == s_cur_rt && r->swz && r->snap_srv && rt_reads_as(r, t))
+            return r->snap_srv;
+        if (r != s_cur_rt)
+            rt_check(r, 0);
         if (rt_samples_as(r, t)) {
             if (!r->srv && FAILED(ID3D11Device_CreateShaderResourceView(
                     s_dev, (ID3D11Resource *)r->tex, NULL, &r->srv)))
                 return NULL;
             return r->srv;
         }
-        if (r->big)
+        if (r->big || (lazy_wb() && r != s_cur_rt))
             rt_download(r);
         else
             rt_complete(r);

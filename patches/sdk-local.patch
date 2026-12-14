@@ -2264,6 +2264,43 @@ index bacf505..2050040 100644
 +const float (*nv2a_vsh_constants(void))[4];
 +
  #endif
+diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
+index 36739a1..e775584 100644
+--- a/src/kernel/xbox_memory_layout.c
++++ b/src/kernel/xbox_memory_layout.c
+@@ -1727,6 +1727,7 @@ int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms) { (void)timeout_ms; return 1; }
+ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+ {
+     volatile uint32_t *regs = (volatile uint32_t *)param;
++    uint64_t busy_ns = 0;       /* when the title last submitted something */
+     while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
+         /* A flip held for its vblank (nv2a_flip_hold.h): this pass walks
+          * nothing, leaves DMA_GET where it is and acknowledges no PFB flush,
+@@ -1877,6 +1878,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+                     *get = put;
+                     get_written = put;
+                 }
++                if (put != last_put)
++                    busy_ns = xbox_HostNowNs();
+                 last_put = put; last_put_ms = now_ms;
+                 /* GET as well as PUT. A title that stops submitting has either
+                  * finished or is spinning on the GPU catching up, and only GET
+@@ -1924,7 +1927,14 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+         *(volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
+                                + g_memory_offset) = GetTickCount();
+ 
+-        Sleep(0);  /* yield; the waiter is spinning on another core */
++        /* Yield while work is coming in: the waiter is spinning on another
++         * core. With a flip held, or nothing submitted for 2 ms, sleep
++         * instead; Sleep(0) all the way to the next frame kept a whole core
++         * busy with nothing to do. */
++        if (flip_held || xbox_HostNowNs() - busy_ns > 2000000u)
++            xbox_HostSleepNs(250000u);
++        else
++            Sleep(0);
+     }
+     return 0;
+ }
 diff --git a/src/platform/win32_compat.c b/src/platform/win32_compat.c
 index deeb2c2..322ae76 100644
 --- a/src/platform/win32_compat.c
