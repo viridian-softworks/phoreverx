@@ -528,3 +528,15 @@ console (`+0x328` is 1), so split-screen too. HP spent by the player's own equip
 Checked in Forest 1 with one Rag Rappy. On: about a dozen hits with HP set to 1 and no loss, and the player still killed
 it. Off: 7 HP a hit, then death and the "return to Pioneer 2?" question. Not checked: techniques, poison,
 bosses, split-screen.
+
+## Pass 18: lines (2026-12-13)
+
+The SDK's renderer didn't draw lines at all, so the thin measuring lines on the Proportion screen of character creation were
+missing. Found by running the game next to xemu and comparing pictures.
+
+`nv2a_pb_exec.c` now draws the NV2A's three line types (separate, loop, strip). Like points, they take the CPU path: each
+line is clipped to the near planes, then drawn as a quad as wide as `SET_LINE_WIDTH` says (eighths of a pixel, one
+pixel if never set). It's in `patches/sdk-local.patch`.
+
+Checked against xemu: the lines measured on the Proportion screen land on the same rows and columns, with the same
+brightness. The Principal's office and the city on Pioneer 2 still match by eye. Not checked: lines in a 3D scene.
