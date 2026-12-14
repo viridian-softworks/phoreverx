@@ -27,11 +27,15 @@
 #define FB_H 480u
 
 extern ptrdiff_t xbox_GetMemoryOffset(void);
+extern uint32_t xbox_VblankCount(void);
 
 /* Copied once, at the flip, so the window never reads memory the game is
  * already drawing the next frame into. The lock covers the copy out too. */
 static uint32_t      s_frame[FB_W * FB_H];
 static SRWLOCK       s_lock = SRWLOCK_INIT;
+static uint32_t      s_next[FB_W * FB_H];    /* finished, waiting for its vblank */
+static uint32_t      s_next_vblank;
+static int           s_pending;
 static int           s_have;
 static volatile LONG s_on;
 
@@ -77,6 +81,19 @@ void xbox_FramebufferWindowFrameStats(uint32_t draws)
     InterlockedExchange(&s_draws, (LONG)draws);
 }
 
+/* Show the finished frame once a vblank has passed since it was finished, as
+ * the console does. Frames finish a few ms earlier or later each time; shown
+ * at once, that made some stay up a refresh too long and the next too short.
+ * Called with s_lock held. */
+static void latch(void)
+{
+    if (!s_pending || xbox_VblankCount() == s_next_vblank)
+        return;
+    memcpy(s_frame, s_next, sizeof s_frame);
+    s_have = 1;
+    s_pending = 0;
+}
+
 void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
 {
     const uint8_t *src;
@@ -87,9 +104,10 @@ void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
     bpp = pitch / FB_W;
     src = (const uint8_t *)((uintptr_t)fb_va + xbox_GetMemoryOffset());
     AcquireSRWLockExclusive(&s_lock);
+    latch();                    /* one the window hasn't picked up yet */
     for (y = 0; y < FB_H; y++) {
         const uint8_t *row = src + (size_t)y * pitch * (bpp == 8 ? s_aa_rows : 1);
-        uint32_t *dst = s_frame + (size_t)y * FB_W;
+        uint32_t *dst = s_next + (size_t)y * FB_W;
 
         if (bpp == 4) {
             memcpy(dst, row, FB_W * 4);
@@ -110,7 +128,8 @@ void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
             memset(dst, 0, FB_W * 4);
         }
     }
-    s_have = 1;
+    s_next_vblank = xbox_VblankCount();
+    s_pending = 1;
     ReleaseSRWLockExclusive(&s_lock);
 }
 
@@ -183,11 +202,12 @@ int guest_frame_copy(uint32_t *dst)
 {
     int have;
 
-    AcquireSRWLockShared(&s_lock);
+    AcquireSRWLockExclusive(&s_lock);
+    latch();
     have = s_have;
     if (have)
         memcpy(dst, s_frame, sizeof s_frame);
-    ReleaseSRWLockShared(&s_lock);
+    ReleaseSRWLockExclusive(&s_lock);
     if (have)
         overlay(dst);
     return have;

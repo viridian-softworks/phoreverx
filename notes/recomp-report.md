@@ -540,3 +540,20 @@ pixel if never set). It's in `patches/sdk-local.patch`.
 
 Checked against xemu: the lines measured on the Proportion screen land on the same rows and columns, with the same
 brightness. The Principal's office and the city on Pioneer 2 still match by eye. Not checked: lines in a 3D scene.
+
+## Pass 19: frames shown at the vblank (2026-12-13)
+
+**Symptom.** On Pioneer 2 and in Forest 1 the log's `frame times` line put about one frame in five at 35-45 ms, though the
+average was 30 fps.
+
+**Cause.** Nearly all of them were on time: 589 of 599 frames in the city took exactly two vblanks. The log times the moment a
+frame is *finished*, which falls 7-13 ms after a vblank and moves by 2-3 ms from frame to frame. The window showed each
+frame as soon as it was finished, so that wobble reached the screen. The Xbox only changes pictures at a vblank.
+
+**Fix.** `guest_frame.c` keeps a finished frame back until the next vblank. That adds under 17 ms of delay, as on the console.
+In the city, the share of frames arriving 3 ms or more off fell from 148 to 12 in 899. Game speed is unchanged. The log line still
+times finishing, so it still shows 35-45 ms frames.
+
+**Left over.** About 1 frame in 100 in the city misses its slot by one vblank, because a frame takes about 26 of its 33 ms there.
+No thread is busy for that long, so most of it is probably threads waiting on each other or the GPU; not traced. `RECOMP_FB_DUMP`
+adds a hitch every 10 seconds (it saves a picture with each status report), so leave it off when measuring.
