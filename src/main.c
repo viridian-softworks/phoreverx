@@ -139,6 +139,10 @@ void pso_set_defaults(void)
      *                           physical range; XPP's OHCI descriptors land at
      *                           0x004BD000 otherwise, which the controller
      *                           resolves to .data and the pad never enumerates
+     *   RECOMP_HEAP_RECLAIM=1   reuse memory the game frees. Without it each trip to
+     *                           Pioneer 2 uses up about 13 MB more of the 64 MB of
+     *                           texture memory; once full, textures land on the GPU's
+     *                           fence counter (0x80001000) and the game freezes
      *   RECOMP_GUEST_CPUS=0     title threads share one core, as on the console;
      *                           CRI's ring-buffer lock is only a counter, so on
      *                           several cores a reset can land mid-decode and
@@ -163,6 +167,7 @@ void pso_set_defaults(void)
             { "RECOMP_USB", "1" },
             { "RECOMP_KEYBOARD", "1" },
             { "RECOMP_CONTIG_AVOID_IMAGE", "1" },
+            { "RECOMP_HEAP_RECLAIM", "1" },
             { "RECOMP_GUEST_CPUS", "0" },
             { "RECOMP_FLIP_PACING", "1" },
 #if defined(_WIN32)

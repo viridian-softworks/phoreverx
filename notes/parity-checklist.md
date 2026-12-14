@@ -19,13 +19,38 @@ on both, and note the Xbox's video mode (480i or 480p, widescreen or not).
 
 | Check                         | What to look for                                        | Phorever so far       | Real Xbox |
 |-------------------------------|---------------------------------------------------------|-----------------------|-----------|
-| Combat in Forest 1            | enemy behavior, hit timing, damage numbers, drops       | not compared          |           |
-| Sound                         | missing or cut-off effects, music loops, volume balance | not compared          |           |
-| Speed in the Pioneer 2 city   | film the same walk: does the Xbox drop below 30 fps?    | steady 30 fps         |           |
+| Combat in Forest 1            | enemy behavior, hit timing, damage numbers, drops       | feels right; damage the same | damage: below |
+| Lens flare in Forest 1        | circles and rays when the camera faces the sun          | not seen, not looked for | present |
+| Monest's legs in front of its sac | do the edges of the holes show the sac or the ground? | the ground | |
+| Sound                         | missing or cut-off effects, music loops, volume balance | sounds right, but a couple of brief hitches in the Forest | |
+| Speed in the Pioneer 2 city   | film the same walk: does the Xbox drop below 30 fps?    | steady 30 fps         | steady 30 fps (2026-12-14) |
 | Character shadow on Pioneer 2 | shape, darkness, edges                                  | not compared up close |           |
 | Water in Forest 1             | ripples, reflection, see-through                        | matches xemu          | matches   |
 | Thin lines                    | width and brightness                                    | matches xemu          | matches   |
-| Forest 1 map on arrival       | a grey floor shape, or only red doors and the arrow?    | depends on the layout |           |
+| Forest 1 map on arrival       | a grey floor shape, or only red doors and the arrow?    | depends on the layout | grey shape on arrival and in room 3 (one layout) |
+
+City speed on the Xbox: a 23 s run across Pioneer 2, filmed at 59.8 fps. The picture changed on every second video frame,
+with no dropped frame found. About 8% couldn't be judged, mostly the start, where nothing moves.
+
+### Damage on the Xbox (2026-12-14)
+To compare, make a new HUmar with section ID SKYLY and keep the starting equipment (Saber, Frame and Mag equipped).
+
+- Level 1, HP 40, TP 29, 300 Meseta, 4 Monomate, 4 Monofluid
+- With equipment (and without): ATP 100 (45), DFP 27 (22), MST 29 (29), ATA 98 (68), EVP 50 (45), LCK 10 (10)
+- Resistances: EFR 5, EIC 0, ETH 0, EDK 5, ELT 0
+- Level 2, reached in the third room of Forest 1: HP 48, TP 35, ATP 107 (52), DFP 28 (23), MST 34 (34), ATA 98 (68),
+  EVP 55 (50), LCK 10 (10)
+- Carried by then: 3 Sabers (one equipped), Frame, Mag, 7 Monomate, 5 Monofluid, 1 Antiparalysis, 364 Meseta. Drops are
+  random, so only the kinds and rough amounts compare.
+
+Phorever: the same at level 1 (all three Status pages' numbers and the Item List) and at level 2 (HP, TP and the six main stats).
+The damage below is the same too.
+
+| Forest 1, against a Booma | Damage |
+|---------------------------|--------|
+| Normal attack             | 14-16, once 25 (probably a critical) |
+| Hard attack               | 30-32  |
+| Booma's hit on the player | 10-11  |
 
 ## 1. Startup and menus
 - [x] Logos and title screen `Xbox: same`

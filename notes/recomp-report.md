@@ -588,3 +588,34 @@ raised-IRQL section. Two 6-minute city runs with the switch on were fine. It sta
 scheduling, and nothing yet shows that it helps.
 
 **Left over.** The game's main thread still keeps most of a core busy, partly in D3D's own wait loop (`0x0039E4E4`).
+
+## Pass 21: freeze and missing character on loading Pioneer 2 (2026-12-14)
+
+Two separate bugs. Both show up when going from Pioneer 2 to the menu and back without closing the game; the second can also
+happen on the first load.
+
+### Freeze: texture memory never given back
+**Symptom.** Loading Pioneer 2 for the third or fourth time in a session, the game freezes on the loading screen. The user's
+freeze (second city load, after a Forest session; a high-pitched whine first) is very likely this, but their log,
+`notes/logs/freeze-2026-12-14-kernel.log`, doesn't record memory use.
+
+**Cause.** Without `RECOMP_HEAP_RECLAIM` the SDK ignores `MmFreeContiguousMemory` (`frees=0` in the `[CONTIG]` lines). Each
+city load used up about 13 MB more of the 64 MB window. Once it was full (`arena exhausted`), textures got a null address and
+were written from 0x80000000 up, over the GPU's fence counter at 0x80001000. The main thread then waits in D3D's
+`0x0039E640` forever.
+
+**Fix.** `src/main.c` sets `RECOMP_HEAP_RECLAIM=1`. Reused addresses don't show old textures: the renderer checks a texture's
+contents, not only its address.
+
+**Result.** 68 city loads in four copies, up to 19 in one session, without a freeze; memory peaked at 17 MB every time. The
+same build without the switch ran out after its third load and froze.
+
+### Missing character: a race while loading an archive's index
+**Symptom.** Pioneer 2 loads, but the character never appears and the menu doesn't open (player flags stay `0x12000000`).
+
+**Cause.** CRI's `ADXF_GetPtStat` (`0x00341E30`) starts reading the index's next block, then returns the file's status as its
+own. If the sound tick finished that read first, the status is "done", so the game (`0x0029BE60`) takes the index as complete
+and stops asking. The loader stays busy and every later archive fails to open.
+
+**Fix.** `src/recomp_manual.c` runs it under the CRI lock, as in passes 8 and 10. Same loads, several copies at once: the
+character appeared in 1 of 7 before, 6 of 6 after.

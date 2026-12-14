@@ -118,6 +118,7 @@ extern void sub_003444D0_gen(void);
 extern void sub_003444F0_gen(void);
 extern void sub_003415D0_gen(void);
 extern void sub_00341A70_gen(void);
+extern void sub_00341E30_gen(void);
 
 /* Nested lock and unlock. CRI only takes the lock when its count (0x005AC5A4) is
  * zero, so the main thread could see the tick's count and skip the lock. */
@@ -134,6 +135,12 @@ void sub_003415D0(void) { cri_acquire(); sub_003415D0_gen(); cri_release(); }
 /* ADXF_GetStat: is the load done? The tick (0x00341860) writes the status before
  * it moves the file position on, so only read it between ticks. */
 void sub_00341A70(void) { cri_acquire(); sub_00341A70_gen(); cri_release(); }
+
+/* ADXF_GetPtStat: go on loading an archive's index. After starting to read the
+ * next block it returns the file's status as its own. If the tick finished that
+ * read first, the status is "done", which the caller takes for the whole index:
+ * it stops asking, the loader stays busy, and every later archive fails to open. */
+void sub_00341E30(void) { cri_acquire(); sub_00341E30_gen(); cri_release(); }
 
 /* ── USB pad transfer wait ─────────────────────────────────── */
 
