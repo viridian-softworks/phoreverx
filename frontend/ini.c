@@ -5,10 +5,28 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 #include "ini.h"
 
 #define HEADER "; PSO settings, read when the game starts. Delete this file to get the defaults back.\r\n"
+
+/* path is UTF-8: a save folder can be anywhere. */
+static FILE *open_file(const char *path, const char *mode)
+{
+#if defined(_WIN32)
+    wchar_t wide[MAX_PATH], wmode[8];
+    if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, MAX_PATH)
+        || !MultiByteToWideChar(CP_UTF8, 0, mode, -1, wmode, 8))
+        return NULL;
+    return _wfopen(wide, wmode);
+#else
+    return fopen(path, mode);
+#endif
+}
 
 int ini_same(const char *a, const char *b)
 {
@@ -28,9 +46,9 @@ static char *trim(char *s)
 }
 
 /* The whole file, or NULL. */
-static char *read_file(void)
+static char *read_file(const char *path)
 {
-    FILE *f = fopen(INI_FILE, "rb");
+    FILE *f = open_file(path, "rb");
     char *text = NULL;
     long size;
 
@@ -82,7 +100,17 @@ static int parse(const char *p, Line *l)
 
 int ini_read(void (*entry)(const char *section, const char *key, const char *value))
 {
-    char section[64] = "", *text = read_file();
+    return ini_read_file(INI_FILE, entry);
+}
+
+int ini_write(const char *section, const char *key, const char *value, const char *comment)
+{
+    return ini_write_file(INI_FILE, HEADER, section, key, value, comment);
+}
+
+int ini_read_file(const char *path, void (*entry)(const char *section, const char *key, const char *value))
+{
+    char section[64] = "", *text = read_file(path);
     const char *p;
     Line l;
 
@@ -92,7 +120,7 @@ int ini_read(void (*entry)(const char *section, const char *key, const char *val
         switch (parse(p, &l)) {
         case LINE_SECTION: snprintf(section, sizeof section, "%s", l.key); break;
         case LINE_ENTRY:   entry(section, l.key, l.value); break;
-        case LINE_BAD:     fprintf(stderr, "[SETTINGS] %s: not understood: %s\n", INI_FILE, l.key); break;
+        case LINE_BAD:     fprintf(stderr, "[SETTINGS] %s: not understood: %s\n", path, l.key); break;
         default: break;
         }
     }
@@ -100,10 +128,11 @@ int ini_read(void (*entry)(const char *section, const char *key, const char *val
     return 1;
 }
 
-int ini_write(const char *section, const char *key, const char *value, const char *comment)
+int ini_write_file(const char *path, const char *header,
+                   const char *section, const char *key, const char *value, const char *comment)
 {
-    char *text = read_file();
-    const char *old = text ? text : HEADER;
+    char *text = read_file(path);
+    const char *old = text ? text : header;
     /* Between from and to goes the new text. */
     const char *from = NULL, *to = NULL, *p;
     const char *nl = strstr(old, "\r\n") || !strchr(old, '\n') ? "\r\n" : "\n";
@@ -123,30 +152,42 @@ int ini_write(const char *section, const char *key, const char *value, const cha
             replace = 1;
         }
     }
-    f = fopen(INI_FILE, "wb");
+    if (!value && !replace) {
+        free(text);
+        return 1;
+    }
+    f = open_file(path, "wb");
     if (!f) {
-        fprintf(stderr, "[SETTINGS] cannot write %s\n", INI_FILE);
+        fprintf(stderr, "[SETTINGS] cannot write %s\n", path);
         free(text);
         return 0;
     }
-    if (from) {
+    if (!value) {
+        /* All but the line and its newline. */
+        to += *to == '\r';
+        to += *to == '\n';
         fwrite(old, 1, (size_t)(from - old), f);
+        fputs(to, f);
     } else {
-        size_t n = strlen(old);
-        to = old + n;
-        fwrite(old, 1, n, f);
-        fprintf(f, "%s%s[%s]", n && old[n - 1] != '\n' ? nl : "", nl, section);
-    }
-    if (!replace) {
-        while (comment && *comment) {
-            int n = (int)strcspn(comment, "\n");
-            fprintf(f, "%s; %.*s", nl, n, comment);
-            comment += n + (comment[n] != 0);
+        if (from) {
+            fwrite(old, 1, (size_t)(from - old), f);
+        } else {
+            size_t n = strlen(old);
+            to = old + n;
+            fwrite(old, 1, n, f);
+            fprintf(f, "%s%s[%s]", n && old[n - 1] != '\n' ? nl : "", nl, section);
         }
-        fputs(nl, f);
+        if (!replace) {
+            while (comment && *comment) {
+                int n = (int)strcspn(comment, "\n");
+                fprintf(f, "%s; %.*s", nl, n, comment);
+                comment += n + (comment[n] != 0);
+            }
+            fputs(nl, f);
+        }
+        fprintf(f, "%s = %s", key, value);
+        fputs(*to ? to : nl, f);
     }
-    fprintf(f, "%s = %s", key, value);
-    fputs(*to ? to : nl, f);
     ok = !ferror(f);
     ok = !fclose(f) && ok;
     free(text);

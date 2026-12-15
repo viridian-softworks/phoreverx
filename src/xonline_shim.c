@@ -9,6 +9,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "gen/recomp_types.h"
 
@@ -29,7 +30,11 @@
  * PSO then called XLaunchNewImage(NULL, reason 7) and left for the online
  * dashboard's account signup.
  *
- * This reports one account instead. Layout of the 0x70-byte record, from
+ * This reports the player's gamertags instead, from PSO_GAMERTAGS ("XUID
+ * gamertag;XUID gamertag", written by frontend/gamertags.c from gamertags.ini
+ * in the save folder). With none, as in a --play or headless run before any
+ * gamertag is made, it reports one test
+ * account, so PSO still doesn't leave for the dashboard. Layout of the 0x70-byte record, from
  * what the original writes (0x003CCDF5 copies the 0x6C-byte disk record and
  * clears +0x08 and +0x6C):
  *   +0x00  QWORD  XUID
@@ -48,16 +53,30 @@ void sub_003CD1C1(void)
     uint32_t users  = MEM32(g_esp + 4);
     uint32_t pcount = MEM32(g_esp + 8);
     uint8_t *u = (uint8_t *)XBOX_PTR(users);
+    const char *p = getenv("PSO_GAMERTAGS");
+    uint32_t n = 0;
 
+    if (!p || !*p)
+        p = "0009000000000001 Test";
     memset(u, 0, XO_USER_SIZE * XO_MAX_USERS);
-    MEM32(users + 0x00) = 0x00000001u;          /* XUID low  */
-    MEM32(users + 0x04) = 0x00090000u;          /* XUID high */
-    memcpy(u + 0x0C, "Hunter", 7);
-    memcpy(u + 0x24, "xbox.com", 9);
-    memcpy(u + 0x38, "PASSPORT.NET", 13);
-    MEM32(pcount) = 1;
+    while (*p && n < XO_MAX_USERS) {
+        uint32_t at = users + n * XO_USER_SIZE;
+        char *end;
+        const unsigned long long xuid = strtoull(p, &end, 16);
+        const char *name = end + (*end == ' ');
+        const size_t len = strcspn(name, ";");
 
-    fprintf(stderr, "[XO] XOnlineGetUsers -> 1 fake account (\"Hunter\")\n");
+        MEM32(at + 0x00) = (uint32_t)xuid;
+        MEM32(at + 0x04) = (uint32_t)(xuid >> 32);
+        memcpy(u + n * XO_USER_SIZE + 0x0C, name, len < 15 ? len : 15);   /* stays 0-ended */
+        memcpy(u + n * XO_USER_SIZE + 0x24, "xbox.com", 9);
+        memcpy(u + n * XO_USER_SIZE + 0x38, "PASSPORT.NET", 13);
+        fprintf(stderr, "[XO] XOnlineGetUsers: %016llX \"%.*s\"\n", xuid, (int)len, name);
+        n++;
+        p = name + len;
+        p += *p == ';';
+    }
+    MEM32(pcount) = n;
     fflush(stderr);
 
     g_eax = 0;                                  /* S_OK */

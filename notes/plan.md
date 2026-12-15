@@ -147,7 +147,75 @@ Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; 
 - Widescreen
 - High frame rate by interpolation: the renderer draws in-between frames and the game keeps
   running at 30 fps, because changing the flip interval changes game speed (pass 9)
-- Keyboard typing in every text input field, including chat
+- Keyboard typing in every text input field, including chat. PSO has it built in: the XBE has
+  `TWindowKeyBoardHard` beside `TWindowKeyBoardSoft`, and `TKeyBoardControl`. The SDK emulates only the USB
+  pad, so PSO needs a keyboard to see: emulate a USB keyboard, or replace its keyboard read in `recomp_manual.c`.
+- Gamertags (decided 2026-12-15, built on branch `gamertags`): Play asks for one when there are none;
+  Settings > Gamertags creates and deletes them (not in the game: PSO reads them as it runs). At most 4, as
+  PSO's system file keeps 4 accounts. Each gets a random XUID (`0x0009` + 48 random bits), never changed:
+  newserv keys accounts on the XUID only, and saves the gamertag once, when it makes the account. They are kept
+  in `gamertags.ini` in the save folder, beside `UDATA`, so the GAME DATA and its accounts copy or sync together.
+  `frontend/gamertags.c` passes them to `xonline_shim.c` in `PSO_GAMERTAGS`; with none (`--play` or headless
+  before any is made) the shim reports a `Test` account. For newserv the XNADDR's `account_id` must be non-zero
+  too.
+- Save folder (2026-12-15, same branch): Settings > Save folder picks it (before the game starts); `pso.ini`
+  `[Saves] Folder`, passed to the SDK as `RECOMP_SAVE_DIR`, which moves only `UDATA`, `TDATA` and `TitleCache`.
+  Default: the SDK's `%LOCALAPPDATA%\xboxrecomp`. A folder with saves (a synced one) is used as it is; an empty
+  one gets a copy of the current saves; nothing is moved or merged. Saves move between installs because the SDK's
+  console keys (`xbox_HDKey`, `xbox_SignatureKey`, ...) are all zero: every install is the same console.
+  Sync from one PC at a time: `PSO_SYSTEM` is shared by all 4 GAME DATA.
+  Later: importing and exporting single characters (`PSO_CHARACTER_0n`, `PSO_GUILDCARD_0n`, and its account).
+- Closing while PSO saves (2026-12-15, same branch): Alt+F4 three seconds after a GAME DATA delete ended the
+  process while PSO was writing the save again (it deletes the whole save, then writes it file by file); the next
+  start found no `PSO_SYSTEM` and offered to delete all GAME DATA as damaged. (Later the same day a delete with
+  no close left the same save without `PSO_SYSTEM`, so the Alt+F4 likely wasn't the cause; see GAME DATA below.
+  The guard is still worth keeping.) Now `host_win32.c` watches
+  `g_xbox_path_hook` for `\UDATA` paths, and a close (the window, Alt+F4, Exit game) waits until no save file has
+  been touched for 2 s, with "Saving..." in the title; after 10 s it closes anyway. The files a delete removes
+  inside a save don't pass the hook (opened relative to the save's folder), but the folder, opened first, does.
+- [ ] Bug: "Creating Game Data" hangs for good after "All of the Game Data is damaged ... Is this okay?" > YES
+  (2026-12-15). Reproduces every time headless from a save with no `PSO_SYSTEM` (backup of the damaged save, a pad
+  movie pressing Up then A). PSO deletes the whole save (folder included) and then makes no file call at all
+  except its per-frame storage poller, `sub_002F2DF0` (`"%s%s"` of the save folder and `PSO_GUILDCARD_00`, then a
+  `*.*` scan for `SaveMeta.xbx`), which fails with path not found every frame. After a delete from the GAME DATA
+  menu (14:28 the same day) PSO did make the new save at once, so the two flows differ. A real Xbox surely didn't
+  hang here: look for what the creating step waits on (maybe the poller's state for the device, given "path
+  not found" where it expects "no save").
+  To reproduce: `private\repro\creating-game-data\` has the damaged save (`UDATA`), `yes.movie` and the scripts.
+  Copy `UDATA` into `<work>\save\`, then `python -I run_pso.py <work> <work>\yes.movie 90 5` runs it headless
+  (output in `<work>\run.log`, frames in `<work>\frames\`); `sheet.ps1 -dir <frames> -out sheet.png` tiles them.
+  Related, probably the same cause: a GAME DATA delete leaves the save without `PSO_SYSTEM` (see GAME DATA below),
+  which is what makes the next start call it damaged. Working theory: PSO isn't this broken on a real Xbox, so
+  the SDK answers some step of the delete-then-rewrite differently and PSO carries on as if it worked. Suspects:
+  (1) a save deleted and made again in the same session, within a second: anything the SDK keeps for the old
+  folder (a directory handle, a cached path) could send later writes nowhere; (2) files opened relative to the
+  save's folder handle (the delete does this, and those skip `g_xbox_path_hook`): if `PSO_SYSTEM` is written
+  that way it could fail unlogged; (3) the create disposition PSO uses for `PSO_SYSTEM` handled wrongly.
+  `xbox_kernel.log` logs only failed opens; a headless run's `run.log` has every `[FILE]` open with disposition,
+  result and caller. Next: trace a first start (which does make `PSO_SYSTEM`) and a delete from the GAME DATA
+  menu (`private\repro\delete-one-of-two\` holds the save after one), and compare how each reaches
+  `PSO_SYSTEM`. If PSO never asks for it in the delete, look at what the SDK returned before that; if it asks
+  and the call fails or lands elsewhere, the bug is in the SDK. `private\` is ignored by git: the repro saves
+  exist only on this PC.
+  GAME DATA is tied to its account (2026-12-15): `PSO_SYSTEM` (in `%LOCALAPPDATA%\xboxrecomp\UDATA\4d53004a\
+  <save>\`, beside `PSO_CHARACTER_00`-`03` and `PSO_GUILDCARD_00`-`03`) keeps 4 entries laid out as newserv's
+  `PSOXBSystemFile::UserEntry`: XUID, flags, write time, "not present", gamertag. In our save the entries start
+  at file offset 0x6160, not newserv's 0x118. GAME DATA whose account is gone stays in PSO's list and says the
+  gamertag no longer exists. PSO matches GAME DATA to its account by XUID only: a `--play` run (`Test`, XUID
+  ...0001) opened the Hunter GAME DATA (XUID ...0001) and played its character (2026-12-15). The gamertag
+  stored in `PSO_SYSTEM` is a label, so renaming a gamertag (same XUID) is safe for saves.
+  PSO's own delete removes an orphaned GAME DATA (2026-12-15), but `xbox_kernel.log` shows it deleted the whole
+  save: every `PSO_CHARACTER_0n`, `PSO_GUILDCARD_0n`, `PSO_SYSTEM`, `SaveMeta.xbx` and the folder, then started
+  a new save with only `PSO_CHARACTER_00` and `PSO_GUILDCARD_00`. So either one save folder is one unit to PSO
+  (deleting any GAME DATA wipes the others too), or `PSO_CHARACTER_00`-`03` are one GAME DATA's 4 character
+  slots and the "4 GAME DATA share one save" reading above is wrong.
+  Two gamertags, one GAME DATA each, delete the first in PSO (2026-12-15 16:03): the second stays in PSO's menu.
+  On disk PSO deleted the whole save again, then within 0.3 s wrote `SaveMeta.xbx`, `PSO_CHARACTER_00` and
+  `PSO_GUILDCARD_00` back, but no `PSO_SYSTEM` (its read at 16:03:00.416 fails, file not found). That is the
+  exact shape of the "damaged" save from 14:28, and this time nothing closed the game, so the damage is most
+  likely PSO's delete itself here, not the Alt+F4. Copy kept in `private\repro\delete-one-of-two\` (UDATA, log,
+  gamertags.ini). Still to check: whether `PSO_SYSTEM` comes back at the next save or quit (the log shows only
+  failed opens), and what writes `PSO_SYSTEM` on a first start, where it does get made.
 - Import saves from a Memory Unit image, instead of emulating Memory Units (decided 2026-12-13)
 - Test-only cheats and Sega's leftover debug tools (notes below)
 - Custom frontend: options, profile management, control rebinding, and a guided first-time setup

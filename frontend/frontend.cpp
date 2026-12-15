@@ -3,6 +3,7 @@
 #include "RmlUi_Platform_Win32.h"
 #include "RmlUi_Renderer_DX11.h"
 #include <xinput.h>
+#include <shobjidl.h>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -10,6 +11,7 @@
 
 #include "controls.h"
 #include "frontend.h"
+#include "gamertags.h"
 #include "settings.h"
 #include "setup_run.h"
 
@@ -36,12 +38,15 @@ public:
 
 static FrontendAction s_action;
 static void open_controls();
+static void open_gamertags(bool create);
 
 class MenuListener : public Rml::EventListener {
     void ProcessEvent(Rml::Event &event) override
     {
         const Rml::String &id = event.GetTargetElement()->GetId();
-        if (id == "play")
+        if (id == "play" && !gamertag_count())
+            open_gamertags(true);       /* PSO needs an account to put GAME DATA in */
+        else if (id == "play")
             s_action = FRONTEND_PLAY;
         else if (id == "settings")
             frontend_open_settings();
@@ -83,6 +88,10 @@ class ControlsKeys : public Rml::EventListener {
     void ProcessEvent(Rml::Event &event) override;
 };
 
+class GamertagsKeys : public Rml::EventListener {
+    void ProcessEvent(Rml::Event &event) override;
+};
+
 /* Controls screen: a block is one part of the pad, a cell one layout's answer
  * for one control. */
 struct Cell {
@@ -108,8 +117,9 @@ struct Frontend {
     HoverListener hover;
     SettingsKeys keys;
     ControlsKeys controls_keys;
+    GamertagsKeys gamertags_keys;
     Rml::Context *context = nullptr;
-    Rml::ElementDocument *launch = nullptr, *settings = nullptr, *controls = nullptr;
+    Rml::ElementDocument *launch = nullptr, *settings = nullptr, *controls = nullptr, *gamertags = nullptr;
     Rml::ElementDocument *setup = nullptr;      /* only in the setup program, which has no others */
 
     Rml::DataModelHandle model;
@@ -131,6 +141,15 @@ struct Frontend {
     int waiting = -1, waiting_column = 0;   /* the control to be bound */
     DWORD waiting_since = 0;
     bool released = false;      /* the pads, since the wait began */
+
+    Rml::DataModelHandle tags_model;
+    std::vector<Rml::String> tags;
+    Rml::String tags_help;
+    int tags_max = GAMERTAG_MAX;
+    bool creating = false;      /* the form for a new one is up */
+    int deleting = -1;          /* the gamertag whose Delete has been pressed once */
+    bool asked = false;         /* by Play: one made, the game starts */
+    Rml::String tags_focus;     /* what to focus once the screen has changed */
 
     Rml::DataModelHandle setup_model;
     Rml::String setup_state, setup_text;
@@ -183,6 +202,39 @@ static void step(int setting, int by)
         set_help("Could not save pso.ini: this holds only until the program ends.");
 }
 
+/* Windows' folder picker, starting in the save folder. UTF-8; empty if none was chosen. */
+static Rml::String ask_folder()
+{
+    Rml::String path;
+    IFileOpenDialog *dialog = nullptr;
+    IShellItem *item = nullptr, *start = nullptr;
+    PWSTR name = nullptr;
+    DWORD options = 0;
+
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
+        dialog->SetTitle(L"Choose where to keep your saves");
+        dialog->GetOptions(&options);
+        dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+        if (SUCCEEDED(SHCreateItemFromParsingName(RmlWin32::ConvertToUTF16(save_folder()).c_str(), nullptr,
+                                                  IID_PPV_ARGS(&start)))) {
+            dialog->SetFolder(start);
+            start->Release();
+        }
+        if (SUCCEEDED(dialog->Show(s_ui->hwnd)) && SUCCEEDED(dialog->GetResult(&item))) {
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &name))) {
+                path = RmlWin32::ConvertToUTF8(name);
+                CoTaskMemFree(name);
+            }
+            item->Release();
+        }
+        dialog->Release();
+    }
+    if (SUCCEEDED(com))
+        CoUninitialize();
+    return path;
+}
+
 static bool bind_settings()
 {
     Rml::DataModelConstructor m = s_ui->context->CreateDataModel("settings");
@@ -223,6 +275,28 @@ static bool bind_settings()
     });
     m.BindEventCallback("controls", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
         open_controls();
+    });
+    m.BindEventCallback("gamertags", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        open_gamertags(false);
+    });
+    m.BindEventCallback("focus_saves", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        s_ui->exiting = false;
+        s_ui->model.DirtyVariable("exiting");
+        s_ui->row = -1;
+        set_help(("Your GAME DATA and gamertags are in " + Rml::String(save_folder()) +
+                  ". Choose a folder you sync, such as Google Drive or Syncthing, to share them between PCs.").c_str());
+    });
+    m.BindEventCallback("saves", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        const Rml::String old = save_folder(), path = ask_folder();
+        int copied = 0;
+        if (path.empty())
+            return;
+        if (const char *wrong = save_folder_change(path.c_str(), &copied))
+            set_help(wrong);
+        else if (copied)
+            set_help(("Your saves were copied to " + path + ". The ones in " + old + " are still there.").c_str());
+        else
+            set_help(("Now using the saves in " + path + ".").c_str());
     });
     m.BindEventCallback("back", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
         close_settings();
@@ -449,6 +523,147 @@ static void waiting_pads(const int *pressed)
         stop_waiting();
 }
 
+/* ── Gamertags screen ──────────────────────────────────────── */
+
+static void set_tags_help(const char *text)
+{
+    s_ui->tags_help = text;
+    s_ui->tags_model.DirtyVariable("help");
+}
+
+static void refresh_tags()
+{
+    s_ui->tags.clear();
+    for (int i = 0; i < gamertag_count(); i++)
+        s_ui->tags.push_back(gamertag_get(i)->name);
+    s_ui->tags_model.DirtyVariable("tags");
+}
+
+/* The list, or the form for a new one. The focus moves once the screen has
+ * changed: before, what is to have it may be hidden or not made yet. */
+static void show_form(bool creating)
+{
+    s_ui->creating = creating;
+    s_ui->deleting = -1;
+    s_ui->tags_model.DirtyVariable("creating");
+    s_ui->tags_model.DirtyVariable("deleting");
+    if (creating)
+        s_ui->gamertags->GetElementById("name")->SetAttribute("value", "");
+    s_ui->tags_focus = creating ? "#name" : gamertag_count() ? "button.tag" : "#create";
+    set_tags_help("");
+}
+
+static void open_gamertags(bool create)
+{
+    s_ui->asked = create;
+    s_ui->launch->Hide();
+    s_ui->settings->Hide();
+    refresh_tags();
+    show_form(create);
+    s_ui->gamertags->Show();
+}
+
+static void close_gamertags()
+{
+    Rml::ElementDocument *to = s_ui->asked ? s_ui->launch : s_ui->settings;
+
+    s_ui->gamertags->Hide();
+    to->Show();
+    to->GetElementById(s_ui->asked ? "play" : "gamertags")->Focus();
+}
+
+static void create()
+{
+    const Rml::String name = s_ui->gamertags->GetElementById("name")->GetAttribute<Rml::String>("value", "");
+    const char *wrong = gamertag_add(name.c_str());
+
+    if (wrong) {
+        set_tags_help(wrong);
+        return;
+    }
+    refresh_tags();
+    if (s_ui->asked) {
+        close_gamertags();
+        s_action = FRONTEND_PLAY;
+    } else {
+        show_form(false);
+    }
+}
+
+static void cancel()
+{
+    if (s_ui->asked)
+        close_gamertags();
+    else
+        show_form(false);
+}
+
+void GamertagsKeys::ProcessEvent(Rml::Event &event)
+{
+    if (event.GetParameter<int>("key_identifier", 0) == Rml::Input::KI_ESCAPE) {
+        if (s_ui->creating)
+            cancel();
+        else
+            close_gamertags();
+    }
+}
+
+static bool bind_gamertags()
+{
+    Rml::DataModelConstructor m = s_ui->context->CreateDataModel("gamertags");
+    if (!m)
+        return false;
+    m.RegisterArray<std::vector<Rml::String>>();
+    m.Bind("tags", &s_ui->tags);
+    m.Bind("max", &s_ui->tags_max);
+    m.Bind("help", &s_ui->tags_help);
+    m.Bind("creating", &s_ui->creating);
+    m.Bind("deleting", &s_ui->deleting);
+    m.BindEventCallback("focus", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        const int i = args[0].Get<int>();
+        if (i != s_ui->deleting) {
+            s_ui->deleting = -1;
+            s_ui->tags_model.DirtyVariable("deleting");
+        }
+        if (!s_ui->creating)            /* the form's help says what was wrong */
+            set_tags_help(i >= 0 ? "Press a gamertag to delete it." : "");
+    });
+    /* Twice, as there is no undoing it. */
+    m.BindEventCallback("pick", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        const int i = args[0].Get<int>();
+        if (i != s_ui->deleting) {
+            s_ui->deleting = i;
+            s_ui->tags_model.DirtyVariable("deleting");
+            set_tags_help("Its GAME DATA stays in the game's list, but can't be played. A gamertag made again "
+                          "with the same name is a different account.");
+        } else if (!gamertag_delete(i)) {
+            set_tags_help("Could not save gamertags.ini in the save folder.");
+        } else {
+            refresh_tags();
+            show_form(false);
+        }
+    });
+    m.BindEventCallback("create", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        show_form(true);
+    });
+    m.BindEventCallback("back", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        close_gamertags();
+    });
+    m.BindEventCallback("ok", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        create();
+    });
+    m.BindEventCallback("cancel", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        cancel();
+    });
+    /* Enter in the box. */
+    m.BindEventCallback("typed", [](Rml::DataModelHandle, Rml::Event &event, const Rml::VariantList &) {
+        if (event.GetParameter<bool>("linebreak", false))
+            create();
+    });
+    s_ui->tags_model = m.GetModelHandle();
+    return true;
+}
+
 /* ── Setup screen ──────────────────────────────────────────── */
 
 static bool bind_setup()
@@ -511,7 +726,7 @@ static void keep_focus()
 {
     Rml::Element *now = s_ui->context->GetFocusElement();
 
-    if (now && now->GetTagName() == "button")
+    if (now && (now->GetTagName() == "button" || now->GetTagName() == "input"))
         s_ui->focus = now;
     else if (s_ui->focus && s_ui->focus->GetOwnerDocument()->IsVisible())
         s_ui->focus->Focus();
@@ -519,7 +734,8 @@ static void keep_focus()
 
 bool frontend_visible()
 {
-    return s_ui->setup || s_ui->launch->IsVisible() || s_ui->settings->IsVisible() || s_ui->controls->IsVisible();
+    return s_ui->setup || s_ui->launch->IsVisible() || s_ui->settings->IsVisible() || s_ui->controls->IsVisible()
+        || s_ui->gamertags->IsVisible();
 }
 
 void frontend_in_game()
@@ -554,12 +770,13 @@ bool frontend_init(HWND hwnd, ID3D11Device *dev, bool setup)
         s_ui->setup->Show();
         return true;
     }
-    if (s_ui->context && bind_settings() && bind_controls()) {
+    if (s_ui->context && bind_settings() && bind_controls() && bind_gamertags()) {
         s_ui->launch = s_ui->context->LoadDocument("ui/launch.rml");
         s_ui->settings = s_ui->context->LoadDocument("ui/settings.rml");
         s_ui->controls = s_ui->context->LoadDocument("ui/controls.rml");
+        s_ui->gamertags = s_ui->context->LoadDocument("ui/gamertags.rml");
     }
-    if (!s_ui->launch || !s_ui->settings || !s_ui->controls) {
+    if (!s_ui->launch || !s_ui->settings || !s_ui->controls || !s_ui->gamertags) {
         frontend_shutdown();
         return false;
     }
@@ -569,6 +786,8 @@ bool frontend_init(HWND hwnd, ID3D11Device *dev, bool setup)
     s_ui->settings->AddEventListener(Rml::EventId::Keydown, &s_ui->keys);
     s_ui->controls->AddEventListener(Rml::EventId::Mousemove, &s_ui->hover);
     s_ui->controls->AddEventListener(Rml::EventId::Keydown, &s_ui->controls_keys);
+    s_ui->gamertags->AddEventListener(Rml::EventId::Mousemove, &s_ui->hover);
+    s_ui->gamertags->AddEventListener(Rml::EventId::Keydown, &s_ui->gamertags_keys);
     s_ui->context->Update();    /* makes the rows */
     s_ui->launch->Show();
     return true;
@@ -586,8 +805,10 @@ bool frontend_message(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (!s_ui)
         return false;
-    /* A held key's repeats move the focus, but press nothing. */
-    if (m == WM_KEYDOWN && (l & (1 << 30)) && !(w >= VK_LEFT && w <= VK_DOWN && s_ui->waiting < 0))
+    /* A held key's repeats move the focus, but press nothing; in a text box they type. */
+    const Rml::Element *focus = s_ui->context->GetFocusElement();
+    const bool typing = focus && focus->GetTagName() == "input";
+    if (m == WM_KEYDOWN && (l & (1 << 30)) && !(w >= VK_LEFT && w <= VK_DOWN && s_ui->waiting < 0) && !typing)
         return true;
     if (s_ui->waiting >= 0 && waiting_message(m, w))
         return true;
@@ -692,6 +913,11 @@ void frontend_draw(ID3D11RenderTargetView *rtv, int width, int height)
         refresh_controls();
     }
     s_ui->context->Update();
+    if (!s_ui->tags_focus.empty()) {
+        if (Rml::Element *e = s_ui->gamertags->QuerySelector(s_ui->tags_focus))
+            e->Focus();
+        s_ui->tags_focus.clear();
+    }
     s_ui->render.BeginFrame();
     s_ui->context->Render();
     s_ui->render.EndFrame(rtv);

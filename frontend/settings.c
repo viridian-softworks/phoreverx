@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "controls.h"
+#include "gamertags.h"
 #include "ini.h"
 #include "settings.h"
 
@@ -63,7 +64,7 @@ static void read_entry(const char *section, const char *key, const char *value)
 {
     int i;
 
-    if (layout_read(section, key, value))
+    if (layout_read(section, key, value) || save_folder_read(section, key, value))
         return;
     for (i = 0; i < SETTING_COUNT; i++)
         if (ini_same(section, g_settings[i].section) && ini_same(key, g_settings[i].key)) {
@@ -88,6 +89,7 @@ void settings_load(void)
         if (e)
             snprintf(s_value[i], sizeof s_value[i], "%s", e);
     }
+    gamertags_load();
 }
 
 void settings_export(void)
@@ -95,6 +97,7 @@ void settings_export(void)
     int i;
     for (i = 0; i < SETTING_COUNT; i++)
         _putenv_s(g_settings[i].env, setting_value(i));
+    gamertags_export();
 }
 
 int setting_change(int setting, const char *value)

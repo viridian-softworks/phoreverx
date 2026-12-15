@@ -1,0 +1,47 @@
+#panel {
+    position: absolute;
+    left: 8%;
+    top: 14%;
+    width: 560dp;
+}
+
+h1 { margin-bottom: 24dp; }
+
+.delete {
+    display: none;
+    float: right;
+    font-size: 16dp;
+    color: #ffb347;
+}
+
+button.tag:focus .delete { display: inline; }
+
+#create { margin-top: 24dp; }
+
+#ask {
+    margin-bottom: 16dp;
+    color: #7fd0e8;
+}
+
+input {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    margin-bottom: 24dp;
+    padding: 12dp 20dp;
+    border-left: 4dp #ffb347;
+    background-color: #0a2a40c0;
+    font-size: 26dp;
+    caret-color: #ffb347;
+    nav: vertical;
+    tab-index: auto;
+}
+
+input selection { background-color: #1b6f93; color: #d8f4ff; }
+
+#help {
+    margin-top: 14dp;
+    min-height: 24dp;
+    font-size: 18dp;
+    color: #7fd0e8;
+}

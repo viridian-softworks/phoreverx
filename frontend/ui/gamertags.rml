@@ -1,0 +1,28 @@
+<rml>
+<head>
+    <title>Gamertags</title>
+    <link type="text/rcss" href="common.rcss"/>
+    <link type="text/rcss" href="gamertags.rcss"/>
+</head>
+<body data-model="gamertags">
+    <div id="panel">
+        <h1>GAMERTAGS</h1>
+        <div data-if="!creating">
+            <button class="tag" data-for="tag : tags" data-event-focus="focus(it_index)" data-event-click="pick(it_index)">
+                <span class="delete">{{deleting == it_index ? 'Press again to delete' : 'Delete'}}</span>
+                {{tag}}
+            </button>
+            <button id="create" data-if="tags.size < max" data-event-focus="focus(-1)" data-event-click="create">Create new GamerTag</button>
+            <button id="back" data-event-focus="focus(-1)" data-event-click="back">Back</button>
+        </div>
+        <div data-if="creating">
+            <p id="ask">Choose your gamertag: up to 15 letters, numbers and spaces, starting with a letter.
+                It's your name in the game and online.</p>
+            <input id="name" type="text" maxlength="15" data-event-change="typed"/>
+            <button id="ok" data-event-focus="focus(-1)" data-event-click="ok">Create</button>
+            <button id="cancel" data-event-focus="focus(-1)" data-event-click="cancel">Cancel</button>
+        </div>
+        <p id="help">{{help}}</p>
+    </div>
+</body>
+</rml>

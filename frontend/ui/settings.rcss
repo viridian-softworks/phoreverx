@@ -43,7 +43,7 @@ h1 { margin-bottom: 10dp; }
     color: #ffb347;
 }
 
-#controls, #back, #exit { width: 340dp; }
+#controls, #gamertags, #saves, #back, #exit { width: 340dp; }
 #controls { margin-top: 24dp; }
 
 #help {

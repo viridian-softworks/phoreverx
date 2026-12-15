@@ -23,6 +23,8 @@ typedef struct WindowGame {
     void (*block_input)(int on);            /* the screens have the input */
     void (*title)(wchar_t *out, int max);   /* asked once a second */
     void (*closing)(void);                  /* just before the process ends */
+    int  (*saving)(void);                   /* 1 while the game is at its saves: closing
+                                               now could leave them half written */
 } WindowGame;
 
 typedef struct WindowOptions {

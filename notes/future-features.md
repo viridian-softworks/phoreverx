@@ -4,6 +4,9 @@ Planned future features:
 - High resolution support
 - widescreen support
 - high frame rate support (likely interpolated since we probably don't want to mess with the internal game clock)
+- Text entry without a keyboard: use the system's own keyboard, not one of ours. On Android, RmlUi's SDL
+  backend already opens it (ActivateKeyboard -> SDL_StartTextInput). On Steam, Steam's keyboard. Only a
+  Windows PC with a controller and no Steam is left; an on-screen keyboard of our own only if that matters.
 
 Two versions, eventually (idea, 2026-12-14):
 - Pure: as close to 1:1 with the Xbox version as possible, including its bugs

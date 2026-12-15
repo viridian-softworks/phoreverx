@@ -331,9 +331,34 @@ static void game_closing(void)
     recomp_exit_hook_run("window");
 }
 
+/* When the game last opened, made or deleted anything of its saves. A save is
+ * many steps (PSO deletes the whole save, then writes it again file by file)
+ * with nothing open between them, so "recently" is what counts, not "now". The
+ * files a delete removes inside the save don't come by here, but the save's
+ * folder, opened first, does. */
+#define SAVE_QUIET_MS 2000
+static volatile LONG s_save_touched;
+
+static void watch_path(const char *xbox_path)
+{
+    const char *p;
+    for (p = xbox_path; *p; p++)
+        if (!_strnicmp(p, "\\UDATA", 6)) {
+            InterlockedExchange(&s_save_touched, (LONG)GetTickCount());
+            return;
+        }
+}
+
+static int game_saving(void)
+{
+    const LONG t = s_save_touched;
+    return t && GetTickCount() - (DWORD)t < SAVE_QUIET_MS;
+}
+
 static int run_window(int skip_launch)
 {
-    static const WindowGame game = { pso_boot, guest_frame_copy, game_input, block_input, guest_frame_title, game_closing };
+    static const WindowGame game = { pso_boot, guest_frame_copy, game_input, block_input, guest_frame_title, game_closing,
+                                     game_saving };
     WindowOptions o = { 0 };
 
     o.skip_launch = skip_launch;
@@ -358,6 +383,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     settings_load();
     settings_export();
     pso_set_defaults();
+    {
+        extern void (*g_xbox_path_hook)(const char *xbox_path);
+        g_xbox_path_hook = watch_path;
+    }
 
     /* Install VEH handler (first handler in chain) */
     /* Load symbols up front rather than from inside the handler: at fault

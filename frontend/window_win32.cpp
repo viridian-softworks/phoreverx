@@ -20,6 +20,9 @@ static bool s_running = true;
 static bool s_ready;            /* the screens are loaded */
 static HANDLE s_thread;         /* the game, once it has been started */
 static bool s_playing;          /* it has shown a picture */
+static DWORD s_close_asked;     /* when closing was asked for while the game saved; 0: not */
+
+#define CLOSE_WAIT_MS 10000     /* a game that never stops saving can still be closed */
 
 static ID3D11Device *s_dev;
 static ID3D11DeviceContext *s_ctx;
@@ -119,12 +122,28 @@ static void toggle_fullscreen()
     setting_change(SET_FULLSCREEN, setting_on(SET_FULLSCREEN) ? "0" : "1");
 }
 
+/* Ending the process mid-save would leave the saves half written, and the game
+ * would call them all damaged: wait until it has finished. */
+static void ask_close()
+{
+    if (s_thread && s_game->saving && s_game->saving()) {
+        if (!s_close_asked) {
+            s_close_asked = GetTickCount() | 1;
+            SetWindowTextW(s_hwnd, L"Saving... the game closes when it's done");
+        }
+    } else {
+        s_running = false;
+    }
+}
+
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     LRESULT result = 0;
 
     switch (m) {
     case WM_CLOSE:
+        ask_close();
+        return 0;
     case WM_DESTROY:
         s_running = false;
         return 0;
@@ -410,11 +429,13 @@ int window_main(const WindowGame *game, const WindowOptions *o)
             }
             break;
         case FRONTEND_QUIT:
-            s_running = false;
+            ask_close();
             break;
         default:
             break;
         }
+        if (s_close_asked && (!s_game->saving() || GetTickCount() - s_close_asked >= CLOSE_WAIT_MS))
+            s_running = false;
         if (!s_running)
             break;
         if (!o->shot)
@@ -432,7 +453,7 @@ int window_main(const WindowGame *game, const WindowOptions *o)
             s_game->block_input(block);
             blocked = block;
         }
-        if (s_thread && GetTickCount() - titled >= 1000) {
+        if (s_thread && !s_close_asked && GetTickCount() - titled >= 1000) {
             wchar_t title[128];
             s_game->title(title, 128);
             SetWindowTextW(s_hwnd, title);
