@@ -297,6 +297,23 @@ Still needed:
 Android: the PC builds a game pack from the user's ISO and the app imports it. Building on the phone might
 come later. Before starting a native Linux build, try the Windows build under Proton.
 
+Path to Android, in order (2026-12-14). Steps 2 and 3 are most of the work:
+0. Optional quick check: run the Windows build in Winlator (Wine, Box64 and DXVK on Android) to see whether it
+   plays on a phone at all. Not the product: translating x86-64 costs a lot of CPU.
+1. Windows parity first, so bugs are found on the desktop, not on a phone.
+2. Native Linux x86-64: `host_posix.c`, CMake conditions, the POSIX PGRAPH trap. First boot on the SDK's
+   software rasteriser.
+3. Vulkan renderer behind `Nv2aBackend`, built and checked on Windows against D3D11 frame by frame. Shaders
+   become GLSL or SPIR-V compiled at run time (shaderc or glslang), since NV2A state decides them. Do the
+   general "present" step here too.
+4. Linux ARM64 (a Pi 5 or any ARM64 board): the `transform_span` barrier, memory ordering, and 16 KB host pages
+   (more and more Android 15+ devices; the SDK already handles them for Apple ARM).
+5. Android app: NDK build with SDL2's Android project; pause and resume, rebuilding the Vulkan swapchain when
+   the surface is lost; a touch overlay, with Bluetooth pads as the main input; importing through the file picker.
+6. Game pack: the PC setup cross-compiles the generated code for `aarch64-linux-android` (NDK clang; maybe Zig)
+   into a `.so`, which the app imports with the disc data and loads. Google Play doesn't allow executable code
+   from outside Play, so the app would be sideloaded or F-Droid-style, not on the Play Store.
+
 ### Notes: online via newserv
 [newserv](https://github.com/fuzziqersoftware/newserv) already handles the PSO Xbox login (commands `DB`, `9A`, `9E`) and keys Xbox
 accounts on gamertag, user ID and account ID. Approach: override XNet's Winsock-style

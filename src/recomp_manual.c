@@ -25,6 +25,7 @@
 #include <string.h>   /* strchr */
 #include "platform/xbox_winnt.h"     /* SRWLOCK: windows.h, or the SDK's */
 #include "platform/win32_compat.h"  /* POSIX version of it */
+#include "platform/host_time.h"     /* xbox_HostNowNs */
 #include "gen/recomp_types.h"
 
 /* ── ICALL trace ring buffer ───────────────────────────────── */
@@ -73,35 +74,98 @@ extern void sub_003426B0(void);     /* wait for the frame thread's callbacks */
 static SRWLOCK s_cri_lock = SRWLOCK_INIT;
 static RECOMP_TLS int t_cri_depth;
 
-static void cri_acquire(void)
+/*
+ * RECOMP_CRI_TRACE=1: log each wait for the lock and each hold of it over 5 ms,
+ * and each gap over 50 ms between ADXT ticks, at t= seconds on the host's clock
+ * (the performance counter on Windows, as Python's perf_counter). For the music
+ * hitches in the Forest (2026-12-14).
+ */
+#define CRI_TRACE_NS     5000000ull
+#define CRI_TICK_GAP_NS 50000000ull
+static int s_cri_trace = -1;
+static RECOMP_TLS uint64_t t_cri_held_ns;
+static RECOMP_TLS const char *t_cri_site;
+
+static int cri_trace(void)
+{
+    if (s_cri_trace < 0) {
+        const char *e = getenv("RECOMP_CRI_TRACE");
+        s_cri_trace = e && *e == '1';
+    }
+    return s_cri_trace;
+}
+
+static void cri_take(const char *site)
+{
+    uint64_t t0 = cri_trace() ? xbox_HostNowNs() : 0;
+
+    AcquireSRWLockExclusive(&s_cri_lock);
+    if (t0) {
+        uint64_t now = xbox_HostNowNs();
+        if (now - t0 > CRI_TRACE_NS)
+            fprintf(stderr, "[CRI] t=%.3f %s waited %.1f ms for the lock\n",
+                    now / 1e9, site, (now - t0) / 1e6);
+        t_cri_held_ns = now;
+        t_cri_site = site;
+    }
+}
+
+static void cri_drop(void)
+{
+    if (t_cri_held_ns) {
+        uint64_t now = xbox_HostNowNs();
+        if (now - t_cri_held_ns > CRI_TRACE_NS)
+            fprintf(stderr, "[CRI] t=%.3f %s held the lock %.1f ms\n",
+                    now / 1e9, t_cri_site, (now - t_cri_held_ns) / 1e6);
+        t_cri_held_ns = 0;
+    }
+    ReleaseSRWLockExclusive(&s_cri_lock);
+}
+
+static void cri_acquire(const char *site)
 {
     if (t_cri_depth++ == 0)
-        AcquireSRWLockExclusive(&s_cri_lock);
+        cri_take(site);
 }
 
 static void cri_release(void)
 {
     if (t_cri_depth > 0 && --t_cri_depth == 0)
-        ReleaseSRWLockExclusive(&s_cri_lock);
+        cri_drop();
 }
 
-static void cri_lock(void)        { cri_acquire(); sub_00342640(); }
+static void cri_lock(void)        { cri_acquire("lock"); sub_00342640(); }
 static void cri_unlock(void)      { sub_00342680(); cri_release(); }
-static void cri_tick_adxt(void)   { cri_acquire(); sub_00342450(); cri_release(); }
-static void cri_tick_server(void) { cri_acquire(); sub_00342460(); cri_release(); }
+static void cri_tick_server(void) { cri_acquire("tick server"); sub_00342460(); cri_release(); }
+
+static void cri_tick_adxt(void)
+{
+    static uint64_t last;
+
+    if (cri_trace()) {
+        uint64_t now = xbox_HostNowNs();
+        if (last && now - last > CRI_TICK_GAP_NS)
+            fprintf(stderr, "[CRI] t=%.3f ADXT tick gap %.1f ms\n", now / 1e9, (now - last) / 1e6);
+        last = now;
+    }
+    cri_acquire("tick ADXT");
+    sub_00342450();
+    cri_release();
+}
 
 /* The frame thread may need the lock to finish, so let go of it meanwhile. */
 static void cri_wait_frame(void)
 {
     int depth = t_cri_depth;
+    const char *site = t_cri_site;
 
     if (depth) {
         t_cri_depth = 0;
-        ReleaseSRWLockExclusive(&s_cri_lock);
+        cri_drop();
     }
     sub_003426B0();
     if (depth) {
-        AcquireSRWLockExclusive(&s_cri_lock);
+        cri_take(site);
         t_cri_depth = depth;
     }
 }
@@ -123,7 +187,7 @@ extern void sub_00341E30_gen(void);
 
 /* Nested lock and unlock. CRI only takes the lock when its count (0x005AC5A4) is
  * zero, so the main thread could see the tick's count and skip the lock. */
-void sub_003444D0(void) { cri_acquire(); sub_003444D0_gen(); }
+void sub_003444D0(void) { cri_acquire("nested lock"); sub_003444D0_gen(); }
 void sub_003444F0(void) { sub_003444F0_gen(); cri_release(); }
 
 /* ADXF_ReadNw32: start loading a file. It stores the buffer handle (adxf+8)
@@ -131,17 +195,17 @@ void sub_003444F0(void) { sub_003444F0_gen(); cri_release(); }
  * the next load was refused, and its status still said "done" from this one.
  * PSO loads a file's last partial sector separately, so it got a file without
  * its tail and crashed in 0x0016C320 or 0x003138C3. */
-void sub_003415D0(void) { cri_acquire(); sub_003415D0_gen(); cri_release(); }
+void sub_003415D0(void) { cri_acquire("ADXF_ReadNw32"); sub_003415D0_gen(); cri_release(); }
 
 /* ADXF_GetStat: is the load done? The tick (0x00341860) writes the status before
  * it moves the file position on, so only read it between ticks. */
-void sub_00341A70(void) { cri_acquire(); sub_00341A70_gen(); cri_release(); }
+void sub_00341A70(void) { cri_acquire("ADXF_GetStat"); sub_00341A70_gen(); cri_release(); }
 
 /* ADXF_GetPtStat: go on loading an archive's index. After starting to read the
  * next block it returns the file's status as its own. If the tick finished that
  * read first, the status is "done", which the caller takes for the whole index:
  * it stops asking, the loader stays busy, and every later archive fails to open. */
-void sub_00341E30(void) { cri_acquire(); sub_00341E30_gen(); cri_release(); }
+void sub_00341E30(void) { cri_acquire("ADXF_GetPtStat"); sub_00341E30_gen(); cri_release(); }
 
 /* ── USB pad transfer wait ─────────────────────────────────── */
 

@@ -1,3 +1,45 @@
+diff --git a/src/apu/apu_state.h b/src/apu/apu_state.h
+index f17f75f..0d9f987 100644
+--- a/src/apu/apu_state.h
++++ b/src/apu/apu_state.h
+@@ -429,7 +429,7 @@ typedef struct MCPXAPUVPState {
+     uint8_t submix_headroom[NUM_MIXBINS];
+     float sample_buf[NUM_SAMPLES_PER_FRAME][2];
+     volatile uint8_t voice_locked[MCPX_HW_MAX_VOICES];
+-    volatile LONG voice_spin[MCPX_HW_MAX_VOICES];   /* see voice_spin_lock */
++    SRWLOCK voice_spin[MCPX_HW_MAX_VOICES];   /* see voice_spin_lock; zeroed = SRWLOCK_INIT */
+     uint16_t idle_trap_last;   /* the idle voice trapped last; see mcpx_apu_vp_frame */
+ 
+     struct {
+diff --git a/src/apu/apu_vp.c b/src/apu/apu_vp.c
+index 2f74341..f6a55a1 100644
+--- a/src/apu/apu_vp.c
++++ b/src/apu/apu_vp.c
+@@ -185,16 +185,20 @@ static void voice_off(MCPXAPUState *d, uint16_t v)
+ /* Per voice, as in xemu. A title's VOICE_LOCK arrives on its own thread while
+  * the frame thread holds d->lock across every voice of a frame, so taking
+  * d->lock here made each lock wait out the whole frame. The title only has to
+- * wait while the voice processor is working on the voice it locks. */
++ * wait while the voice processor is working on the voice it locks.
++ *
++ * A lock that blocks, not a spin. The frame thread can run on the title's
++ * core; a title thread of higher priority spinning there with SwitchToThread
++ * kept it from finishing the voice until the next scheduler tick, about
++ * 16 ms (PSO's ADXT tick, three times a second: hitches in its music). */
+ static void voice_spin_lock(MCPXAPUState *d, uint16_t v)
+ {
+-    while (InterlockedCompareExchange(&d->vp.voice_spin[v], 1, 0))
+-        SwitchToThread();
++    AcquireSRWLockExclusive(&d->vp.voice_spin[v]);
+ }
+ 
+ static void voice_spin_unlock(MCPXAPUState *d, uint16_t v)
+ {
+-    InterlockedExchange(&d->vp.voice_spin[v], 0);
++    ReleaseSRWLockExclusive(&d->vp.voice_spin[v]);
+ }
+ 
+ static void voice_lock(MCPXAPUState *d, uint16_t v, bool lock)
 diff --git a/src/d3d/CMakeLists.txt b/src/d3d/CMakeLists.txt
 index bb42c28..8706a1b 100644
 --- a/src/d3d/CMakeLists.txt

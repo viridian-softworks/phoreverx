@@ -12,6 +12,30 @@ disc: names come from its text file, quest files and executable. Nothing here wa
 An item works if it runs without a crash or freeze and adds no `[ICALL] Failed` line to the log. Compare with xemu
 at the same spot for picture, sound and speed. Put bugs in `recomp-report.md` and the date beside the item.
 
+## MVP (2026-12-14)
+A first stop before full parity: one player, Normal to Very Hard, a new character through Episodes I and II to both endings,
+saves that hold, no crashes, picture and sound as in xemu (the real Xbox where xemu can't settle it).
+
+Known bugs (details in `recomp-report.md`):
+- [ ] Freeze, then quit to the dashboard, on changing GAME DATA (CRI's file worker stuck on a read). Seen once
+- [ ] Crash in DirectSound's deferred routine (`sub_003B1D7C`). Seen once; `RECOMP_DISPATCH_GATE=1` may fix it
+- [ ] Brief music hitches in the Forest. Again in a play-through on 2026-12-14: sporadic, maybe more often between rooms, no
+      clear pattern. Likely fixed 2026-12-15 (pass 24); to confirm by ear
+
+From the sections below:
+- 1: opening movies; new, second and deleted GAME DATA
+- 2: all 12 classes; Quit Game saves everything; closing without Quit Game
+- 3: all of it, The Lab included
+- 4 and 5: every floor played through, not only the arrival room; every boss beaten, every form; both endings
+- 6: Normal to Very Hard unlock as on the Xbox
+- 7: three quests (1 Magnitude of Metal, one from the middle, 25 From the Depths). Quests run in the game's own interpreter,
+  so if these work the rest probably do
+- 8: all of it
+- 10: all of it
+
+Not in the MVP: split-screen (section 9), Ultimate, the other 22 quests, languages other than English, Options other than
+Sound, and the "To settle" items.
+
 ## Who covers what (2026-12-14)
 The game logic is Sega's own code, so the likely faults are functions the recompiler missed and our graphics, sound and input.
 Those need each piece of code to run, not every combination to be played.
@@ -101,9 +125,9 @@ Enemy names are the game's; which area each belongs to is from general knowledge
 
 Ran 2026-12-14: every area loads (arrival room only), and every boss fights for two minutes; none was beaten. Pass 23.
 
-- [ ] FOREST 1 and 2 (reached; butterflies and water `[x]`, fog `[~]`): Booma, Gobooma, Gigobooma, Savage Wolf,
+- [~] FOREST 1 and 2, played through 2026-12-14 (butterflies and water `[x]`, fog `[~]`): Booma, Gobooma, Gigobooma, Savage Wolf,
       Barbarous Wolf, Rag Rappy, Al Rappy, Mothmant, Monest, Hildebear, Hildeblue
-- [ ] Under the Dome: Dragon
+- [~] Under the Dome: Dragon, beaten 2026-12-14
 - [ ] CAVE 1, 2 and 3: Evil Shark, Pal Shark, Guil Shark, Poison Lily, Nar Lily, Grass Assassin, Nano Dragon,
       Pofuilly Slime, Pouilly Slime, Pan Arms (Migium, Hidoom)
 - [ ] Underground Channel: De Rol Le (*)

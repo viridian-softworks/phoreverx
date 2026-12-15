@@ -687,3 +687,34 @@ when the character list opened, and 30 seconds later the game quit (`HalReturnTo
 - Battle's maps, Seaside's second map and the Control Tower put the player at a placeholder spot.
 - Dark Falz: warp to floor 14 from Pioneer 2, which lands in the flower field; walking to the obelisk starts the fight.
   Coming from Vol Opt landed in the empty arena, where nothing happens.
+
+## Pass 24: music hitches in the Forest (2026-12-15)
+
+The user heard sporadic hitches in the Forest music twice (2026-12-14), perhaps more often between rooms. Fixed by timing,
+not yet by ear.
+
+**Cause.** The ADXT tick (`0x00342450`, on the VBlank thread) is where DirectSound writes the APU's voice registers. Each
+VOICE_LOCK waits for the APU's frame thread to finish that voice (`voice_spin_lock` in the SDK's `apu_vp.c`) by spinning
+with `SwitchToThread`. The frame thread isn't pinned, so Windows sometimes runs it on the guest core. The VBlank thread
+outranks it there (priority 1 against 0), and the spin never let it back on until the next scheduler tick. About 3 ticks a
+second held CRI's lock for 17 ms (max 36) while using under 0.1 ms of CPU, and a few times a run the ticks stopped for
+50-78 ms. Found by sampling the VBlank thread's stack during the tick (223 of 227 samples in that spin) while the frame
+thread sat idle.
+
+**Fix,** in the SDK patch: the per-voice lock is an SRW lock that blocks instead of spinning, so the frame thread gets
+the core at once. Still per voice, so a VOICE_LOCK still waits only for its own voice.
+
+**Tests,** Nort walking around Forest 1 (invincible), with `RECOMP_CRI_TRACE=1`:
+
+| | Before | After |
+|---|---|---|
+| ADXT tick holding CRI's lock over 5 ms (2 min) | 368, max 18.5 ms | 0 |
+| ADXT tick gaps over 50 ms (2 min) | 5 | 0 |
+| The same over 5 min, with `RECOMP_AUDIO_HOST=1` | | none; the device ran dry only once, at startup, as before |
+
+Tried and dropped: raising the VBlank thread to time-critical. It shortened the holds (median 8.5 ms) but didn't remove
+them, because the spin was the problem, not the priority.
+
+`RECOMP_CRI_TRACE=1` (in `src/recomp_manual.c`) stays: it logs each wait for CRI's lock and each hold of it over 5 ms, and
+each gap over 50 ms between ADXT ticks, with `t=` on the performance counter (the same clock as Python's `perf_counter`).
+Still to do: the user listening in the Forest.
