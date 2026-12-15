@@ -6,10 +6,21 @@ disc: names come from its text file, quest files and executable. Nothing here wa
 - `[ ]` not tested
 - `[~]` works in our build, but not compared with xemu
 - `[x]` works and matches xemu
+- `Ran <date>` after an item: a scripted run got through it with a clean log. That isn't parity: nobody compared it
 - `Xbox: same` or `Xbox: <difference>` after an item: compared with a real Xbox, which overrides xemu
 
 An item works if it runs without a crash or freeze and adds no `[ICALL] Failed` line to the log. Compare with xemu
 at the same spot for picture, sound and speed. Put bugs in `recomp-report.md` and the date beside the item.
+
+## Who covers what (2026-12-14)
+The game logic is Sega's own code, so the likely faults are functions the recompiler missed and our graphics, sound and input.
+Those need each piece of code to run, not every combination to be played.
+
+- **Claude, scripted runs** (area warp, invincibility): crashes, freezes, `[ICALL] Failed` lines, obvious picture faults. All 12
+  classes, languages and options, shops, bank and saving, techniques, every area and boss, the simpler quests
+- **Project owner, normal play:** one character through Episode I, then II. Feel, sound and timing; the real Xbox when
+  something looks off
+- **Alpha testers, later:** Ultimate, the long quests, Challenge, 3-4 player split-screen, other graphics cards. Ask for their logs
 
 Order: sections 1-3 with Forest (the plan's Forest run), then the rest of Episode I, Episode II, and the other modes.
 
@@ -20,14 +31,18 @@ on both, and note the Xbox's video mode (480i or 480p, widescreen or not).
 | Check                         | What to look for                                        | Phorever so far       | Real Xbox |
 |-------------------------------|---------------------------------------------------------|-----------------------|-----------|
 | Combat in Forest 1            | enemy behavior, hit timing, damage numbers, drops       | feels right; damage the same | damage: below |
-| Lens flare in Forest 1        | circles and rays when the camera faces the sun          | not seen, not looked for | present |
-| Monest's legs in front of its sac | do the edges of the holes show the sac or the ground? | the ground | |
+| Lens flare in Forest 1        | circles and rays when the camera faces the sun          | present; as bright as xemu | present |
+| Monest's legs in front of its sac | do the edges of the holes show the sac or the ground? | the ground | the ground (2026-12-14), so it's the game's own bug |
 | Sound                         | missing or cut-off effects, music loops, volume balance | sounds right, but a couple of brief hitches in the Forest | |
 | Speed in the Pioneer 2 city   | film the same walk: does the Xbox drop below 30 fps?    | steady 30 fps         | steady 30 fps (2026-12-14) |
 | Character shadow on Pioneer 2 | shape, darkness, edges                                  | not compared up close |           |
 | Water in Forest 1             | ripples, reflection, see-through                        | matches xemu          | matches   |
 | Thin lines                    | width and brightness                                    | matches xemu          | matches   |
 | Forest 1 map on arrival       | a grey floor shape, or only red doors and the arrow?    | depends on the layout | grey shape on arrival and in room 3 (one layout) |
+
+Lens flare brightness depends strongly on the angle: opacity is 0.7 x ((c - 0.6) x 3)^4, where c is the cosine of the angle
+between the camera and the sun (`0x000D8930`). 34 degrees off gives 0.16, 27 degrees 0.41. Measured in Forest 1, Phorever and
+xemu both fit it (2026-12-14). Compare only with the sun at the same height on the screen.
 
 City speed on the Xbox: a 23 s run across Pioneer 2, filmed at 59.8 fps. The picture changed on every second video frame,
 with no dropped frame found. About 8% couldn't be judged, mostly the start, where nothing moves.
@@ -84,6 +99,8 @@ The damage below is the same too.
 For each area: every room, door, switch, trap and container; both normal and battle music; the map; the way on.
 Enemy names are the game's; which area each belongs to is from general knowledge, so correct it as you play.
 
+Ran 2026-12-14: every area loads (arrival room only), and every boss fights for two minutes; none was beaten. Pass 23.
+
 - [ ] FOREST 1 and 2 (reached; butterflies and water `[x]`, fog `[~]`): Booma, Gobooma, Gigobooma, Savage Wolf,
       Barbarous Wolf, Rag Rappy, Al Rappy, Mothmant, Monest, Hildebear, Hildeblue
 - [ ] Under the Dome: Dragon
@@ -97,10 +114,13 @@ Enemy names are the game's; which area each belongs to is from general knowledge
 - [ ] Dark Falz, every form (*)
 - [ ] Ending movie (`ending_normal`), credits, and what opens afterwards
 
-(*) Uses functions that were missing until pass 12 and haven't been seen running since, so watch the log.
+(*) Uses functions that were missing until pass 12. Ran 2026-12-14 with a clean log, but not the later forms or the endings
+of the fights, so keep watching it.
 
 ## 5. Episode II areas
 Same checks as section 4.
+
+Ran 2026-12-14: every area loads (arrival room only), and every boss fights for two minutes; none was beaten. Pass 23.
 
 - [ ] VR Temple Alpha and Beta (returning Episode I enemies)
 - [ ] VR Temple Final: Barba Ray (Pig Ray, Ul Ray)
@@ -181,7 +201,7 @@ The disc has 25, and all of them are in the game's offline list. For each: start
 
 ## To settle
 - Control Tower (`map_jungle07`: Ill Gill, Del Lily, Epsilon) and Seaside's second map (`map_jungle06`): can they be
-  reached offline? No quest on the disc seems to be set in Episode II.
+  reached offline in normal play? Both load by area warp (2026-12-14). No quest on the disc seems to be set in Episode II.
 - Holiday decorations on Pioneer 2 and the holiday Rappies: do they ever appear offline?
 
 ## Not part of this list
