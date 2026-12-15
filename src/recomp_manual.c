@@ -22,6 +22,7 @@
 #include <stdint.h>
 #include <stddef.h>   /* ptrdiff_t */
 #include <stdlib.h>   /* getenv */
+#include <string.h>   /* strchr */
 #include "platform/xbox_winnt.h"     /* SRWLOCK: windows.h, or the SDK's */
 #include "platform/win32_compat.h"  /* POSIX version of it */
 #include "gen/recomp_types.h"
@@ -218,6 +219,151 @@ static void hit_attack(void)    { take_hit(sub_002A7CC0); }
 static void hit_attack2(void)   { take_hit(sub_002A87C0); }
 static void hit_poison(void)    { take_hit(sub_002002E0); }
 
+/* ── Test cheats: warp, EXP, items ─────────────────────────── */
+
+/*
+ * RECOMP_CHEAT_LIVE=<file>: each line appended to the file is done as soon as it
+ * is read, by the game's own code, so the result is what play would give:
+ *
+ *   warp <floor>    go to a floor of the episode being played (notes/plan.md),
+ *                   through the handler of the network command that does it (6x94)
+ *   exp <amount>    add EXP (TObjPlayer::add_actor_exp); the player's next update
+ *                   levels up as far as it reaches, stats and all
+ *   item <hex>      put an item in the inventory: up to 16 bytes, its 12 bytes of
+ *                   data and then the 4 of its second word (6x2B). Not Meseta
+ *   meseta <amount> set the Meseta carried
+ *   techs           learn every technique the class can, at its highest level
+ *
+ * Run from the player's update, so the game is in an area and on the main thread.
+ */
+extern void sub_001F8990(void);     /* TObjPlayer +0x04: update */
+extern void sub_00201350(void);     /* TObjPlayer +0x30: add_actor_exp */
+extern void sub_001E7C90(void);     /* 6x94: warp to a floor */
+extern void sub_001FB380(void);     /* 6x2B: create an item in an inventory */
+
+#define LOCAL_SLOT      0x00724660u /* this console's first player... */
+#define PLAYER_SLOTS    0x006322BCu /* ...as an index into these 12 pointers */
+#define ONLINE          0x00723F68u /* 6x2B refuses this console's players unless set */
+#define PLAYER_STATS    0x2B4       /* the player's stat block: level index, EXP, then */
+#define STATS_MESETA    0x20        /* ...Meseta */
+#define PLAYER_TECHS    0x480       /* 19 technique levels less one, 0xFF unlearned... */
+#define PLAYER_TECH_CAP 0x494       /* ...and the class's highest, 0xFF for none */
+#define TECH_COUNT      19
+#define TECH_RYUKER     14          /* one level only */
+#define TECH_REVERSER   17
+#define FLOOR_COUNT     18
+
+/* The next complete line of the file, or 0. Looks about twice a second. */
+static int next_cheat(char *line, int size)
+{
+    static const char *path;
+    static int checked, wait;
+    static long consumed;
+    int got = 0;
+    FILE *f;
+
+    if (!checked) {
+        checked = 1;
+        path = getenv("RECOMP_CHEAT_LIVE");
+        f = path && *path ? fopen(path, "rb") : NULL;
+        if (f) {            /* skip what an earlier run left in it */
+            fseek(f, 0, SEEK_END);
+            consumed = ftell(f);
+            fclose(f);
+        }
+    }
+    if (!path || !*path || --wait > 0)
+        return 0;
+    f = fopen(path, "rb");
+    if (!f)
+        return 0;
+    if (fseek(f, consumed, SEEK_SET) == 0 && fgets(line, size, f) && strchr(line, '\n')) {
+        consumed = ftell(f);
+        got = 1;
+    }
+    fclose(f);
+    wait = got ? 1 : 15;    /* several lines go one per update */
+    return got;
+}
+
+/* Call a game function with one stack argument, as its callers do. */
+static void call_with(recomp_func_t fn, uint32_t arg)
+{
+    uint32_t sp = g_esp;
+
+    MEM32(sp - 4) = arg;
+    g_esp = sp - 8;                             /* and a return address */
+    MEM32(g_esp) = 0;
+    fn();
+    g_esp = sp;
+}
+
+static void cheat_warp(int floor)
+{
+    uint32_t cmd = g_esp - 0x40;                /* below anything call_with uses */
+
+    if (floor < 0 || floor >= FLOOR_COUNT)
+        return;
+    MEM32(cmd) = 0x0294;                        /* the command: number, size in words */
+    MEM32(cmd + 4) = (uint32_t)floor;
+    call_with(sub_001E7C90, cmd);
+}
+
+static void cheat_item(uint32_t slot, const char *hex)
+{
+    static uint32_t next_id = 0x00F00000;       /* clear of the game's own */
+    uint32_t cmd = g_esp - 0x40, online = MEM32(ONLINE);
+    unsigned v;
+    int n = 0, used;
+
+    for (int i = 0; i < 0x1C; i += 4)
+        MEM32(cmd + i) = 0;
+    MEM8(cmd) = 0x2B;                           /* number, size in words, client */
+    MEM8(cmd + 1) = 7;
+    MEM16(cmd + 2) = (uint16_t)slot;
+    while (n < 16 && sscanf(hex, " %2x%n", &v, &used) == 1) {
+        MEM8(cmd + 4 + (n < 12 ? n : n + 4)) = (uint8_t)v;   /* the ID sits between */
+        hex += used;
+        n++;
+    }
+    MEM32(cmd + 4 + 12) = next_id++;
+    MEM8(cmd + 0x18) = 2;                       /* as the game sends it */
+    MEM32(ONLINE) = 1;
+    call_with(sub_001FB380, cmd);
+    MEM32(ONLINE) = online;
+}
+
+static void player_update(void)
+{
+    uint32_t player = g_ecx, slot = MEM32(LOCAL_SLOT);
+    char line[96], word[8];
+    int value, used;
+
+    sub_001F8990();
+    if (slot >= 12 || MEM32(PLAYER_SLOTS + slot * 4) != player || !next_cheat(line, sizeof line))
+        return;
+    fprintf(stderr, "[CHEAT] %s", line);
+    fflush(stderr);
+    if (sscanf(line, "%7s %n", word, &used) != 1)
+        return;
+    if (strcmp(word, "warp") == 0 && sscanf(line + used, "%d", &value) == 1) {
+        cheat_warp(value);
+    } else if (strcmp(word, "exp") == 0 && sscanf(line + used, "%d", &value) == 1) {
+        g_ecx = player;
+        call_with(sub_00201350, (uint32_t)value);
+    } else if (strcmp(word, "item") == 0) {
+        cheat_item(slot, line + used);
+    } else if (strcmp(word, "meseta") == 0 && sscanf(line + used, "%d", &value) == 1 && value >= 0) {
+        MEM32(MEM32(player + PLAYER_STATS) + STATS_MESETA) = (uint32_t)(value < 999999 ? value : 999999);
+    } else if (strcmp(word, "techs") == 0) {
+        for (int i = 0; i < TECH_COUNT; i++) {
+            uint8_t cap = MEM8(player + PLAYER_TECH_CAP + i);
+            if (cap != 0xFF)
+                MEM8(player + PLAYER_TECHS + i) = (i == TECH_RYUKER || i == TECH_REVERSER) ? 0 : cap;
+        }
+    }
+}
+
 /* ── Manual function overrides ─────────────────────────────── */
 
 /*
@@ -267,6 +413,7 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
     case 0x002A7CC0: return hit_attack;
     case 0x002A87C0: return hit_attack2;
     case 0x002002E0: return hit_poison;
+    case 0x001F8990: return player_update;
     }
     return (recomp_func_t)0;
 }

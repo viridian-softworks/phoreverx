@@ -644,3 +644,46 @@ and stops asking. The loader stays busy and every later archive fails to open.
 
 **Fix.** `src/recomp_manual.c` runs it under the CRI lock, as in passes 8 and 10. Same loads, several copies at once: the
 character appeared in 1 of 7 before, 6 of 6 after.
+
+## Pass 23: test cheats: warp, EXP, items (2026-12-14)
+
+`RECOMP_CHEAT_LIVE=<file>`: lines appended to the file are done at once, by the game's own code. Off by default. The commands and
+floor numbers are in `notes/plan.md`. A warp takes about 4 seconds.
+
+It calls the game's own handler for the network command that does this (6x94, `0x001E7C90`; newserv's
+`notes/handler-tables.txt` has its address for our build). That sets the next floor (`0x005721E0`) and map, raises "change floor"
+(`0x0072457C`), and the main loop does the rest, as for a teleporter. The current floor is `0x00638344`. `recomp_manual.c` calls
+it after the player's update (`0x001F8990`, entry `+0x04` of the table in pass 17), so it needs no recompile and only acts in an area.
+
+The other commands, found with the GameCube decomp's names (`tools/name_map.py`):
+- `exp`: `TObjPlayer::add_actor_exp` (`0x00201350`, table entry `+0x30`) only adds to the EXP. The player's update then levels up
+  as far as the EXP reaches, with the level-up window and the stats from the class's table. It does nothing on Pioneer 2.
+- `item`: the handler for 6x2B, "create item in inventory" (`0x001FB380`). Offline it refuses this console's own players unless
+  `0x00723F68` is set (it is online), so the cheat sets that for the call. Meseta can't be given this way.
+- `meseta`, `techs`: written straight to the player. Its stat block is at `+0x2B4` (level less one `+0x18`, EXP `+0x1C`, Meseta
+  `+0x20`). Technique levels less one are 19 bytes at `+0x480`, `0xFF` unlearned; the class's highest follow at `+0x494`, `0xFF`
+  where it can't learn one. Quit Game saves all of it.
+
+**Test characters** (`private/parity/testsave`, a copy of the saves with three more GAME DATAs): one of each class, made by
+`private/parity/mkchar.py` with the default look and name. Each is level 200 with 999999 Meseta, every technique its class can
+learn at the class's highest level, one weapon of each of the 12 basic types and a Barrier. Run the game with
+`RECOMP_SAVE_DIR` set to that folder. The first GAME DATA is the real one's copy: leave its characters alone.
+
+### Open: freeze, then quit to the dashboard, on changing GAME DATA
+Seen once, about 36 minutes into a session of making test characters, on the second change of GAME DATA: the picture froze
+when the character list opened, and 30 seconds later the game quit (`HalReturnToFirmware`, routine 2). The log is kept in
+`private/parity/phor/e-freeze-cri-shutdown.txt`.
+- The main thread was shutting down CRI's file system (`0x0034BB50`, then `0x0034E650`): it asks the worker thread's exit code
+  every 10 ms (`0x0030EE79` with the handle at `0x00749000`) and gives up after 3000 tries, with the message
+  `NWFSX_ShutdownThrd` / `Can not get thread exit code.` The game then quits.
+- The worker thread never got back to its loop (`0x00350390`), which checks for shutdown. It was inside a request, in
+  `0x0034FFC0`, sleeping 10 ms at a time in `0x0034F650`: waiting for a read that, by the look of it, never finished.
+- Likely one more CRI race, like passes 8, 10 and 22. Not reproduced yet.
+
+**First look at the whole game** (Nort, Normal, level 2, our build only; nothing compared with xemu or the Xbox):
+- Every floor loads in 2-4 s with no `[ICALL] Failed` line: Episode I 0-14, 16 and 17, Episode II 0-17.
+- Invincible, about two minutes with each boss: Dragon, De Rol Le, Vol Opt, Dark Falz's first phase, Gal Gryphon, Olga Flow's
+  first form, Barba Ray and Gol Dragon all run, with a clean log. None was beaten, so later forms haven't run.
+- Battle's maps, Seaside's second map and the Control Tower put the player at a placeholder spot.
+- Dark Falz: warp to floor 14 from Pioneer 2, which lands in the flower field; walking to the obelisk starts the fight.
+  Coming from Vol Opt landed in the empty arena, where nothing happens.

@@ -160,8 +160,29 @@ Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; 
 ### Furthest out
 - Mod support
 
+### Notes: mod support (idea, 2026-12-14)
+Goal: custom episodes and content, so others can port from GameCube Plus and Blue Burst. We build the doorway, not the content.
+1. **Content packs, no code:** quests, maps, textures and models loaded from a mods folder in place of the disc's. Quests are
+   scripts in the game's own interpreter, so much content needs no new code (most of Plus's extra quests, for one).
+2. **Code mods:** plugins (DLLs) that add enemy types, objects and area setup through a stable interface, grown out of the
+   hooks in `recomp_manual.c`. A new episode, such as Blue Burst's Episode 4, needs this layer.
+
+The hard part on our side: each episode has a fixed list of 18 floors, and the area, map and enemy tables are fixed-size and
+read all over the code. New areas mean finding every place that assumes those sizes.
+- GameCube Plus: its code is PowerPC, so it can't be lifted, but the decomp is exactly Plus USA, in C: porting is translating source.
+- Blue Burst: x86 but machine code only, its engine differs from ours, and most of Episode 4 is code, not data. For a dedicated modder.
+- Mods ship only their own code and patches; players supply the game files, as with the disc.
+
+### Parked: a GameCube source port (2026-12-14)
+A native port built from zeroz41/pso-decomp's C source (100% matched and linked), as a platform we could change from inside.
+Parked for lack of time, not doubt. Related work, as of 2026-12-14: sumadeumas/pso-plus-recomp (static recompilation of
+the GameCube version, playable, widescreen, free camera, texture packs, sockets), theanine3D/Caelum (Episode III, Aurora,
+mods), scottlowry/pso-metal (from the decomp's source, very early). Rough size: a year or more for one person. The hard
+parts are big-endian files loaded in place, and MusyX. First step if picked up: build one small unit (the PRS decompressor) for
+PC and test it against the original. Ask the decomp's community first.
+
 ### Notes: test cheats and debug tools
-Found by reading the code on 2026-12-12; apart from invincibility and the player's layout, nothing has been run. All of it would be off by default.
+Found by reading the code on 2026-12-12; apart from invincibility, the player's layout and area warp, nothing has been run. All of it would be off by default.
 - [x] **Invincibility:** set `RECOMP_INVINCIBLE=1` (pass 17). Current HP is at `+0x330` (16-bit) and max HP at
   `+0x2BC`, for enemies and for the player (`TObjPlayer`), with its position as three floats at `+0x38`:
   writing that moves the player within the loaded area, which made testing pass 13 much quicker.
@@ -175,7 +196,34 @@ Found by reading the code on 2026-12-12; apart from invincibility and the player
   `ecx` and a format string in `edx`. Filling it in could bring the text back. It also stands in for other
   empty functions, so the calls need filtering.
 - **Debug window:** `sub_0025A9A0` creates `TWindowDebug`; its only direct caller is `sub_00257F50`.
-- **Area warp:** not looked into. `TDebugForceWarp` survives only as a name, as far as we found.
+- [x] **Cheat file:** set `RECOMP_CHEAT_LIVE=<file>`, and each line appended to the file is done at once, by the game's own
+  code (pass 23). In PowerShell: `$env:RECOMP_CHEAT_LIVE = "$PWD\cheat.txt"`, start the game, then for example
+  `Add-Content cheat.txt "warp 11"`. Only in an area, not on the menus.
+  - `warp <floor>`: go to a floor (table below)
+  - `exp <amount>`: add EXP; the game levels up as far as it reaches. Not on Pioneer 2, where the game ignores EXP
+  - `item <hex>`: an item into the inventory, as its data bytes: `item 00 06 00` is a Handgun, `item 03 02 09 00` a Foie Lv.10
+    disk. Not Meseta
+  - `meseta <amount>`: set the Meseta carried
+  - `techs`: learn every technique the class can, at its highest level
+
+  Floor numbers count in the episode being played:
+
+  | Floor | Episode I | Episode II |
+  |---|---|---|
+  | 0 | Pioneer 2 | Lab |
+  | 1, 2 | Forest 1, 2 | VR Temple Alpha, Beta |
+  | 3, 4 | Cave 1, 2 | VR Spaceship Alpha, Beta |
+  | 5 | Cave 3 | Central Control Area |
+  | 6, 7 | Mine 1, 2 | Jungle Area North, East |
+  | 8, 9 | Ruins 1, 2 | Mountain Area, Seaside Area |
+  | 10 | Ruins 3 | Seabed Upper |
+  | 11 | Dragon | Seabed Lower |
+  | 12 | De Rol Le | Gal Gryphon |
+  | 13 | Vol Opt | Olga Flow |
+  | 14 | Dark Falz (warp from Pioneer 2, then walk to the obelisk) | Barba Ray |
+  | 15 | Lobby (not tried) | Gol Dragon |
+  | 16 | Spaceship (Battle) | Seaside's second map |
+  | 17 | Palace (Battle) | Control Tower |
 - newserv's `system/client-functions` has Xbox patches with addresses for our build. Its `$warp`, `$next` and
   `$infhp` commands need a connection to its server.
 

@@ -4,3 +4,14 @@ Planned future features:
 - High resolution support
 - widescreen support
 - high frame rate support (likely interpolated since we probably don't want to mess with the internal game clock)
+
+Two versions, eventually (idea, 2026-12-14):
+- Pure: as close to 1:1 with the Xbox version as possible, including its bugs
+- Enhanced: optional fixes and features, including the ones above
+- One program: each enhancement is its own switch, off by default, so the default settings are pure
+- Pure stays compatible with existing private servers; enhanced can go beyond what they support
+- Mark each switch as local (picture, sound, controls: safe on any server) or shared (anything other players or the
+  server must agree on: only where everyone has it)
+
+Original bugs to fix in the enhanced version (confirmed on a real Xbox):
+- Monest: where its legs are in front of its sac, the edges of the holes show the ground instead of the sac
