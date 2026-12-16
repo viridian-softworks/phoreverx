@@ -95,17 +95,17 @@ The damage below is the same too.
 - [x] Logos and title screen `Xbox: same`
 - [~] Opening movies: Episode I (`pso_x_op_e`) and Episode II (`pso_x_op_ep2`) `Ran 2026-12-15` (both played from title idle, decoded cleanly, skipped back to title on Start)
 - [~] GAME DATA and GAMERTAG select
-- [ ] New, second and deleted GAME DATA
-- [ ] Options: Language, Sound (Monaural, Stereo, Dolby Surround), BGM TEST, Sound Balance, Snapshot
+- [~] New, second and deleted GAME DATA `Ran 2026-12-16` (from empty `RECOMP_SAVE_DIR`, created GAME DATA 1 and GAME DATA 2, deleted GAME DATA 2, and verified GAME DATA 1 survived intact and reloaded cleanly, confirming `68b8f03`)
+- [ ] Options: Language, Sound (Monaural, Stereo, Dolby Surround), BGM TEST, Sound Balance, Snapshot (`Ran 2026-12-16`: Xbox Mode `OPTIONS` lists `BGM TEST`, `Sound Balance`, `Ship communication mode`, `Purchase Hunter's License`, and `End`; `BGM TEST` played multiple tracks and `Sound Balance` sliders rendered cleanly; Language and Sound output mode come from the Xbox Dashboard EEPROM rather than an in-game menu, and Snapshot is absent on Xbox; audio balance still to compare by ear with xemu)
 - [ ] All five languages: English, Japanese, German, French, Spanish
 
 ## 2. Characters and saving
 - [x] Create a character, save it and load it `Xbox: same`
 - [~] All 12 classes: HUmar, HUnewearl, HUcast, HUcaseal, RAmar, RAmarl, RAcast, RAcaseal, FOmar, FOmarl, FOnewm,
       FOnewearl. For each: create, enter Pioneer 2, attack `Ran 2026-12-15` (all 12 entered Pioneer 2, warped to Forest 1 and attacked with clean logs)
-- [ ] Dressing Room, Recreate, Change name, delete
+- [~] Dressing Room, Recreate, Change name, delete `Ran 2026-12-16` (Dressing Room 10,000 Meseta costume & hair RGB edit saved cleanly; Recreate deleted slot 1 and entered Character Creation; Voice Masking `VOICE EFFECT` screen rendered cleanly; Xbox `SELECT CHARACTER` popup has `Confirm / Dressing Room / Cancel / Recreate / Voice Masking / Move character` with no separate standalone Rename or Delete outside Recreate)
 - [~] Quit Game saves items, Meseta, EXP, quest progress and the bank `Ran 2026-12-15` (playtime and Meseta persisted across Quit Game -> Episode II reload; quest progress and bank persistence after reload still to check)
-- [ ] After closing without Quit Game, the game's own warning and item loss are the same as on the Xbox
+- [ ] After closing without Quit Game, the game's own warning and item loss are the same as on the Xbox (`Ran 2026-12-16`: killing `pso_recomp.exe` abruptly from Offline Single Mode Pioneer 2 without Quit Game reloaded with no warning dialog and all 18/30 items + 999,999 Meseta intact—`PSO_CHARACTER_03` had saved on Pioneer 2 arrival; still to compare with real Xbox and Multi Mode)
 
 ## 3. Pioneer 2
 - [x] Principal Tyrell's scene `Xbox: same`
@@ -117,7 +117,7 @@ The damage below is the same too.
 - [ ] Hunter's Guild: list, accept, cancel, report, reward (`Ran 2026-12-15`: list, accept *Magnitude of Metal* with client briefing, and cancel; report and reward still to check)
 - [x] Transporter to Ragol `Xbox: same`
 - [ ] Transporter to areas already reached; Ryuker's gate both ways (`Ran 2026-12-16`: Ryuker Forest 1 -> Pioneer 2 -> Forest 1 both ways works cleanly on FOnewearl; Transporter area list still to check)
-- [ ] The Lab (Episode II's hub), with the same services (`Ran 2026-12-15`: Natasha briefing and Lab hub load cleanly; Lab services still to check)
+- [~] The Lab (Episode II's hub), with the same services `Ran 2026-12-16` (Natasha briefing and Lab hub, guard gating locked West Gal Da Val transporter, East VR Transporter -> VR Temple Alpha, two-way blue City Teleporter <-> Episode II Pioneer 2 Shopping Deck, and Episode II Arms Shop `Buy/Sell` + weapon stat list all ran cleanly)
 
 ## 4. Episode I areas
 For each area: every room, door, switch, trap and container; both normal and battle music; the map; the way on.
@@ -203,8 +203,8 @@ The disc has 25, and all of them are in the game's offline list. For each: start
 - [ ] Mags: feeding, evolving, following the player
 - [ ] Leveling up; dying and returning to Pioneer 2
 - [ ] Drops: boxes, enemies, rare items, Meseta
-- [ ] Every Main Menu page: items, equipment, Action Menu, shortcuts, Symbol Chat, Area Map, Quest Board, status,
-      Options (Button Config, Cursor Position, Message Speed, Vibration, Map Direction)
+- [~] Every Main Menu page: items, equipment, Action Menu, shortcuts, Symbol Chat, Area Map, Quest Board, status,
+      Options (Button Config, Cursor Position, Message Speed, Vibration, Map Direction) `Ran 2026-12-16` (visually verified `Items`, `Equip`, `MAG`, `Area Map` in Forest 1, `Quest Board` greyed out when no quest active, `Customize -> Action Menu / Technique`, `Chat -> Shortcut / Symbol Chat + editor / Guild Card / Info Board`, `Status -> Player Parameter 1-3 / Offline Score`, and all 6 `Options` screens including `Auto Disconnect`)
 
 ## 9. Split-screen, 2 to 4 players
 - [ ] Choosing this mode, with a controller and a character for each player

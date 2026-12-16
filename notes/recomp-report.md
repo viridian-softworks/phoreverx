@@ -791,3 +791,48 @@ lines, crashes, or freezes occurred in any run.
   authentic Normal -> Hard unlock (beating Dragon/De Rol Le/Vol Opt/Dark Falz on one save), completing/reporting the 3 MVP
   Hunter's Guild quests (*Magnitude of Metal*, a mid-list quest, *From the Depths*), The Lab shops/services, Dressing Room /
   character delete / GAME DATA create & delete, Options / Sound / BGM TEST, and closing without Quit Game.
+
+## Pass 27: GAME DATA create/delete, character management, Options, Main Menu, abrupt quit, and The Lab (2026-12-16)
+
+Continued the headless, muted scripted MVP sweep on isolated saves (empty save directory for GAME DATA creation/deletion,
+isolated copies of `private/parity/testsave` for the rest), visually inspecting every captured screenshot montage and checking
+`stderr` for `[ICALL] Failed`, crashes, and hangs. Zero `[ICALL] Failed` lines, crashes, or freezes occurred in any run.
+
+- **New, second, and deleted GAME DATA (verifying `68b8f03`):** Booted from a completely empty `RECOMP_SAVE_DIR`, created
+  GAME DATA 1 (`NEW GAME DATA -> Confirm -> Gamertag Test -> YES`), verified `UDATA\4d53004a\B5B5EFB8A58F\` save files were
+  created (`PSO_SYSTEM`, `PSO_CHARACTER_00..03`, `PSO_GUILDCARD_00..03`, metadata/image `.xbx`), created GAME DATA 2 in slot 1,
+  and deleted GAME DATA 2 (`Delete -> YES`). Visually confirmed slot 1 returned to `NEW GAME DATA` while GAME DATA 1 remained
+  intact and reloaded cleanly into `SELECT GAME MODE`.
+- **Dressing Room, Recreate, and Voice Masking:** On isolated `testsave` GAME DATA 2, confirmed the Xbox `SELECT CHARACTER`
+  popup contains 6 entries (`Confirm`, `Dressing Room`, `Cancel`, `Recreate`, `Voice Masking`, `Move character`—no standalone
+  Rename or Delete outside `Recreate`). Paid 10,000 Meseta to enter the **Dressing Room** on `HUmar`, changed costume color and
+  opened the Hair RGB sliders (`1/10`), and saved cleanly through confirmation. Used **Recreate** on slot 1 (`HUnewearl`),
+  accepted the deletion prompt, and entered `CHARACTER CREATION` cleanly. Also opened **Voice Masking** (`VOICE EFFECT` `1/5`
+  sliders).
+- **Mode `OPTIONS` & Multi Mode controller select:** Confirmed Xbox Mode `OPTIONS` lists `BGM TEST`, `Sound Balance`,
+  `Ship communication mode`, `Purchase Hunter's License`, and `End` (Language and Sound output mode come from the Xbox
+  Dashboard EEPROM, and Snapshot is absent on Xbox). Played multiple tracks in `BGM TEST` (*A song for eternal story*,
+  *OPENING THEME*, *Prenotion*, *Image of hero*, *Codes of silence*, *Mother earth of dishonesty PART1*), opened `Sound
+  Balance` (BGM/SE sliders), and verified `MULTI MODE -> SELECT A CONTROLLER (PLAYER 1..4)` renders cleanly.
+- **Every in-game Main Menu page:** Visually verified all pages on `FOnewearl`:
+  - `Item Pack`: `Equip`, `Items`, `MAG` (3D Mag + stats), `Area Map` (in Forest 1 with L/R zoom; greyed out on Pioneer 2),
+    and `Quest Board` (greyed out when no quest is active).
+  - `Chat`: `Shortcut` (soft keyboard), `Symbol Chat` (`Registered Symbols`, `Face Type / New Parts / Parts Edit / Change SE /
+    Capture / Register Symbols`, `Face Parts / Object Parts`), `Guild Card`, and `Info Board`.
+  - `Status`: `Player Parameter` pages `1/3`–`3/3` and `Offline Score` (`Battle 1st..4th`).
+  - `Options`: all 6 sub-screens—`Map Direction`, `Button Config`, `Cursor Position`, `Message Speed`, `Vibration`, and
+    `Auto Disconnect`.
+- **Closing without Quit Game:** Loaded `FOnewearl` (GAME DATA 4 slot 3) into Offline Single Mode Pioneer 2 (`18/30` items
+  including unequipped consumables/weapons, `999,999` Meseta; `PSO_CHARACTER_03` written on Pioneer 2 arrival), killed
+  `pso_recomp.exe` abruptly without `Quit Game`, and reloaded on the same save directory. No warning dialog appeared and all
+  18/30 items and 999,999 Meseta remained intact (matches expected Offline Single Mode behavior; still to compare with real
+  Xbox / Multi Mode).
+- **The Lab & Episode II Pioneer 2 hub:** Dismissed Natasha Milarose's intro briefing (53 `A` presses), verified Lab upper/lower
+  decks, Lab guard dialogue gating the locked West Gal Da Val transporter (*"You may not use this until the Chief gives her
+  permission"*), East VR Simulator Transporter (`(-9760, -7, 0)`) warping cleanly into **VR Temple Alpha** (`floor 1`), and
+  two-way warping through The Lab's South blue City Teleporter (`(-10000, 0, 120)` <-> `(165, 0, 40)`) to **Episode II
+  Pioneer 2 Shopping Deck** and back. On Episode II Pioneer 2, talked to the corridor officer and opened the **Arms Shop**
+  (`Buy/Sell` + weapon inventory and stat comparison panel) cleanly.
+- **Still left for scripted MVP parity:** Hard Dark Falz Form 3 kill + `ending_normal.sfd` movie (via boss-entity tracking),
+  authentic Normal -> Hard unlock (beating Dragon/De Rol Le/Vol Opt/Dark Falz on one save), and completing/reporting the 3 MVP
+  Hunter's Guild quests (*Magnitude of Metal*, a mid-list quest, and *From the Depths*).
