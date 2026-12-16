@@ -173,30 +173,19 @@ Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; 
   `g_xbox_path_hook` for `\UDATA` paths, and a close (the window, Alt+F4, Exit game) waits until no save file has
   been touched for 2 s, with "Saving..." in the title; after 10 s it closes anyway. The files a delete removes
   inside a save don't pass the hook (opened relative to the save's folder), but the folder, opened first, does.
-- [ ] Bug: "Creating Game Data" hangs for good after "All of the Game Data is damaged ... Is this okay?" > YES
-  (2026-12-15). Reproduces every time headless from a save with no `PSO_SYSTEM` (backup of the damaged save, a pad
-  movie pressing Up then A). PSO deletes the whole save (folder included) and then makes no file call at all
-  except its per-frame storage poller, `sub_002F2DF0` (`"%s%s"` of the save folder and `PSO_GUILDCARD_00`, then a
-  `*.*` scan for `SaveMeta.xbx`), which fails with path not found every frame. After a delete from the GAME DATA
-  menu (14:28 the same day) PSO did make the new save at once, so the two flows differ. A real Xbox surely didn't
-  hang here: look for what the creating step waits on (maybe the poller's state for the device, given "path
-  not found" where it expects "no save").
-  To reproduce: `private\repro\creating-game-data\` has the damaged save (`UDATA`), `yes.movie` and the scripts.
-  Copy `UDATA` into `<work>\save\`, then `python -I run_pso.py <work> <work>\yes.movie 90 5` runs it headless
-  (output in `<work>\run.log`, frames in `<work>\frames\`); `sheet.ps1 -dir <frames> -out sheet.png` tiles them.
-  Related, probably the same cause: a GAME DATA delete leaves the save without `PSO_SYSTEM` (see GAME DATA below),
-  which is what makes the next start call it damaged. Working theory: PSO isn't this broken on a real Xbox, so
-  the SDK answers some step of the delete-then-rewrite differently and PSO carries on as if it worked. Suspects:
-  (1) a save deleted and made again in the same session, within a second: anything the SDK keeps for the old
-  folder (a directory handle, a cached path) could send later writes nowhere; (2) files opened relative to the
-  save's folder handle (the delete does this, and those skip `g_xbox_path_hook`): if `PSO_SYSTEM` is written
-  that way it could fail unlogged; (3) the create disposition PSO uses for `PSO_SYSTEM` handled wrongly.
-  `xbox_kernel.log` logs only failed opens; a headless run's `run.log` has every `[FILE]` open with disposition,
-  result and caller. Next: trace a first start (which does make `PSO_SYSTEM`) and a delete from the GAME DATA
-  menu (`private\repro\delete-one-of-two\` holds the save after one), and compare how each reaches
-  `PSO_SYSTEM`. If PSO never asks for it in the delete, look at what the SDK returned before that; if it asks
-  and the call fails or lands elsewhere, the bug is in the SDK. `private\` is ignored by git: the repro saves
-  exist only on this PC.
+- [x] Bug: "Creating Game Data" hung for good after "All of the Game Data is damaged ... Is this okay?" > YES
+  (2026-12-15), and a GAME DATA delete left the save without `PSO_SYSTEM`. Fixed 2026-12-15 in the SDK
+  (`kernel_file.c`, Win32 `xbox_NtQueryDirectoryFile`; in `patches/sdk-local.patch`). Cause: PSO's delete-one-file
+  step, `sub_002F2DF0`, deletes the file (`DeleteFileA`), then `FindFirstFileA("<save>\*.*")` to see whether
+  anything but `SaveMeta.xbx` is left; if nothing is, it deletes the whole save (`XDeleteSaveGame`). XAPI passes
+  `*.*` to `NtQueryDirectoryFile` as an empty pattern, which means "everything"; the SDK searched `<dir>\` and
+  found nothing, so the first file PSO deleted took the whole save with it. The game-side state machine
+  (`sub_00015AB0`, from the dispatcher at `0x14A91`) then retried deleting `PSO_GUILDCARD_00` from a folder that
+  no longer existed, every frame. With the fix PSO deletes the files one by one, remakes the full save with
+  `PSO_SYSTEM` and reaches GAME DATA select (tested headless from a save with no `PSO_SYSTEM`). The GAME DATA
+  menu delete goes through the same step; the user confirmed it fixed in play (2026-12-15).
+  To reproduce headless: copy a save, remove `PSO_SYSTEM`, and play a pad movie pressing Start at the title and
+  Up then A at the dialog (movie frames are absolute, not deltas; boot time varies, so repeat the presses).
   GAME DATA is tied to its account (2026-12-15): `PSO_SYSTEM` (in `%LOCALAPPDATA%\xboxrecomp\UDATA\4d53004a\
   <save>\`, beside `PSO_CHARACTER_00`-`03` and `PSO_GUILDCARD_00`-`03`) keeps 4 entries laid out as newserv's
   `PSOXBSystemFile::UserEntry`: XUID, flags, write time, "not present", gamertag. In our save the entries start
@@ -214,8 +203,8 @@ Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; 
   `PSO_GUILDCARD_00` back, but no `PSO_SYSTEM` (its read at 16:03:00.416 fails, file not found). That is the
   exact shape of the "damaged" save from 14:28, and this time nothing closed the game, so the damage is most
   likely PSO's delete itself here, not the Alt+F4. Copy kept in `private\repro\delete-one-of-two\` (UDATA, log,
-  gamertags.ini). Still to check: whether `PSO_SYSTEM` comes back at the next save or quit (the log shows only
-  failed opens), and what writes `PSO_SYSTEM` on a first start, where it does get made.
+  gamertags.ini). Explained by the `*.*` bug above (the first file deleted took the whole save); fixed and
+  confirmed 2026-12-15.
 - Import saves from a Memory Unit image, instead of emulating Memory Units (decided 2026-12-13)
 - Test-only cheats and Sega's leftover debug tools (notes below)
 - Custom frontend: options, profile management, control rebinding, and a guided first-time setup
