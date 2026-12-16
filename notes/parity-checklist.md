@@ -17,7 +17,7 @@ A first stop before full parity: one player, Normal to Very Hard, a new characte
 saves that hold, no crashes, picture and sound as in xemu (the real Xbox where xemu can't settle it).
 
 Known bugs (details in `recomp-report.md`):
-- [ ] Freeze, then quit to the dashboard, on changing GAME DATA (CRI's file worker stuck on a read). Seen once
+- [ ] Freeze, then quit to the dashboard, on changing GAME DATA (CRI's file worker stuck on a read). Seen once; not reproduced in 12 consecutive GAME DATA switches (2026-12-15, pass 25)
 - [ ] Crash in DirectSound's deferred routine (`sub_003B1D7C`). Seen once; `RECOMP_DISPATCH_GATE=1` may fix it
 - [ ] Brief music hitches in the Forest. Again in a play-through on 2026-12-14: sporadic, maybe more often between rooms, no
       clear pattern. Likely fixed 2026-12-15 (pass 24); to confirm by ear
@@ -93,7 +93,7 @@ The damage below is the same too.
 
 ## 1. Startup and menus
 - [x] Logos and title screen `Xbox: same`
-- [ ] Opening movies: Episode I (`pso_x_op_e`) and Episode II (`pso_x_op_ep2`)
+- [~] Opening movies: Episode I (`pso_x_op_e`) and Episode II (`pso_x_op_ep2`) `Ran 2026-12-15` (both played from title idle, decoded cleanly, skipped back to title on Start)
 - [~] GAME DATA and GAMERTAG select
 - [ ] New, second and deleted GAME DATA
 - [ ] Options: Language, Sound (Monaural, Stereo, Dolby Surround), BGM TEST, Sound Balance, Snapshot
@@ -101,23 +101,23 @@ The damage below is the same too.
 
 ## 2. Characters and saving
 - [x] Create a character, save it and load it `Xbox: same`
-- [ ] All 12 classes: HUmar, HUnewearl, HUcast, HUcaseal, RAmar, RAmarl, RAcast, RAcaseal, FOmar, FOmarl, FOnewm,
-      FOnewearl. For each: create, enter Pioneer 2, attack
+- [~] All 12 classes: HUmar, HUnewearl, HUcast, HUcaseal, RAmar, RAmarl, RAcast, RAcaseal, FOmar, FOmarl, FOnewm,
+      FOnewearl. For each: create, enter Pioneer 2, attack `Ran 2026-12-15` (all 12 entered Pioneer 2, warped to Forest 1 and attacked with clean logs)
 - [ ] Dressing Room, Recreate, Change name, delete
-- [ ] Quit Game saves items, Meseta, EXP, quest progress and the bank
+- [~] Quit Game saves items, Meseta, EXP, quest progress and the bank `Ran 2026-12-15` (playtime and Meseta persisted across Quit Game -> Episode II reload; quest progress and bank persistence after reload still to check)
 - [ ] After closing without Quit Game, the game's own warning and item loss are the same as on the Xbox
 
 ## 3. Pioneer 2
 - [x] Principal Tyrell's scene `Xbox: same`
 - [x] Arrival area `Xbox: same`
-- [ ] Shops: weapons, armor and items, buying and selling
-- [ ] Tekker (item identification)
-- [ ] Bank: items and Meseta, in and out
+- [~] Shops: weapons, armor and items, buying and selling `Ran 2026-12-15` (Arms, Guards and Tools shops bought/sold with exact Meseta changes)
+- [~] Tekker (item identification) `Ran 2026-12-15` (identified untekked `? SPECIAL WEAPON` for 100 Meseta)
+- [~] Bank: items and Meseta, in and out `Ran 2026-12-15` (deposited and withdrew both Meseta and items in Check Room)
 - [x] Medical Center `Xbox: same`
-- [ ] Hunter's Guild: list, accept, cancel, report, reward
+- [ ] Hunter's Guild: list, accept, cancel, report, reward (`Ran 2026-12-15`: list, accept *Magnitude of Metal* with client briefing, and cancel; report and reward still to check)
 - [x] Transporter to Ragol `Xbox: same`
-- [ ] Transporter to areas already reached; Ryuker's gate both ways
-- [ ] The Lab (Episode II's hub), with the same services
+- [ ] Transporter to areas already reached; Ryuker's gate both ways (`Ran 2026-12-16`: Ryuker Forest 1 -> Pioneer 2 -> Forest 1 both ways works cleanly on FOnewearl; Transporter area list still to check)
+- [ ] The Lab (Episode II's hub), with the same services (`Ran 2026-12-15`: Natasha briefing and Lab hub load cleanly; Lab services still to check)
 
 ## 4. Episode I areas
 For each area: every room, door, switch, trap and container; both normal and battle music; the map; the way on.
@@ -130,13 +130,13 @@ Ran 2026-12-14: every area loads (arrival room only), and every boss fights for 
 - [~] Under the Dome: Dragon, beaten 2026-12-14
 - [ ] CAVE 1, 2 and 3: Evil Shark, Pal Shark, Guil Shark, Poison Lily, Nar Lily, Grass Assassin, Nano Dragon,
       Pofuilly Slime, Pouilly Slime, Pan Arms (Migium, Hidoom)
-- [ ] Underground Channel: De Rol Le (*)
+- [~] Underground Channel: De Rol Le (*) `Ran 2026-12-15` (beaten on Normal; docked cleanly)
 - [ ] MINE 1 and 2: Gillchic, Dubchic, Dubwitch, Canadine, Canane, Sinow Beat, Sinow Gold, Garanz
-- [ ] Monitor Room: Vol Opt (*)
+- [~] Monitor Room: Vol Opt (*) `Ran 2026-12-15` (beaten on Normal, both forms, loot and exit warp spawned)
 - [ ] RUINS 1, 2 and 3: Dimenian, La Dimenian, So Dimenian, Claw, Bulk, Bulclaw, Delsaber, Chaos Sorcerer,
       Dark Gunner, Death Gunner, Chaos Bringer, Dark Belra
-- [ ] Dark Falz, every form (*)
-- [ ] Ending movie (`ending_normal`), credits, and what opens afterwards
+- [ ] Dark Falz, every form (*) (`Ran 2026-12-16`: Darvants, Form 1, and Form 2 beaten on Normal; Hard Form 3 via `0x724628 = 1` ran Form 2 -> Form 3 transformation cutscene and 4+ min of Form 3 combat with zero errors; final Form 3 kill still to verify)
+- [ ] Ending movie (`ending_normal`), credits, and what opens afterwards (`Ran 2026-12-16`: Normal Episode I ending teleporter ran Red Ring + mirror reflection, scrolling credits, blue hex section, `© SONICTEAM / SEGA, 2000, 2003` with spinning Pioneer 2, and `PSO_CHARACTER_03` auto-save cleanly; `ending_normal.sfd` on Hard+ Form 3 clear and full Normal -> Hard unlock still to verify)
 
 (*) Uses functions that were missing until pass 12. Ran 2026-12-14 with a clean log, but not the later forms or the endings
 of the fights, so keep watching it.
@@ -147,16 +147,16 @@ Same checks as section 4.
 Ran 2026-12-14: every area loads (arrival room only), and every boss fights for two minutes; none was beaten. Pass 23.
 
 - [ ] VR Temple Alpha and Beta (returning Episode I enemies)
-- [ ] VR Temple Final: Barba Ray (Pig Ray, Ul Ray)
+- [~] VR Temple Final: Barba Ray (Pig Ray, Ul Ray) `Ran 2026-12-15` (beaten on Normal; death cutscene and dock)
 - [ ] VR Spaceship Alpha and Beta (returning Episode I enemies)
-- [ ] VR Spaceship Final: Gol Dragon
+- [~] VR Spaceship Final: Gol Dragon `Ran 2026-12-15` (beaten on Normal; death animation and clear arena)
 - [ ] Central Control Area, Jungle Area North, Jungle Area East, Mountain Area, Seaside Area: Merillia, Meriltas,
       Gee, Gi Gue, Mericarol, Merikle, Mericus, Ul Gibbon, Zol Gibbon, Gibbles, Sinow Berill, Sinow Spigell
-- [ ] Cliffs of Gal Da Val: Gal Gryphon
+- [~] Cliffs of Gal Da Val: Gal Gryphon `Ran 2026-12-15` (beaten on Normal; drops spawned)
 - [ ] Seabed Upper and Lower levels: Dolmolm, Dolmdarl, Morfos, Recobox, Recon, Sinow Zoa, Sinow Zele, Deldepth,
       Delbiter
-- [ ] Test Subject Disposal Area: Olga Flow, every form
-- [ ] Episode II ending
+- [~] Test Subject Disposal Area: Olga Flow, every form `Ran 2026-12-15` (Form 1 and Form 2 beaten on Normal; exit teleporter spawned)
+- [~] Episode II ending `Ran 2026-12-16` (Olga Flow Form 1 and Form 2 beaten on Normal -> red exit teleporter -> Flowen's sword spotlight, water ripples, photon particles and full credits cleanly, zero errors)
 
 ## 6. Difficulties
 - [ ] Normal, Hard, Very Hard and Ultimate unlock as on the Xbox
@@ -196,10 +196,10 @@ The disc has 25, and all of them are in the game's offline list. For each: start
 
 ## 8. Combat, items and menus
 - [ ] Normal, hard and special attacks for every weapon type; three-hit timing feels the same
-- [ ] Techniques: Foie, Gifoie, Rafoie, Barta, Gibarta, Rabarta, Zonde, Gizonde, Razonde, Grants, Megid, Deband,
-      Jellen, Zalure, Shifta, Resta, Anti, Reverser, Ryuker
-- [ ] Photon Blasts: Farlla, Estlla, Golla (*), Pilla, Leilla, Mylla & Youlla
-- [ ] Android traps; Poison, Paralysis, Slow, Confusion, Freeze and Shock
+- [~] Techniques: Foie, Gifoie, Rafoie, Barta, Gibarta, Rabarta, Zonde, Gizonde, Razonde, Grants, Megid, Deband,
+      Jellen, Zalure, Shifta, Resta, Anti, Reverser, Ryuker `Ran 2026-12-15` (all 19 cast on Lv200 FOnewearl in Forest 1 with TP consumed and VFX rendered)
+- [~] Photon Blasts: Farlla, Estlla, Golla (*), Pilla, Leilla, Mylla & Youlla `Ran 2026-12-16` (all 6 fired on Lv200 FOnewearl in Forest 1 with PB gauge `100.0 -> 0.0`, distinct HUD emblems, rainbow PB dimension, chain `(1)`, and Shifta/Deband buffs from Mylla & Youlla; zero `[ICALL] Failed`)
+- [ ] Android traps; Poison, Paralysis, Slow, Confusion, Freeze and Shock (`Ran 2026-12-16`: HUcast Damage Trap and Confuse Trap bound via Action List and placed in Forest 1 with counts `5 -> 4` and trap orbs rendered; Freeze, Slow, and Poison observed in boss fights; Freeze Trap, Paralysis, Confusion, and Shock still to check)
 - [ ] Mags: feeding, evolving, following the player
 - [ ] Leveling up; dying and returning to Pioneer 2
 - [ ] Drops: boxes, enemies, rare items, Meseta

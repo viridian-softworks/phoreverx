@@ -718,3 +718,76 @@ them, because the spin was the problem, not the priority.
 `RECOMP_CRI_TRACE=1` (in `src/recomp_manual.c`) stays: it logs each wait for CRI's lock and each hold of it over 5 ms, and
 each gap over 50 ms between ADXT ticks, with `t=` on the performance counter (the same clock as Python's `perf_counter`).
 Still to do: the user listening in the Forest.
+
+## Pass 25: scripted MVP parity sweep (2026-12-15)
+
+Headless, muted runs on isolated copies of `private/parity/testsave` (`RECOMP_INVINCIBLE=1` for combat/bosses), with visual
+inspection of captured screenshots and error checks across `stderr` for `[ICALL] Failed`, crashes, and hangs. Zero new
+`[ICALL] Failed` lines, crashes, or freezes turned up in any run.
+
+- **Opening movies:** Left the title screen idle through two attract cycles. Both `pso_x_op_ep2.sfd` (Gal Da Val island/ocean)
+  and `pso_x_op_e.sfd` (Ragol/Pioneer 2 in orbit) streamed (`00 00 01 BA`), decoded full-color frames, and returned cleanly to
+  the title on Start.
+- **Pioneer 2 & The Lab services:** Exercised Arms, Guards, and Tools shops (buy and sell with exact Meseta deductions/credits),
+  Tekker (identified a cheated untekked `? SPECIAL WEAPON` for 100 Meseta and cleared its flag), Check Room bank (deposited and
+  withdrew both Meseta and items), Hunter's Guild (listed quests, accepted *Magnitude of Metal* through its client briefing
+  cutscene, and canceled it cleanly), Ryuker (Forest 1 -> Pioneer 2), Quit Game save persistence (playtime `0000:07 -> 0000:35`
+  and Meseta `932775` persisted into Episode II), and The Lab (Natasha Milarose intro briefing and Lab hub). Also verified
+  Customize -> Action Menu binding and Chat Shortcut's soft keyboard (`TWindowKeyBoardSoft`).
+- **All 12 classes & all 19 techniques:** Cycled GAME DATA 2-4 through all 12 level-200 test classes (Pioneer 2, Forest 1,
+  3-hit attack), and cast every technique (`Foie` through `Ryuker`, including `Reverser`) on FOnewearl in Forest 1—verified
+  current TP (`player + 0x332`, max TP at `+0x2BE`) decreased on all 19 casts with spell effects and buff icons rendering.
+- **Boss kills (Normal, all phases):** With Lv200 FOnewearl (`Gizonde`, `Rafoie`, `Grants` bound on the Action Menu), visually
+  beat every unbeaten Normal boss:
+  - Episode I: De Rol Le (raft combat -> dock), Vol Opt (Phase 1 screens/pillars -> Form 2 giant mech -> loot & exit warp),
+    Dark Falz (obelisk altar at `(-9894, 16, -225)` -> Darvants -> Form 1 -> Form 2 killed; Freeze and Slow status effects also
+    observed).
+  - Episode II: Barba Ray (raft combat + Poison status -> death cutscene -> dock), Gol Dragon (death animation -> clear arena),
+    Gal Gryphon (cliff walk trigger -> tornado/combat -> drops), Olga Flow (Form 1 elevator -> falling-shaft cutscene -> Form 2
+    underwater arena awakened -> Form 2 killed -> death shaft cutscene -> red exit teleporter spawned).
+- **GAME DATA switching stress test:** Ran 12 consecutive GAME DATA switches across slots 2 -> 3 -> 4 (entering `SELECT
+  CHARACTER` each time). All 12 passed with no freeze or `NWFSX_ShutdownThrd` quit; the Pass 23 CRI shutdown race remains
+  unreproduced.
+- **Still left from this sweep:** Stepping into the post-Falz and post-Olga Flow ending teleporters (with `A` left as Interact)
+  to verify `ending_normal.sfd`, credits, and Episode II's ending; Dark Falz Form 3 (Hard+); all 6 Photon Blasts (notably
+  Golla); completing/reporting the 3 MVP quests; and testing Ryuker's return gate back to Ragol.
+
+## Pass 26: endings, all 6 Photon Blasts, Android traps, Ryuker return, and Hard Dark Falz Form 3 (2026-12-16)
+
+Continued the headless, muted scripted MVP sweep on isolated copies of `private/parity/testsave` (`RECOMP_INVINCIBLE=1`), with
+visual inspection of every capture montage and `stderr` checks for `[ICALL] Failed`, crashes, and hangs. Zero `[ICALL] Failed`
+lines, crashes, or freezes occurred in any run.
+
+- **Episode I Normal ending & credits:** With Lv200 FOnewearl (`A` left as Interact, `B = Rafoie`, `X = Grants`), beat Normal
+  Dark Falz (Darvants -> Form 1 -> Form 2 dead at `+112s`) and entered the glowing red ending teleporter at `(95, 0, -95)`.
+  Visually verified Red Ring Rico's rotating Red Ring with mirror floor reflection, scrolling blue/white credits, the blue
+  hexagonal credits section, and `PRESENTED BY SEGA / CREATED BY SONICTEAM / © SONICTEAM / SEGA, 2000, 2003` with the spinning
+  Pioneer 2 ship. `PSO_CHARACTER_03` auto-saved cleanly during the ending transition. (Note: `ending_normal.sfd`, referenced
+  from `sub_000E4B60`, did not play on Normal Form 2 clear and appears to belong to the Hard+ Form 3 ending path; beating Dark
+  Falz alone without the earlier Normal bosses also did not unlock Hard on `testsave`.)
+- **Episode II ending & credits:** Beat Normal Olga Flow Form 1 and Form 2 on Lv200 FOnewearl and stepped into the red exit
+  teleporter at `(-10000, 0, -160)`. Visually verified Flowen's sword in the spotlight with water ripples, photon particles,
+  and scrolling blue/white credits through 7 sampled frames with zero errors.
+- **Hard Dark Falz Form 3 (and bonus Hard Barba Ray):** Located the current difficulty global (`MEM32(0x724628)`: `0=Normal`,
+  `1=Hard`, `2=Very Hard`, `3=Ultimate`) via `sub_000E4B60` / `sub_000347C0`. Setting `0x724628 = 1` on Episode I Pioneer 2
+  before warping to floor 14 cleanly ran Hard Darvants -> Form 1 -> Form 2 -> Form 2-to-Form 3 transformation cutscene
+  (`+188s`) -> 4+ minutes of Hard Form 3 combat (Grants beams, Soul Steal, sky-tracking camera) with zero `[ICALL] Failed` or
+  freezes; Form 3 remained airborne outside our blind rim-patrol aim cone, so its final death blow and `ending_normal.sfd`
+  playback remain to verify with boss-entity tracking. An earlier menu mis-aim into Episode II also beat Hard Barba Ray (with
+  Pig Ray and a Star Atomizer drop) cleanly.
+- **All 6 Photon Blasts (`Farlla`, `Estlla`, `Golla (*)`, `Pilla`, `Leilla`, `Mylla & Youlla`):** Mapped the PB state on
+  `TObjPlayer` from the recompiled code: gauge float at `+0x4F8` (`0.0f..100.0f`, read by HUD at `recomp_0057.c:11992` and PB
+  dispatcher at `recomp_0042.c:28243`), PB-ready flag bit 1 (`| 2`) at `+0x4FC` (`recomp_0045.c:13874`), and the PB R-palette
+  slots at `+0x548 + {4, 8, 12}` (`A/B/X`) using action type `5` (`loc_001FF250` in the `0x001FF298` jump table). Equipped two
+  Lv200 Mags (`Varuna` and `Mitra`) on FOnewearl in Forest 1, visually confirmed all 6 rainbow PB icons on the R-palette HUD,
+  and fired all 6 Photon Blasts—every summon drained `PB 100.0 -> 0.0`, rendered its distinct top-left HUD emblem, chain `(1)`,
+  and swirling rainbow PB dimension (with Shifta/Deband buff icons applied by Mylla & Youlla), and returned cleanly to Forest 1
+  with zero `[ICALL] Failed` (including `Golla (*)`).
+- **Android traps & Ryuker both ways:** On `HUcast` (GAME DATA 2 slot 3) in Forest 1, opened the Android Action List, bound
+  Damage Trap and Confuse Trap, and placed both (counts `5 -> 4`, glowing trap orbs rendered cleanly). On `FOnewearl` in Forest
+  1, cast Ryuker, warped Forest 1 -> Pioneer 2 (`(-312, 0, -113)`), and stepped back through Pioneer 2's red Ryuker gate back
+  to the exact Forest 1 origin (`(-9.71, 23.03, 22.83)`) with zero errors.
+- **Still left for scripted MVP parity:** Hard Dark Falz Form 3 kill + `ending_normal.sfd` movie (via boss-entity tracking),
+  authentic Normal -> Hard unlock (beating Dragon/De Rol Le/Vol Opt/Dark Falz on one save), completing/reporting the 3 MVP
+  Hunter's Guild quests (*Magnitude of Metal*, a mid-list quest, *From the Depths*), The Lab shops/services, Dressing Room /
+  character delete / GAME DATA create & delete, Options / Sound / BGM TEST, and closing without Quit Game.
