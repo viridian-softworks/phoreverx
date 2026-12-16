@@ -65,7 +65,7 @@ they aren't x86 code.
   `verr` (0x0041BD4E). The ones at 0x0041xxxx are in `.rdata` range, so they're probably data
   mis-decoded as code. The `cli`/`sti` pair is near the entry point (0x00311FAE) and is worth
   checking if boot hangs early.
-- Running it through the Bash tool is unreliable (the output got lost). Run it from a normal
+- Running it through an agent shell tool is unreliable (the output got lost). Run it from a normal
   terminal and expect about 15 minutes.
 
 ## First run (2026-12-11)

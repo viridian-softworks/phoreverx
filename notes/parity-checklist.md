@@ -40,7 +40,7 @@ Sound, and the "To settle" items.
 The game logic is Sega's own code, so the likely faults are functions the recompiler missed and our graphics, sound and input.
 Those need each piece of code to run, not every combination to be played.
 
-- **Claude, scripted runs** (area warp, invincibility): crashes, freezes, `[ICALL] Failed` lines, obvious picture faults. All 12
+- **AI, scripted runs** (area warp, invincibility): crashes, freezes, `[ICALL] Failed` lines, obvious picture faults. All 12
   classes, languages and options, shops, bank and saving, techniques, every area and boss, the simpler quests
 - **Project owner, normal play:** one character through Episode I, then II. Feel, sound and timing; the real Xbox when
   something looks off

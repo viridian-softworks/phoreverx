@@ -1,0 +1,73 @@
+---
+name: parity-testing
+description: >-
+  Use this skill when running Phorever headless/muted test runs, isolating save
+  directories, using test cheats (RECOMP_INVINCIBLE, RECOMP_CHEAT_LIVE),
+  checking runtime diagnostics, or running side-by-side xemu parity scripts in
+  private/parity/.
+---
+
+# Phorever Testing & Parity Harness
+
+## Mandatory Agent Guardrails
+
+1. **Headless & muted by default:** Set `RECOMP_HEADLESS=1` and `RECOMP_MUTE=1` per command (never persistently) unless the user asks for a visible window or sound.
+   - Do **not** use `RECOMP_FB_WINDOW=0` on Windows: the SDK only checks whether the variable exists.
+   - `RECOMP_MUTE=1` silences only the audio output device; audio timing and `RECOMP_AUDIO_WAV` still work. Mute `xemu` too when running it.
+2. **Isolate saves:** Never run automated tests against the user's live `%LOCALAPPDATA%\xboxrecomp` saves directly. Copy `UDATA` and `TDATA` to a temp folder (or use a copy of `private\parity\testsave`) and point `RECOMP_SAVE_DIR` at that **absolute path**.
+3. **Test characters:** `Nort` (disposable) and `Claude` (the project's AI test character) may be used freely. Treat any other character as potentially the user's real save.
+4. **Run from repo root:** `pso_recomp.exe` resolves `D:\dvd\...` relative to the working directory (`private\disc`).
+
+## Headless & Muted Run (PowerShell)
+
+```powershell
+$tmpSave = Join-Path $env:TEMP "phorever-test-save"
+# Copy UDATA/TDATA into $tmpSave first, or point at a disposable save copy
+$env:RECOMP_HEADLESS = "1"
+$env:RECOMP_MUTE = "1"
+$env:RECOMP_SAVE_DIR = $tmpSave
+.\build\Release\pso_recomp.exe
+```
+
+Useful runtime switches (all set per-command, not persistently):
+- `--play`: Skip the RmlUi launch screen (relevant when running with a window).
+- `RECOMP_GPU=cpu`: Fall back to the SDK's software rasterizer instead of D3D11.
+- `RECOMP_GPUBE_SHADOW=1` (with `RECOMP_TEX_BILINEAR=1` and `RECOMP_GPUBE_MIPMAPS=0`): Render frames on both GPU and CPU and write diff images to `logs\compare\`.
+- `RECOMP_STUB_LOG=1`: Log first hits on unresolved stub targets.
+- `RECOMP_CRI_TRACE=1`: Log CRI audio lock waits/holds >5 ms and ADXT tick gaps >50 ms.
+- `RECOMP_FB_DUMP_FLIPS`: Dump flipped frames (avoid `RECOMP_FB_DUMP` during performance measurements—it adds a 10 s hitch).
+
+## Test Cheats (Off by Default)
+
+- `RECOMP_INVINCIBLE=1`: Player takes knockback/hits without losing HP (covers all local controllers).
+- `RECOMP_CHEAT_LIVE=<path-to-cheat.txt>`: Appending a line to the file executes it immediately in-area (not in menus):
+  - `warp <floor>`: Warp to floor (`0` = Pioneer 2 / Lab; Ep I `1..14` Forest–Dark Falz, `16..17` Battle; Ep II `1..17` VR Temple–Control Tower; full table in `notes\plan.md`).
+  - `exp <amount>`: Add EXP (ignored on Pioneer 2).
+  - `item <hex>`: Add item bytes (e.g., `item 00 06 00` Handgun, `item 03 02 09 00` Foie Lv.10 disk).
+  - `meseta <amount>`: Set carried Meseta.
+  - `techs`: Learn all techniques the class can use at max level.
+
+Example:
+
+```powershell
+$env:RECOMP_CHEAT_LIVE = "$PWD\cheat.txt"
+# While in an area:
+Add-Content cheat.txt "warp 11"
+```
+
+## Side-by-Side Parity Harness (`private/parity/`)
+
+See `private\parity\README.md` for full usage. Key helpers:
+- Start both emulators/builds: `python -c "import xemu,phor; xemu.start(); phor.start()"` (remember to mute xemu; keep display awake with `python keep.py <xemu pid>`).
+- `both.py [x|p] button[*times][@hold ms]:wait[-] ...`: Sends matching inputs to both (or one) and writes side-by-side `s.png` (`xemu` left, Phorever right).
+- `cmpmem.py`: Compares player object and character record memory at the same spot.
+- `sync.py`: Checkpoints (`end_talk(g)`, `pos(g)`, `sync.jump(g,x,y,z)` with `xemu.start("-s")`).
+- `tour.py <tag> <floor>...` / `boss.py <tag> <secs> <floor>...`: Warps Phorever across floors/bosses with screenshot and log checks (`RECOMP_CHEAT_LIVE`, `RECOMP_INVINCIBLE=1`, isolated `RECOMP_SAVE_DIR`).
+- `mkchar.py <slot> <class>` / `topup.py <slot>`: Create or level up test characters in `private\parity\testsave` (leave the first GAME DATA slot untouched).
+- `stacks.py`: Prints every thread's symbolized stack trace for diagnosing freezes.
+
+## Validation
+
+- Confirm scripted runs actually reached the target scene (early button presses before the title screen are dropped; `map_city` appears ~20 times during boot's file scan alone, so check for post-scan loads or frame counts).
+- Check `xbox_kernel.log` for zero `[ICALL] Failed` lines, crashes, or hangs (e.g., VBlank thread stuck in `sub_00344500`).
+- Record verified results in `notes\parity-checklist.md` and fixes/findings in `notes\recomp-report.md`.
