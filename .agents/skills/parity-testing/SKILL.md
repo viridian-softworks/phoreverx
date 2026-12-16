@@ -55,6 +55,15 @@ $env:RECOMP_CHEAT_LIVE = "$PWD\cheat.txt"
 Add-Content cheat.txt "warp 11"
 ```
 
+## Headless Scripted Verification (`private/parity/sweep_lib.py`)
+
+For fast Phorever-only scripted checks (no `xemu` needed), use `private\parity\sweep_lib.py` via `private\parity\venv\Scripts\python.exe`:
+
+- `Session(name, save_dir=..., extra_env=..., work_dir=...)` launches `pso_recomp.exe` from repo root with `RECOMP_HEADLESS=1`, `RECOMP_MUTE=1`, an isolated copy of `private\parity\testsave`, `RECOMP_PAD_LIVE`, `RECOMP_CHEAT_LIVE`, and on-demand frame dumps (`RECOMP_FB_DUMP_FLIPS`).
+- Helpers: `wait_boot_to_title()`, `keys("a:1.0 down*2:0.5 a:2.0")`, `cheat("warp 14")`, `shot("tag.png")`, `pos()` / `set_pos(x, y, z)`, `floor()`, `loading()`, `difficulty()`, `rd()` / `wr()`, and `check_errors()`.
+- **Visual verification is required:** Always inspect captured PNGs directly to confirm menus, geometry, HUD, and transitions rendered properly—never claim a pass from clean logs alone.
+- See [references/pso-test-reference.md](references/pso-test-reference.md) for verified Xbox US (`4OED`) addresses, `TObjPlayer` offsets, Ep I / Lab / Ep II Pioneer 2 coordinates, Xbox menu quirks, and benign log filters.
+
 ## Side-by-Side Parity Harness (`private/parity/`)
 
 See `private\parity\README.md` for full usage. Key helpers:

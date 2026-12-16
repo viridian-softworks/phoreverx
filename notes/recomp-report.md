@@ -836,3 +836,34 @@ isolated copies of `private/parity/testsave` for the rest), visually inspecting 
 - **Still left for scripted MVP parity:** Hard Dark Falz Form 3 kill + `ending_normal.sfd` movie (via boss-entity tracking),
   authentic Normal -> Hard unlock (beating Dragon/De Rol Le/Vol Opt/Dark Falz on one save), and completing/reporting the 3 MVP
   Hunter's Guild quests (*Magnitude of Metal*, a mid-list quest, and *From the Depths*).
+
+## Pass 28: Hard Dark Falz Form 3 kill, Very Hard unlock, Ragol Transporter, Quests 1/11/25, and Bank + Quit Game persistence (2026-12-16)
+
+Promoted `sweep_lib.py` to `private/parity/` and expanded `.agents/skills/parity-testing/` with Phorever scripted-testing docs
+and `4OED` offsets, then completed the remaining MVP offline verification slices cleanly on isolated saves with zero runtime errors
+(`[ICALL] Failed`, `[CRASH]`, `UNIMPL` other than benign `cli`/`sti`, `NWFSX_ShutdownThrd`, or `HalReturnToFirmware`):
+
+- **Hard Dark Falz Form 3 kill & Ep I/II ending dispatch:** Beat Hard Dark Falz Forms 1, 2, and 3 (`4000 HP -> 0`), stepped into the
+  ending teleporter through `AdEnding.rel` credits + `PSO_CHARACTER_03 (disp 5)` auto-save, and verified via `sub_001E88C0` that
+  Episode I (`0x725408 == 0`) runs the 3D credits sequence while Episode II (`0x725408 == 1`) dispatches `ending_normal.sfd`.
+- **Authentic Normal -> Hard -> Very Hard unlock:** Cleared the authentic progression chain on an isolated save and confirmed
+  Very Hard (`diff=2`) unlocked and loaded onto Pioneer 2. (Very Hard -> Ultimate remains unverified.)
+- **Pioneer 2 Ragol Transporter multi-area list:** With `0x631B40 = 0xA5` at `TObjCityMainWarp (360, 1, 26)`, verified the menu lists
+  `FOREST 1 / CAVE 1 / MINE 1 / RUINS 1` and warped cleanly into Ruins 1 (`floor 8`).
+- **Quest 1 (`1 Magnitude of Metal`) + Bank & Quit Game persistence:** Accepted, recruited Elenor in Forest 1, rescued the Missing MAG
+  and verified active `Quest Board`, returned via `TObjAreaWarpForest`, and claimed Garon + Guild turn-in (`+500 Meseta`, `989,998 -> 990,498`,
+  `flag 0x65 == 1`). At Check Room Bank, deposited `1,001` Meseta (`Deposit 11,002`) and a `Saber` (`1/200`), exited via `Quit Game -> YES`
+  (saved `PSO_CHARACTER_03 (disp 5)`), rebooted `pso_recomp.exe` on `s2_q1_save` (`fresh_copy=False`), and verified carried Meseta (`989,497`),
+  bank Meseta (`11,002`), bank `Saber`, and cleared/greyed-out *1 Magnitude of Metal* (`flag 0x65 == 1`) all persisted.
+- **Quest 2 (`11 The Lost Bride`):** Unlocked `flag 0x79`, cleared Cave 1 -> Cave 2 with Cicil (`86/98 HP`), triggered the Cave 2 Waterfall
+  cutscene (`(-350, -1505)`), returned via Ryuker, debriefed Cicil on Pioneer 2, and collected the Hunter's Guild reward (`+2,500 Meseta`,
+  `989,998 -> 992,498`, `flag 0x79 == 1`).
+- **Quest 3 (`25 From the Depths`):** Unlocked `flag 0x95`, cleared Ruins 2 -> Ruins 3 with Ash, unlocked all 5 Monument Room doors,
+  cleared the West/East/SE wings (`(-1098, 1174)`, `(825, 1120)`, `(200, 850)` switch), collected `Monument Data` (`"It's vibrating..."`
+  -> `"Got Monument Data!"` -> `"Machine stopped..."`) from the Monument terrace, returned via Ryuker, debriefed Irene, and collected
+  the Hunter's Guild reward (`+8,000 Meseta`, `990,312 -> 998,312`, `flag 0x95 == 1`) followed by clean Pioneer 2 reload.
+- **Verification note:** `qsend.py` assertion at the end of Q3 checked an exact `997,998` balance and saw `998,312` (+314 Meseta picked up
+  during Ruins combat); exact `+8,000` Guild payout, `flag 0x95 == 1`, Pioneer 2 return screenshot, and `0` non-benign runtime errors in the
+  7.5 MB `e.txt` stderr log were all verified directly.
+- **Still left for offline parity:** Very Hard -> Ultimate unlock, remaining Hunter's Guild quests (including Side Story / unlock chains),
+  online-to-offline Shop/Mag/Tekker parity edge cases, and non-MVP stages/minibosses listed in `notes/parity-checklist.md`.

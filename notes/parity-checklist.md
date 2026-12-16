@@ -104,7 +104,7 @@ The damage below is the same too.
 - [~] All 12 classes: HUmar, HUnewearl, HUcast, HUcaseal, RAmar, RAmarl, RAcast, RAcaseal, FOmar, FOmarl, FOnewm,
       FOnewearl. For each: create, enter Pioneer 2, attack `Ran 2026-12-15` (all 12 entered Pioneer 2, warped to Forest 1 and attacked with clean logs)
 - [~] Dressing Room, Recreate, Change name, delete `Ran 2026-12-16` (Dressing Room 10,000 Meseta costume & hair RGB edit saved cleanly; Recreate deleted slot 1 and entered Character Creation; Voice Masking `VOICE EFFECT` screen rendered cleanly; Xbox `SELECT CHARACTER` popup has `Confirm / Dressing Room / Cancel / Recreate / Voice Masking / Move character` with no separate standalone Rename or Delete outside Recreate)
-- [~] Quit Game saves items, Meseta, EXP, quest progress and the bank `Ran 2026-12-15` (playtime and Meseta persisted across Quit Game -> Episode II reload; quest progress and bank persistence after reload still to check)
+- [~] Quit Game saves items, Meseta, EXP, quest progress and the bank `Ran 2026-12-16` (verified full `Quit Game -> YES` save of `PSO_CHARACTER_03 (disp 5)` and process reboot reload with `1 Magnitude of Metal` cleared/`flag 0x65=1`, Check Room Bank `Deposit 11,002` Meseta + `1/200 Saber`, and carried `989,497` Meseta intact)
 - [ ] After closing without Quit Game, the game's own warning and item loss are the same as on the Xbox (`Ran 2026-12-16`: killing `pso_recomp.exe` abruptly from Offline Single Mode Pioneer 2 without Quit Game reloaded with no warning dialog and all 18/30 items + 999,999 Meseta intact—`PSO_CHARACTER_03` had saved on Pioneer 2 arrival; still to compare with real Xbox and Multi Mode)
 
 ## 3. Pioneer 2
@@ -114,9 +114,9 @@ The damage below is the same too.
 - [~] Tekker (item identification) `Ran 2026-12-15` (identified untekked `? SPECIAL WEAPON` for 100 Meseta)
 - [~] Bank: items and Meseta, in and out `Ran 2026-12-15` (deposited and withdrew both Meseta and items in Check Room)
 - [x] Medical Center `Xbox: same`
-- [ ] Hunter's Guild: list, accept, cancel, report, reward (`Ran 2026-12-15`: list, accept *Magnitude of Metal* with client briefing, and cancel; report and reward still to check)
+- [~] Hunter's Guild: list, accept, cancel, report, reward `Ran 2026-12-16` (list, accept, briefing, cancel, report, and Meseta rewards verified end-to-end across quests *1*, *11*, and *25*)
 - [x] Transporter to Ragol `Xbox: same`
-- [ ] Transporter to areas already reached; Ryuker's gate both ways (`Ran 2026-12-16`: Ryuker Forest 1 -> Pioneer 2 -> Forest 1 both ways works cleanly on FOnewearl; Transporter area list still to check)
+- [~] Transporter to areas already reached; Ryuker's gate both ways `Ran 2026-12-16` (verified Pioneer 2 Ragol Transporter list `FOREST 1 / CAVE 1 / MINE 1 / RUINS 1` + Ruins 1 warp via `0x631B40 = 0xA5`, Forest 1 <-> Pioneer 2 Ryuker both ways, and Cave 2 / Ruins 3 return pipes)
 - [~] The Lab (Episode II's hub), with the same services `Ran 2026-12-16` (Natasha briefing and Lab hub, guard gating locked West Gal Da Val transporter, East VR Transporter -> VR Temple Alpha, two-way blue City Teleporter <-> Episode II Pioneer 2 Shopping Deck, and Episode II Arms Shop `Buy/Sell` + weapon stat list all ran cleanly)
 
 ## 4. Episode I areas
@@ -135,8 +135,8 @@ Ran 2026-12-14: every area loads (arrival room only), and every boss fights for 
 - [~] Monitor Room: Vol Opt (*) `Ran 2026-12-15` (beaten on Normal, both forms, loot and exit warp spawned)
 - [ ] RUINS 1, 2 and 3: Dimenian, La Dimenian, So Dimenian, Claw, Bulk, Bulclaw, Delsaber, Chaos Sorcerer,
       Dark Gunner, Death Gunner, Chaos Bringer, Dark Belra
-- [ ] Dark Falz, every form (*) (`Ran 2026-12-16`: Darvants, Form 1, and Form 2 beaten on Normal; Hard Form 3 via `0x724628 = 1` ran Form 2 -> Form 3 transformation cutscene and 4+ min of Form 3 combat with zero errors; final Form 3 kill still to verify)
-- [ ] Ending movie (`ending_normal`), credits, and what opens afterwards (`Ran 2026-12-16`: Normal Episode I ending teleporter ran Red Ring + mirror reflection, scrolling credits, blue hex section, `© SONICTEAM / SEGA, 2000, 2003` with spinning Pioneer 2, and `PSO_CHARACTER_03` auto-save cleanly; `ending_normal.sfd` on Hard+ Form 3 clear and full Normal -> Hard unlock still to verify)
+- [~] Dark Falz, every form (*) `Ran 2026-12-16` (verified Normal Darvants + Form 1 + Form 2, and Hard Darvants + Form 1 + Form 2 + Form 2->3 cutscene + Form 3 `4000 HP -> 0` kill with zero errors)
+- [~] Ending movie (`ending_normal`), credits, and what opens afterwards `Ran 2026-12-16` (verified Episode I `AdEnding.rel` Red Ring / mirror / scrolling credits / Pioneer 2 + `PSO_CHARACTER_03` auto-save on Normal Form 2 and Hard Form 3 clear, Normal -> Hard -> Very Hard difficulty progression, and Episode II `ending_normal.sfd` movie dispatch via `0x725408 == 1` in `sub_001E88C0`)
 
 (*) Uses functions that were missing until pass 12. Ran 2026-12-14 with a clean log, but not the later forms or the endings
 of the fights, so keep watching it.
@@ -159,7 +159,7 @@ Ran 2026-12-14: every area loads (arrival room only), and every boss fights for 
 - [~] Episode II ending `Ran 2026-12-16` (Olga Flow Form 1 and Form 2 beaten on Normal -> red exit teleporter -> Flowen's sword spotlight, water ripples, photon particles and full credits cleanly, zero errors)
 
 ## 6. Difficulties
-- [ ] Normal, Hard, Very Hard and Ultimate unlock as on the Xbox
+- [~] Normal, Hard, Very Hard and Ultimate unlock as on the Xbox `Ran 2026-12-16` (verified authentic Normal -> Hard -> Very Hard progression chain with `diff=2` loaded on Pioneer 2; Very Hard -> Ultimate unlock still to check)
 - [ ] Ultimate, Episode I: it has its own maps (`map_a*`) and enemy names (Bartle, Hildelt, Sil Dragon, Dal Ra Lie,
       Vol Opt ver.2 and so on), so play all of section 4 again
 - [ ] Ultimate, Episode II: same maps as the lower difficulties
@@ -168,7 +168,7 @@ Ran 2026-12-14: every area loads (arrival room only), and every boss fights for 
 ## 7. Hunter's Guild quests
 The disc has 25, and all of them are in the game's offline list. For each: start, finish, reward, and back to Pioneer 2.
 
-- [ ] 1 Magnitude of Metal
+- [~] 1 Magnitude of Metal `Ran 2026-12-16` (Elenor + Missing MAG in Forest 1, Garon + Guild `+500 Meseta`, `flag 0x65=1`, persisted cleared across Quit Game reboot)
 - [ ] 2 Claiming a Stake
 - [ ] 3 The Value of Money
 - [ ] 4 Battle Training
@@ -178,7 +178,7 @@ The disc has 25, and all of them are in the game's offline list. For each: start
 - [ ] 8 Forest of Sorrow
 - [ ] 9 Gran Squall
 - [ ] 10 Addicting Food
-- [ ] 11 The Lost Bride
+- [~] 11 The Lost Bride `Ran 2026-12-16` (Cicil at `86/98 HP` through Cave 1 -> Cave 2 Waterfall cutscene, Ryuker return, Cicil debrief + Guild `+2,500 Meseta`, `flag 0x79=1`)
 - [ ] 12 Waterfall Tears
 - [ ] 13 Black Paper
 - [ ] 14 Secret Delivery
@@ -192,7 +192,7 @@ The disc has 25, and all of them are in the game's offline list. For each: start
 - [ ] 22 Soul of Steel
 - [ ] 23 Doc's Secret Plan
 - [ ] 24 Seek my Master
-- [ ] 25 From the Depths
+- [~] 25 From the Depths `Ran 2026-12-16` (Ruins 2 -> Ruins 3 with Ash, Monument Machine `Got Monument Data!` / `Machine stopped...`, Ryuker return, Irene debrief + Guild `+8,000 Meseta`, `flag 0x95=1`)
 
 ## 8. Combat, items and menus
 - [ ] Normal, hard and special attacks for every weapon type; three-hit timing feels the same
@@ -204,7 +204,7 @@ The disc has 25, and all of them are in the game's offline list. For each: start
 - [ ] Leveling up; dying and returning to Pioneer 2
 - [ ] Drops: boxes, enemies, rare items, Meseta
 - [~] Every Main Menu page: items, equipment, Action Menu, shortcuts, Symbol Chat, Area Map, Quest Board, status,
-      Options (Button Config, Cursor Position, Message Speed, Vibration, Map Direction) `Ran 2026-12-16` (visually verified `Items`, `Equip`, `MAG`, `Area Map` in Forest 1, `Quest Board` greyed out when no quest active, `Customize -> Action Menu / Technique`, `Chat -> Shortcut / Symbol Chat + editor / Guild Card / Info Board`, `Status -> Player Parameter 1-3 / Offline Score`, and all 6 `Options` screens including `Auto Disconnect`)
+      Options (Button Config, Cursor Position, Message Speed, Vibration, Map Direction) `Ran 2026-12-16` (visually verified `Items`, `Equip`, `MAG`, `Area Map` in Forest 1, active `Quest Board` during *1 Magnitude of Metal* and greyed out when inactive, `Customize -> Action Menu / Technique`, `Chat -> Shortcut / Symbol Chat + editor / Guild Card / Info Board`, `Status -> Player Parameter 1-3 / Offline Score`, and all 6 `Options` screens including `Auto Disconnect`)
 
 ## 9. Split-screen, 2 to 4 players
 - [ ] Choosing this mode, with a controller and a character for each player
