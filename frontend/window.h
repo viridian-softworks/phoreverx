@@ -18,7 +18,7 @@ extern "C" {
 typedef struct WindowGame {
     int  (*run)(void);                      /* the whole game; NULL: none here */
     int  (*copy_frame)(uint32_t *bgra, uint32_t cap_pixels, uint32_t *w, uint32_t *h);
-                                            /* 0: no picture yet; -1: cap too small (*w/*h set); 1: ok */
+                                            /* 0: no picture yet; -1: cap too small (*w/*h set); 1: ok; 2: unchanged */
     int  (*input)(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *result);
                                             /* 1: the message was the game's */
     void (*block_input)(int on);            /* the screens have the input */
@@ -29,6 +29,11 @@ typedef struct WindowGame {
     void (*set_resolution)(uint32_t w, uint32_t h);
                                             /* optional: desired internal render size */
     void (*set_aspect)(float aspect);       /* optional: desired display aspect ratio */
+    int  (*acquire_shared)(uintptr_t *handle, uint32_t *w, uint32_t *h, uint64_t *generation);
+                                            /* optional: zero-copy GPU shared texture */
+    void (*disable_shared)(void);           /* optional: disable shared path on failure */
+    int  (*stats)(float *fps, uint32_t *draws);
+                                            /* optional: smoothed game FPS and draw count */
 } WindowGame;
 
 typedef struct WindowOptions {

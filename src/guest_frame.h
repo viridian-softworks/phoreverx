@@ -16,6 +16,18 @@ typedef int (*GuestFrameProvider)(uint32_t fb_va, uint32_t pitch,
                                   uint32_t *out_w, uint32_t *out_h);
 void guest_frame_set_provider(GuestFrameProvider provider);
 
+/* Optional zero-copy GPU shared-texture provider. */
+typedef struct GuestSharedFrame {
+    uintptr_t handle;      /* OS GPU shared texture handle (Win32 DXGI HANDLE), 0 if none */
+    uint32_t  w, h;
+    uint64_t  generation;  /* bumped whenever producer recreates shared textures */
+} GuestSharedFrame;
+
+typedef int (*GuestSharedProvider)(uint32_t fb_va, uint32_t pitch, GuestSharedFrame *out);
+void guest_frame_set_shared_provider(GuestSharedProvider provider);
+int  guest_frame_acquire_shared(GuestSharedFrame *out);
+void guest_frame_disable_shared(void);
+
 /* Desired internal render size (0,0 = unset; falls back to env/1x). */
 void guest_frame_set_target_size(uint32_t w, uint32_t h);
 int  guest_frame_get_target_size(uint32_t *w, uint32_t *h);
@@ -26,8 +38,13 @@ float guest_frame_get_aspect(void);
 
 /* The newest frame with the video overlay over it, 0xAARRGGBB.
  * Returns 0 until the game has shown one, -1 if dst_pixels < (*w)*(*h),
- * or 1 on success. Window thread only. */
+ * 1 on success, or 2 if unchanged since last copy (caller can reuse its
+ * existing GPU texture without UpdateSubresource). Window thread only. */
 int guest_frame_copy(uint32_t *dst, uint32_t dst_pixels, uint32_t *w, uint32_t *h);
+
+/* Smoothed game flip rate and last frame's draw count. Returns 1 once flips
+ * have occurred. */
+int guest_frame_stats(float *out_fps, uint32_t *out_draws);
 
 /* "<game> | FPS: n | draws: n", the rate since the last call. */
 void guest_frame_title(wchar_t *out, int max);

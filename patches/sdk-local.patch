@@ -68,22 +68,6 @@ index 2c61727..374ce21 100644
      }
      xbox_AvSetDisplayMode(XBOX_TO_NATIVE(addr), step, mode, format, pitch, fb);
      g_eax = 0;
-diff --git a/src/kernel/kernel_file.c b/src/kernel/kernel_file.c
-index 398ae5e..7d7ce63 100644
---- a/src/kernel/kernel_file.c
-+++ b/src/kernel/kernel_file.c
-@@ -967,7 +967,10 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
-         WCHAR* clean_path = dir_path;
-         if (wcsncmp(clean_path, L"\\\\?\\", 4) == 0)
-             clean_path += 4;
--        if (FileName && FileName->Buffer) {
-+        /* An empty pattern matches everything, as a missing one does: XAPI's
-+         * FindFirstFile passes "*.*" that way. Searching "<dir>\" found
-+         * nothing, and PSO, seeing its save folder empty, deleted the save. */
-+        if (FileName && FileName->Buffer && FileName->Length > 0) {
-             WCHAR pattern_wide[MAX_PATH];
-             MultiByteToWideChar(CP_ACP, 0, FileName->Buffer, FileName->Length,
-                                 pattern_wide, MAX_PATH);
 diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
 index 87788ed..7ca9dab 100644
 --- a/src/kernel/nv2a_backend.h

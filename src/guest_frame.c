@@ -45,13 +45,19 @@ static int           s_pending;
 static int           s_have;
 static volatile LONG s_on;
 
-static GuestFrameProvider s_provider;
-static volatile LONG64    s_target_size;
-static volatile LONG      s_target_aspect_bits;
+static GuestFrameProvider  s_provider;
+static GuestSharedProvider s_shared_provider;
+static volatile LONG       s_shared_disabled;
+static GuestSharedFrame    s_next_shared, s_frame_shared;
+static int                 s_next_is_shared, s_frame_is_shared;
+static uint64_t            s_frame_seq, s_copied_seq;
+static volatile LONG64     s_target_size;
+static volatile LONG       s_target_aspect_bits;
 
 static uint32_t      s_aa_rows = 1;     /* rows per shown row: 2 for 2x2 AA */
 static wchar_t       s_title[48] = L"Phantasy Star Online";
 static volatile LONG s_flips, s_draws;
+static volatile LONG s_pvideo_active;
 
 void guest_frame_enable(void)
 {
@@ -61,6 +67,16 @@ void guest_frame_enable(void)
 void guest_frame_set_provider(GuestFrameProvider provider)
 {
     InterlockedExchangePointer((PVOID volatile *)&s_provider, (PVOID)provider);
+}
+
+void guest_frame_set_shared_provider(GuestSharedProvider provider)
+{
+    InterlockedExchangePointer((PVOID volatile *)&s_shared_provider, (PVOID)provider);
+}
+
+void guest_frame_disable_shared(void)
+{
+    InterlockedExchange(&s_shared_disabled, 1);
 }
 
 void guest_frame_set_target_size(uint32_t w, uint32_t h)
@@ -193,11 +209,30 @@ static void latch(void)
     FrameBuf tmp;
     if (!s_pending || xbox_VblankCount() == s_next_vblank)
         return;
-    tmp = s_frame;
-    s_frame = s_next;
-    s_next = tmp;
+    if (s_next_is_shared) {
+        s_frame_shared = s_next_shared;
+        s_frame_is_shared = 1;
+    } else {
+        tmp = s_frame;
+        s_frame = s_next;
+        s_next = tmp;
+        s_frame_is_shared = 0;
+    }
+    s_frame_seq++;
     s_have = 1;
     s_pending = 0;
+}
+
+static int pvideo_is_active(void)
+{
+    uint32_t regs[0x1000 / 4];
+    if (!nv2a_hook_pvideo_snapshot(regs))
+        return 0;
+    if (regs[NV_PVIDEO_STOP / 4] & 1u)
+        return 0;
+    if (InterlockedCompareExchange(&s_pvideo_active, 0, 0))
+        return 1;
+    return (regs[NV_PVIDEO_BUFFER / 4] & 0x11u) != 0;
 }
 
 void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
@@ -205,11 +240,30 @@ void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
     const uint8_t *src;
     uint32_t bpp, x, y, pw = 0, ph = 0;
     GuestFrameProvider provider;
+    GuestSharedProvider shared_provider;
+    GuestSharedFrame sf;
     int got = 0;
     FrameBuf tmp;
 
     if (!s_on || !fb_va || !pitch)
         return;
+
+    if (!InterlockedCompareExchange(&s_shared_disabled, 0, 0) && !pvideo_is_active()) {
+        shared_provider = s_shared_provider;
+        if (shared_provider) {
+            memset(&sf, 0, sizeof sf);
+            if (shared_provider(fb_va, pitch, &sf) && sf.handle && sf.w && sf.h) {
+                AcquireSRWLockExclusive(&s_lock);
+                latch();
+                s_next_shared = sf;
+                s_next_is_shared = 1;
+                s_next_vblank = xbox_VblankCount();
+                s_pending = 1;
+                ReleaseSRWLockExclusive(&s_lock);
+                return;
+            }
+        }
+    }
 
     provider = s_provider;
     if (provider && provider(fb_va, pitch, &s_stage.px, &s_stage.cap, &pw, &ph) && pw && ph) {
@@ -254,6 +308,7 @@ void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
     tmp = s_next;
     s_next = s_stage;
     s_stage = tmp;
+    s_next_is_shared = 0;
     s_next_vblank = xbox_VblankCount();
     s_pending = 1;
     ReleaseSRWLockExclusive(&s_lock);
@@ -366,14 +421,18 @@ static void overlay(uint32_t *dst, uint32_t w, uint32_t h)
     unsigned bank;
     bool presented = false;
 
-    if (!nv2a_hook_pvideo_snapshot(regs))
+    if (!nv2a_hook_pvideo_snapshot(regs)) {
+        InterlockedExchange(&s_pvideo_active, 0);
         return;
+    }
     if ((regs[NV_PVIDEO_STOP / 4] & 1u)
         || (source && regs[(NV_PVIDEO_SIZE_IN + source_bank * 4) / 4] == UINT32_MAX)) {
         free(source);
         source = NULL;
-        if (regs[NV_PVIDEO_STOP / 4] & 1u)
+        if (regs[NV_PVIDEO_STOP / 4] & 1u) {
+            InterlockedExchange(&s_pvideo_active, 0);
             return;
+        }
     }
     for (bank = 0; bank < 2; ++bank) {
         uint64_t physical = (uint64_t)regs[(NV_PVIDEO_BASE + bank * 4) / 4]
@@ -413,16 +472,35 @@ static void overlay(uint32_t *dst, uint32_t w, uint32_t h)
     }
     if (!presented && source)
         overlay_scanout(source_regs, source, source_bytes, dst, w, h, source_bank);
+    InterlockedExchange(&s_pvideo_active, source ? 1 : 0);
+}
+
+int guest_frame_acquire_shared(GuestSharedFrame *out)
+{
+    int ok = 0;
+
+    if (!out || InterlockedCompareExchange(&s_shared_disabled, 0, 0))
+        return 0;
+    AcquireSRWLockExclusive(&s_lock);
+    latch();
+    if (s_have && s_frame_is_shared && s_frame_shared.handle && s_frame_shared.w && s_frame_shared.h) {
+        *out = s_frame_shared;
+        ok = 1;
+    }
+    ReleaseSRWLockExclusive(&s_lock);
+    return ok;
 }
 
 int guest_frame_copy(uint32_t *dst, uint32_t dst_pixels, uint32_t *w, uint32_t *h)
 {
     int have;
+    int pvid;
     uint32_t fw = 0, fh = 0, need;
 
+    pvid = pvideo_is_active();
     AcquireSRWLockExclusive(&s_lock);
     latch();
-    have = s_have && s_frame.px && s_frame.w && s_frame.h;
+    have = s_have && !s_frame_is_shared && s_frame.px && s_frame.w && s_frame.h;
     if (have) {
         fw = s_frame.w;
         fh = s_frame.h;
@@ -433,7 +511,12 @@ int guest_frame_copy(uint32_t *dst, uint32_t dst_pixels, uint32_t *w, uint32_t *
             ReleaseSRWLockExclusive(&s_lock);
             return -1;
         }
+        if (s_copied_seq == s_frame_seq && !pvid) {
+            ReleaseSRWLockExclusive(&s_lock);
+            return 2;
+        }
         memcpy(dst, s_frame.px, (size_t)need * 4);
+        s_copied_seq = s_frame_seq;
     }
     ReleaseSRWLockExclusive(&s_lock);
     if (have)
@@ -441,16 +524,51 @@ int guest_frame_copy(uint32_t *dst, uint32_t dst_pixels, uint32_t *w, uint32_t *
     return have;
 }
 
+int guest_frame_stats(float *out_fps, uint32_t *out_draws)
+{
+    static SRWLOCK s_stats_lock = SRWLOCK_INIT;
+    static LARGE_INTEGER s_freq, s_last_qpc;
+    static LONG s_last_flips;
+    static float s_fps;
+    LARGE_INTEGER now;
+    LONG flips;
+    uint32_t draws;
+
+    flips = InterlockedCompareExchange(&s_flips, 0, 0);
+    draws = (uint32_t)InterlockedCompareExchange(&s_draws, 0, 0);
+    if (flips <= 0) {
+        if (out_fps) *out_fps = 0.0f;
+        if (out_draws) *out_draws = 0;
+        return 0;
+    }
+
+    AcquireSRWLockExclusive(&s_stats_lock);
+    if (!s_freq.QuadPart)
+        QueryPerformanceFrequency(&s_freq);
+    QueryPerformanceCounter(&now);
+    if (!s_last_qpc.QuadPart) {
+        s_last_qpc = now;
+        s_last_flips = flips;
+    } else {
+        double dt = (double)(now.QuadPart - s_last_qpc.QuadPart) / (double)s_freq.QuadPart;
+        if (dt >= 0.4) {
+            s_fps = (float)((double)(flips - s_last_flips) / dt);
+            s_last_qpc = now;
+            s_last_flips = flips;
+        }
+    }
+    if (out_fps) *out_fps = s_fps;
+    if (out_draws) *out_draws = draws;
+    ReleaseSRWLockExclusive(&s_stats_lock);
+    return 1;
+}
+
 void guest_frame_title(wchar_t *out, int max)
 {
-    static DWORD last_ms;
-    static LONG last_flips;
-    DWORD now = GetTickCount();
-    LONG flips = s_flips;
+    float fps = 0.0f;
+    uint32_t draws = 0;
 
-    _snwprintf(out, max, L"%ls | FPS: %.1f | draws: %ld", s_title,
-               last_ms && now != last_ms ? (flips - last_flips) * 1000.0 / (now - last_ms) : 0.0, (long)s_draws);
+    guest_frame_stats(&fps, &draws);
+    _snwprintf(out, max, L"%ls | FPS: %.1f | draws: %u", s_title, fps, draws);
     out[max - 1] = 0;
-    last_ms = now;
-    last_flips = flips;
 }

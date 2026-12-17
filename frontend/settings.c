@@ -53,6 +53,8 @@ const Setting g_settings[SETTING_COUNT] = {
         "Waits for the monitor, so the picture doesn't tear.", 0, s_off_on },
     [SET_FILTER] = { "Display", "Filter", "RECOMP_PRESENT_FILTER", "linear", "Picture scaling",
         "How the game's 640 x 480 picture is enlarged: smoothly, or with hard pixels.", 0, s_filters },
+    [SET_SHOW_FPS] = { "Display", "ShowFPS", "RECOMP_SHOW_FPS", "0", "FPS counter",
+        "Shows the game's frame rate in the corner of the screen.", 0, s_off_on },
     [SET_INTERNAL_SCALE] = { "Graphics", "InternalScale", "RECOMP_GPUBE_SCALE", "1", "Internal resolution",
         "Resolution the game draws at. Higher is sharper; 1x is as on the Xbox.", 0, s_internal_scales },
     [SET_ANISOTROPY] = { "Graphics", "Anisotropy", "RECOMP_GPUBE_ANISO", "1", "Anisotropic filtering",

@@ -33,6 +33,10 @@ Useful runtime switches (all set per-command, not persistently):
 - `--play`: Skip the RmlUi launch screen (relevant when running with a window).
 - `RECOMP_GPU=cpu`: Fall back to the SDK's software rasterizer instead of D3D11.
 - `RECOMP_GPUBE_SHADOW=1` (with `RECOMP_TEX_BILINEAR=1` and `RECOMP_GPUBE_MIPMAPS=0`): Render frames on both GPU and CPU and write diff images to `logs\compare\`.
+- `RECOMP_GPUBE_PROFILE=1`: Log `[GPUBE-PROF]` every 100 flips (ms/flip in draw, texture, relayout, CPU sync, flip, present; specialized pixel-shader hits and compile count).
+- `RECOMP_GPUBE_SPEC_PS=0`: Use the generic combiner uber-shaders instead of per-setup specialized pixel shaders (A/B rendering checks).
+- `RECOMP_SHARED_PRESENT=0`: Disable the zero-copy shared-texture present and use the CPU readback/upload path (windowed runs only).
+- Settings > Display > FPS counter (`[Display] ShowFPS=1` in `pso.ini`): Onscreen FPS HUD in windowed runs.
 - `RECOMP_STUB_LOG=1`: Log first hits on unresolved stub targets.
 - `RECOMP_CRI_TRACE=1`: Log CRI audio lock waits/holds >5 ms and ADXT tick gaps >50 ms.
 - `RECOMP_FB_DUMP_FLIPS`: Dump flipped frames (avoid `RECOMP_FB_DUMP` during performance measurements—it adds a 10 s hitch).

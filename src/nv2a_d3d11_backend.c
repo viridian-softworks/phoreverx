@@ -54,6 +54,7 @@
 #define COBJMACROS
 #include <windows.h>
 #include <d3d11.h>
+#include <dxgi.h>
 #include <d3dcompiler.h>
 #include <math.h>
 #include <stdarg.h>
@@ -100,6 +101,38 @@ static UINT                 s_vb_pos;   /* next free byte (vb_put) */
 static ID3D11RasterizerState *s_rs;
 static int                  s_failed, s_ready;
 static uint32_t             s_frame = 1;
+
+/* Cached pipeline state & constant buffers to skip redundant driver calls. */
+static ID3D11BlendState        *s_cur_bs;
+static float                    s_cur_bf[4];
+static ID3D11DepthStencilState *s_cur_dss;
+static uint32_t                 s_cur_sref;
+static ID3D11PixelShader       *s_cur_ps;
+static ID3D11RasterizerState   *s_cur_rs;
+static int                      s_cb_last_ok, s_cb_full_last_ok;
+
+/* Profiling (RECOMP_GPUBE_PROFILE=1). */
+static int      s_prof_on = -1;
+static double   s_prof_draw_ms, s_prof_tex_ms, s_prof_relayout_ms;
+static double   s_prof_cpu_ms, s_prof_flip_ms, s_prof_present_ms;
+static uint32_t s_prof_flips, s_prof_psh_hits, s_prof_psh_total;
+
+static int prof_on(void)
+{
+    if (s_prof_on < 0)
+        s_prof_on = getenv("RECOMP_GPUBE_PROFILE") != NULL;
+    return s_prof_on;
+}
+
+static double qpc_ms(void)
+{
+    static LARGE_INTEGER f;
+    LARGE_INTEGER c;
+    if (!f.QuadPart)
+        QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return (double)c.QuadPart * 1000.0 / (double)f.QuadPart;
+}
 
 /* ---- Shaders ------------------------------------------------------------ */
 
@@ -348,6 +381,10 @@ static int device_up(void)
 {
     static const D3D_FEATURE_LEVEL want[] = { D3D_FEATURE_LEVEL_11_0 };
     ID3DBlob *vsb, *pstb, *pscb;
+    IDXGIFactory1 *fac1 = NULL;
+    IDXGIAdapter1 *best_ad = NULL;
+    DXGI_ADAPTER_DESC1 best_desc;
+    HRESULT hr = E_FAIL;
     D3D11_INPUT_ELEMENT_DESC il[] = {
         { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0,  D3D11_INPUT_PER_VERTEX_DATA, 0 },
         { "TEXCOORD", 1, DXGI_FORMAT_R32_FLOAT,       0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0 },
@@ -362,9 +399,36 @@ static int device_up(void)
     if (s_failed)
         return 0;
     s_failed = 1;               /* until everything below has worked */
-    if (FAILED(D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL,
-                                 D3D11_CREATE_DEVICE_BGRA_SUPPORT, want, 1,
-                                 D3D11_SDK_VERSION, &s_dev, NULL, &s_ctx))) {
+    memset(&best_desc, 0, sizeof best_desc);
+    if (SUCCEEDED(CreateDXGIFactory1(&IID_IDXGIFactory1, (void **)&fac1))) {
+        IDXGIAdapter1 *ad = NULL;
+        UINT idx;
+        for (idx = 0; IDXGIFactory1_EnumAdapters1(fac1, idx, &ad) != DXGI_ERROR_NOT_FOUND; idx++) {
+            DXGI_ADAPTER_DESC1 d;
+            if (SUCCEEDED(IDXGIAdapter1_GetDesc1(ad, &d)) && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+                if (!best_ad || d.DedicatedVideoMemory > best_desc.DedicatedVideoMemory) {
+                    if (best_ad) IDXGIAdapter1_Release(best_ad);
+                    best_ad = ad;
+                    best_desc = d;
+                    ad = NULL;
+                }
+            }
+            if (ad) IDXGIAdapter1_Release(ad);
+        }
+        IDXGIFactory1_Release(fac1);
+    }
+    if (best_ad) {
+        hr = D3D11CreateDevice((IDXGIAdapter *)best_ad, D3D_DRIVER_TYPE_UNKNOWN, NULL,
+                               D3D11_CREATE_DEVICE_BGRA_SUPPORT, want, 1,
+                               D3D11_SDK_VERSION, &s_dev, NULL, &s_ctx);
+        if (SUCCEEDED(hr))
+            fprintf(stderr, "[GPUBE] adapter: %ls (%llu MB)\n", best_desc.Description,
+                    (unsigned long long)(best_desc.DedicatedVideoMemory >> 20));
+        IDXGIAdapter1_Release(best_ad);
+    }
+    if (FAILED(hr) && FAILED(D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL,
+                                              D3D11_CREATE_DEVICE_BGRA_SUPPORT, want, 1,
+                                              D3D11_SDK_VERSION, &s_dev, NULL, &s_ctx))) {
         fprintf(stderr, "[GPUBE] no D3D11 device\n");
         return 0;
     }
@@ -503,6 +567,26 @@ static Ds *s_cur_ds;
 static uint32_t s_use;
 static ID3D11Texture2D *s_present_staging;
 static uint32_t s_present_w, s_present_h, s_present_bpp;
+
+typedef struct {
+    ID3D11Texture2D *tex;
+    IDXGIKeyedMutex *km;
+    HANDLE           handle;
+} SharedFrame;
+static SharedFrame s_shared[3];
+static uint32_t    s_shared_w, s_shared_h, s_shared_slot;
+static uint64_t    s_shared_gen;
+static int         s_shared_failed;
+
+static void invalidate_state_cache(void)
+{
+    s_cur_bs = NULL;
+    s_cur_dss = NULL;
+    s_cur_ps = NULL;
+    s_cur_rs = NULL;
+    s_cb_last_ok = 0;
+    s_cb_full_last_ok = 0;
+}
 
 static void tex_invalidate_range(uint32_t va, uint32_t bytes);
 static int guest_range_ok(uint32_t va, uint32_t bytes);
@@ -722,6 +806,7 @@ static int rt_relayout_gpu(Rt *r, int swz)
         ID3D11DeviceContext_OMSetRenderTargets(s_ctx, 0, NULL, NULL);
     if (nvp)
         ID3D11DeviceContext_RSSetViewports(s_ctx, nvp, saved_vp);
+    invalidate_state_cache();
     r->swz = swz;
     return 1;
 }
@@ -937,6 +1022,7 @@ static void scale_pass(ID3D11PixelShader *ps, ID3D11ShaderResourceView *src,
         ID3D11DeviceContext_OMSetRenderTargets(s_ctx, 0, NULL, NULL);
     if (nvp)
         ID3D11DeviceContext_RSSetViewports(s_ctx, nvp, saved_vp);
+    invalidate_state_cache();
 }
 
 /* The surface's pixels, row-major, read back from the GPU (blocking). */
@@ -972,6 +1058,7 @@ static void rt_relayout(Rt *r, int swz)
     size_t n = (size_t)r->w * r->h * r->bpp;
     uint8_t *cur, *nxt;
     uint32_t y, row = r->w * r->bpp;
+    double pt0 = prof_on() ? qpc_ms() : 0.0;
 
     {
         static int check = -1, checked, bad;
@@ -1005,8 +1092,10 @@ static void rt_relayout(Rt *r, int swz)
             free(before); free(want); free(got);
         }
     }
-    if (rt_relayout_gpu(r, swz))
+    if (rt_relayout_gpu(r, swz)) {
+        if (pt0) s_prof_relayout_ms += qpc_ms() - pt0;
         return;
+    }
 
     cur = (uint8_t *)malloc(n);
     nxt = (uint8_t *)malloc(n);
@@ -1042,6 +1131,7 @@ static void rt_relayout(Rt *r, int swz)
     }
     free(cur);
     free(nxt);
+    if (pt0) s_prof_relayout_ms += qpc_ms() - pt0;
 }
 
 /* Writing a surface back to guest memory is two steps: a copy into its staging
@@ -1498,7 +1588,9 @@ typedef struct {
 } TexE;
 
 #define MAX_TEX 512
+#define TEX_HT_SIZE 1024
 static TexE s_tex[MAX_TEX];
+static uint16_t s_tex_ht[TEX_HT_SIZE];
 static uint32_t *s_decode;
 static size_t s_decode_n;
 
@@ -1960,13 +2052,43 @@ static ID3D11ShaderResourceView *tex_from_surface(const Nv2aTexture *t)
     return NULL;
 }
 
+static uint32_t tex_ht_hash(uint32_t off, uint32_t w, uint32_t h, uint32_t pitch,
+                            uint32_t color, uint32_t palette, uint32_t cube, uint32_t levels)
+{
+    uint32_t v = off ^ (w * 0x9E3779B1u) ^ (h * 0x85EBCA77u) ^ (pitch * 0xC2B2AE3Du)
+               ^ (color * 0x27D4EB2Fu) ^ palette ^ (cube << 16) ^ (levels << 20);
+    v ^= v >> 16;
+    v *= 0x85EBCA6Bu;
+    v ^= v >> 13;
+    return v & (TEX_HT_SIZE - 1);
+}
+
+static void tex_ht_insert(uint32_t idx)
+{
+    const TexE *c = &s_tex[idx];
+    uint32_t slot = tex_ht_hash(c->off, c->w, c->h, c->pitch, c->color, c->palette, c->cube, c->levels);
+    while (s_tex_ht[slot])
+        slot = (slot + 1) & (TEX_HT_SIZE - 1);
+    s_tex_ht[slot] = (uint16_t)(idx + 1);
+}
+
+static void tex_ht_rebuild(void)
+{
+    uint32_t i;
+    memset(s_tex_ht, 0, sizeof s_tex_ht);
+    for (i = 0; i < MAX_TEX; i++)
+        if (s_tex[i].tex)
+            tex_ht_insert(i);
+}
+
 static ID3D11ShaderResourceView *tex_get(const Nv2aTexture *t)
 {
     TexE *e = NULL, *victim = &s_tex[0];
-    uint32_t i, stride = 0, cube = t->cube ? 1 : 0, levels = tex_levels(t);
+    uint32_t i, stride = 0, cube = t->cube ? 1 : 0, levels = tex_levels(t), pitch;
+    uint32_t slot;
     uint64_t h;
     int fresh;
-    double t0 = 0;
+    double t0 = 0, pt0 = prof_on() ? qpc_ms() : 0.0;
 
     if (!t->width || !t->height || t->width > 4096 || t->height > 4096)
         return NULL;
@@ -1974,27 +2096,41 @@ static ID3D11ShaderResourceView *tex_get(const Nv2aTexture *t)
         return NULL;
     {
         ID3D11ShaderResourceView *v = tex_from_surface(t);
-        if (v)
+        if (v) {
+            if (pt0) s_prof_tex_ms += qpc_ms() - pt0;
             return v;
+        }
     }
     if (texstat_on())
         s_texstat_lookups++;
     if (cube && t->width != t->height)
         cube = 0;
-    for (i = 0; i < MAX_TEX; i++) {
-        TexE *c = &s_tex[i];
+    pitch = tex_pitch(t);
+    slot = tex_ht_hash(t->offset, t->width, t->height, pitch, t->color, t->palette, cube, levels);
+    while (s_tex_ht[slot]) {
+        TexE *c = &s_tex[s_tex_ht[slot] - 1u];
         if (c->tex && c->off == t->offset && c->w == t->width && c->h == t->height
-                && c->pitch == tex_pitch(t) && c->color == t->color
+                && c->pitch == pitch && c->color == t->color
                 && c->palette == t->palette && c->cube == cube && c->levels == levels) {
             e = c;
             break;
         }
-        if (!c->tex || c->last_use < victim->last_use)
-            victim = c;
+        slot = (slot + 1) & (TEX_HT_SIZE - 1);
     }
     if (e && e->checked_frame == s_frame) {
         e->last_use = ++s_use;
+        if (pt0) s_prof_tex_ms += qpc_ms() - pt0;
         return e->srv;
+    }
+    if (!e) {
+        for (i = 0; i < MAX_TEX; i++) {
+            TexE *c = &s_tex[i];
+            if (!c->tex || c->last_use < victim->last_use) {
+                victim = c;
+                if (!c->tex)
+                    break;
+            }
+        }
     }
     if (cube)
         stride = nv2a_backend_cube_face_stride(t);
@@ -2012,6 +2148,7 @@ static ID3D11ShaderResourceView *tex_get(const Nv2aTexture *t)
     if (e && e->hash == h) {
         e->checked_frame = s_frame;
         e->last_use = ++s_use;
+        if (pt0) s_prof_tex_ms += qpc_ms() - pt0;
         return e->srv;
     }
     fresh = !e;
@@ -2020,6 +2157,7 @@ static ID3D11ShaderResourceView *tex_get(const Nv2aTexture *t)
     if (!e) {
         D3D11_TEXTURE2D_DESC td;
         D3D11_SHADER_RESOURCE_VIEW_DESC sd;
+        int evicted = victim->tex != NULL;
         e = victim;
         if (e->srv) ID3D11ShaderResourceView_Release(e->srv);
         if (e->tex) ID3D11Texture2D_Release(e->tex);
@@ -2048,11 +2186,17 @@ static ID3D11ShaderResourceView *tex_get(const Nv2aTexture *t)
                                                                 &sd, &e->srv))) {
             if (e->tex) ID3D11Texture2D_Release(e->tex);
             memset(e, 0, sizeof *e);
+            if (evicted) tex_ht_rebuild();
+            if (pt0) s_prof_tex_ms += qpc_ms() - pt0;
             return NULL;
         }
         e->off = t->offset; e->w = t->width; e->h = t->height;
-        e->pitch = tex_pitch(t); e->color = t->color;
+        e->pitch = pitch; e->color = t->color;
         e->palette = t->palette; e->cube = cube; e->levels = levels;
+        if (evicted)
+            tex_ht_rebuild();
+        else
+            tex_ht_insert((uint32_t)(e - s_tex));
     }
     {
         /* Each face, then each level after the one before it; subresource
@@ -2065,8 +2209,10 @@ static ID3D11ShaderResourceView *tex_get(const Nv2aTexture *t)
             for (l = 0; l < levels; l++) {
                 lv.width = mip_dim(t->width, l);
                 lv.height = mip_dim(t->height, l);
-                if (!decode_into(&lv))
+                if (!decode_into(&lv)) {
+                    if (pt0) s_prof_tex_ms += qpc_ms() - pt0;
                     return NULL;
+                }
                 ID3D11DeviceContext_UpdateSubresource(s_ctx, (ID3D11Resource *)e->tex,
                                                       l + f * levels, NULL, s_decode,
                                                       lv.width * 4, 0);
@@ -2079,6 +2225,7 @@ static ID3D11ShaderResourceView *tex_get(const Nv2aTexture *t)
     e->last_use = ++s_use;
     if (texstat_on())
         texstat_note(t, fresh, texstat_now_ms() - t0);
+    if (pt0) s_prof_tex_ms += qpc_ms() - pt0;
     return e->srv;
 }
 
@@ -2427,14 +2574,41 @@ static void be_clear(const Nv2aSurface *s, const Nv2aRenderState *rs,
 
 static void set_output_state(const Nv2aRenderState *rs)
 {
+    ID3D11BlendState *bs = blend_state(rs);
+    ID3D11DepthStencilState *dss = depth_state(rs, s_cur_ds != NULL);
+    uint32_t sref = rs->stencil_ref & 0xFF;
     float bf[4];
+
     bf[0] = ((rs->blend_color >> 16) & 0xFF) / 255.0f;
     bf[1] = ((rs->blend_color >> 8) & 0xFF) / 255.0f;
     bf[2] = (rs->blend_color & 0xFF) / 255.0f;
     bf[3] = ((rs->blend_color >> 24) & 0xFF) / 255.0f;
-    ID3D11DeviceContext_OMSetBlendState(s_ctx, blend_state(rs), bf, 0xFFFFFFFFu);
-    ID3D11DeviceContext_OMSetDepthStencilState(s_ctx, depth_state(rs, s_cur_ds != NULL),
-                                               rs->stencil_ref & 0xFF);
+    if (bs != s_cur_bs || memcmp(bf, s_cur_bf, sizeof bf) != 0) {
+        ID3D11DeviceContext_OMSetBlendState(s_ctx, bs, bf, 0xFFFFFFFFu);
+        s_cur_bs = bs;
+        memcpy(s_cur_bf, bf, sizeof bf);
+    }
+    if (dss != s_cur_dss || sref != s_cur_sref) {
+        ID3D11DeviceContext_OMSetDepthStencilState(s_ctx, dss, sref);
+        s_cur_dss = dss;
+        s_cur_sref = sref;
+    }
+}
+
+static void set_ps_cached(ID3D11PixelShader *ps)
+{
+    if (ps != s_cur_ps) {
+        ID3D11DeviceContext_PSSetShader(s_ctx, ps, NULL, 0);
+        s_cur_ps = ps;
+    }
+}
+
+static void set_rs_cached(ID3D11RasterizerState *rs_state)
+{
+    if (rs_state != s_cur_rs) {
+        ID3D11DeviceContext_RSSetState(s_ctx, rs_state);
+        s_cur_rs = rs_state;
+    }
 }
 
 /* The title's W-buffer (Nv2aRenderState.z_perspective): depth from each
@@ -2511,6 +2685,19 @@ static void upload_cb(ID3D11Buffer *cb, const void *data, size_t n)
         ID3D11DeviceContext_Unmap(s_ctx, (ID3D11Resource *)cb, 0);
     }
 }
+
+static void upload_cb_cached(ID3D11Buffer *cb, const void *data, size_t n,
+                             void *last, int *last_ok)
+{
+    if (*last_ok && memcmp(last, data, n) == 0)
+        return;
+    upload_cb(cb, data, n);
+    memcpy(last, data, n);
+    *last_ok = 1;
+}
+
+static Consts     s_cb_last;
+static FullConsts s_cb_full_last;
 
 /* Draws by path since the last shadow report: 0 stage 0 textured, 1 untextured,
  * 2 register combiners, 3 a texture the simple path could not get, 4 a
@@ -2590,10 +2777,12 @@ static void full_consts(const Nv2aBatch *b, FullConsts *pf, ID3D11ShaderResource
 {
     const Nv2aCombiner *rc = b->combiner;
     FullConsts f;
-    uint32_t st, i;
+    uint32_t st, i, n;
 
     memset(&f, 0, sizeof f);
-    for (i = 0; i < 8; i++) {
+    n = rc->control & 0xFFu;
+    if (n > 8u) n = 8u;
+    for (i = 0; i < n; i++) {
         f.cw[i][0] = rc->color_icw[i];
         f.cw[i][1] = rc->alpha_icw[i];
         f.cw[i][2] = rc->color_ocw[i];
@@ -2605,8 +2794,10 @@ static void full_consts(const Nv2aBatch *b, FullConsts *pf, ID3D11ShaderResource
     f.fin[1] = rc->final1;
     f.fin[2] = rc->control;
     f.fin[3] = rc->stage_program;
-    nv2a_rc_unpack(rc->final_c0, f.fc0);
-    nv2a_rc_unpack(rc->final_c1, f.fc1);
+    if (rc->final0 || rc->final1) {
+        nv2a_rc_unpack(rc->final_c0, f.fc0);
+        nv2a_rc_unpack(rc->final_c1, f.fc1);
+    }
     memcpy(f.fogc, b->fog_color, sizeof f.fogc);
     f.stg[0] = b->clip_plane_mode;
     f.stg[3] = b->alpha_kill;
@@ -2636,6 +2827,8 @@ static void full_consts(const Nv2aBatch *b, FullConsts *pf, ID3D11ShaderResource
     *pf = f;
 }
 
+static ID3D11PixelShader *psh_get(const Nv2aRenderState *rs, const FullConsts *f, uint32_t wbuf_mode);
+
 static void draw_full(const Nv2aBatch *b)
 {
     const Nv2aRenderState *rs = b->state;
@@ -2644,6 +2837,7 @@ static void draw_full(const Nv2aBatch *b)
     ID3D11ShaderResourceView *srv2[4] = { NULL, NULL, NULL, NULL };
     ID3D11ShaderResourceView *srvc[4] = { NULL, NULL, NULL, NULL };
     ID3D11SamplerState *smp[4] = { NULL, NULL, NULL, NULL };
+    ID3D11PixelShader *ps;
     UINT stride = sizeof(Nv2aVertexFull), off = 0;
 
     if (!vb_put(b->full, b->count * (UINT)sizeof(Nv2aVertexFull), &off))
@@ -2651,8 +2845,9 @@ static void draw_full(const Nv2aBatch *b)
     full_consts(b, &f, srv2, srvc, smp);
     fill_vp_alpha(&k, rs);
     wbuf_fill(&k, rs, b);
-    upload_cb(s_cb, &k, sizeof k);
-    upload_cb(s_cb_full, &f, sizeof f);
+    upload_cb_cached(s_cb, &k, sizeof k, &s_cb_last, &s_cb_last_ok);
+    upload_cb_cached(s_cb_full, &f, sizeof f, &s_cb_full_last, &s_cb_full_last_ok);
+    ps = psh_get(rs, &f, wbuf_on(rs) ? 1u : 0u);
 
     ID3D11DeviceContext_IASetInputLayout(s_ctx, s_layout_full);
     ID3D11DeviceContext_IASetPrimitiveTopology(s_ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -2663,8 +2858,8 @@ static void draw_full(const Nv2aBatch *b)
         ID3D11Buffer *cbs[2] = { s_cb, s_cb_full };
         ID3D11DeviceContext_PSSetConstantBuffers(s_ctx, 0, 2, cbs);
     }
-    ID3D11DeviceContext_RSSetState(s_ctx, raster_clip(rs));
-    ID3D11DeviceContext_PSSetShader(s_ctx, wbuf_on(rs) ? s_ps_full_w : s_ps_full, NULL, 0);
+    set_rs_cached(raster_clip(rs));
+    set_ps_cached(ps);
     ID3D11DeviceContext_PSSetShaderResources(s_ctx, 0, 4, srv2);
     ID3D11DeviceContext_PSSetShaderResources(s_ctx, 4, 4, srvc);
     ID3D11DeviceContext_PSSetSamplers(s_ctx, 0, 4, smp);
@@ -3004,11 +3199,11 @@ static uint64_t fnv64(const void *p, size_t n, uint64_t h)
 
 /* Compiled bytecode for one entry of src: from shader_cache\ if it is there,
  * else compiled and stored there. */
-static ID3DBlob *prog_compile(const char *src, size_t len, const char *entry,
-                              const char *target, uint64_t *ms)
+static ID3DBlob *compile_cached(const char *prefix, UINT flags, const char *src,
+                                size_t len, const char *entry, const char *target,
+                                uint64_t *ms)
 {
     static int disk = -1;
-    const UINT flags = D3DCOMPILE_OPTIMIZATION_LEVEL1 | D3DCOMPILE_IEEE_STRICTNESS;
     char path[MAX_PATH], tmp[MAX_PATH];
     uint64_t h = fnv64(src, len, 1469598103934665603ull);
     ID3DBlob *code = NULL, *err = NULL;
@@ -3024,7 +3219,7 @@ static ID3DBlob *prog_compile(const char *src, size_t len, const char *entry,
         if (disk)
             CreateDirectoryA("shader_cache", NULL);
     }
-    snprintf(path, sizeof path, "shader_cache\\vsh_%016llx.cso", (unsigned long long)h);
+    snprintf(path, sizeof path, "shader_cache\\%s_%016llx.cso", prefix, (unsigned long long)h);
     *ms = 0;
     if (disk && (fp = fopen(path, "rb")) != NULL) {
         long n;
@@ -3042,11 +3237,11 @@ static ID3DBlob *prog_compile(const char *src, size_t len, const char *entry,
     }
     QueryPerformanceFrequency(&f);
     QueryPerformanceCounter(&t0);
-    if (FAILED(D3DCompile(src, len, "nv2a_vsh", NULL, NULL, entry, target, flags, 0,
+    if (FAILED(D3DCompile(src, len, prefix, NULL, NULL, entry, target, flags, 0,
                           &code, &err))) {
         static int shown;
         if (shown++ < 8)
-            fprintf(stderr, "[GPUBE] vertex program %s: %s\n", entry,
+            fprintf(stderr, "[GPUBE] %s %s: %s\n", prefix, entry,
                     err ? (const char *)ID3D10Blob_GetBufferPointer(err) : "failed");
         if (err) ID3D10Blob_Release(err);
         return NULL;
@@ -3063,6 +3258,331 @@ static ID3DBlob *prog_compile(const char *src, size_t len, const char *entry,
             DeleteFileA(tmp);
     }
     return code;
+}
+
+static ID3DBlob *prog_compile(const char *src, size_t len, const char *entry,
+                              const char *target, uint64_t *ms)
+{
+    return compile_cached("vsh", D3DCOMPILE_OPTIMIZATION_LEVEL1 | D3DCOMPILE_IEEE_STRICTNESS,
+                          src, len, entry, target, ms);
+}
+
+/* ---- Specialized register-combiner pixel shaders ------------------------ */
+
+typedef struct {
+    uint32_t n_stages, flags;
+    uint32_t cw[8][4];
+    uint32_t final0, final1, stage_program;
+    uint32_t stage_valid, cube_mask, clip_plane_mode, alpha_kill;
+    uint32_t alpha_func, wbuf_mode;
+} PshKey;
+
+typedef struct {
+    uint64_t           hash;
+    PshKey             key;
+    ID3D11PixelShader *ps;
+    int                failed;
+} PshE;
+
+#define PSH_CACHE 512
+static PshE     s_psh[PSH_CACHE];
+static uint32_t s_psh_count;
+
+static void psh_emit_in(Txt *t, uint32_t b, int is_rgb)
+{
+    static const char *const z3[] = {
+        "float3(0,0,0)", "float3(1,1,1)", "float3(-1,-1,-1)", "float3(1,1,1)",
+        "float3(-0.5,-0.5,-0.5)", "float3(0.5,0.5,0.5)", "float3(0,0,0)", "float3(0,0,0)"
+    };
+    static const char *const z1[] = { "0.0", "1.0", "-1.0", "1.0", "-0.5", "0.5", "0.0", "0.0" };
+    uint32_t reg = b & 0xFu, is_a = (b >> 4) & 1u, m = (b >> 5) & 7u;
+    char src[16];
+
+    if (reg == 0) {
+        tx(t, "%s", is_rgb ? z3[m] : z1[m]);
+        return;
+    }
+    snprintf(src, sizeof src, "r%u.%s", reg, is_rgb ? (is_a ? "aaa" : "rgb") : (is_a ? "a" : "b"));
+    switch (m) {
+    case 0: tx(t, "max(%s,0.0)", src); break;
+    case 1: tx(t, "(1.0-saturate(%s))", src); break;
+    case 2: tx(t, "(2.0*max(%s,0.0)-1.0)", src); break;
+    case 3: tx(t, "(-2.0*max(%s,0.0)+1.0)", src); break;
+    case 4: tx(t, "(max(%s,0.0)-0.5)", src); break;
+    case 5: tx(t, "(-max(%s,0.0)+0.5)", src); break;
+    case 6: tx(t, "%s", src); break;
+    default: tx(t, "(-%s)", src); break;
+    }
+}
+
+static void psh_emit_out(Txt *t, const char *expr, uint32_t mo)
+{
+    switch (mo) {
+    case 0x08: tx(t, "clamp((%s)-0.5,-1.0,1.0)", expr); break;
+    case 0x10: tx(t, "clamp((%s)*2.0,-1.0,1.0)", expr); break;
+    case 0x18: tx(t, "clamp(((%s)-0.5)*2.0,-1.0,1.0)", expr); break;
+    case 0x20: tx(t, "clamp((%s)*4.0,-1.0,1.0)", expr); break;
+    case 0x30: tx(t, "clamp((%s)*0.5,-1.0,1.0)", expr); break;
+    default:   tx(t, "clamp(%s,-1.0,1.0)", expr); break;
+    }
+}
+
+static size_t psh_hlsl(const PshKey *k, char *buf, size_t cap)
+{
+    static const char comp[] = "xyzw";
+    Txt t = { buf, cap, 0 };
+    const char *np = persp_color() ? "" : "noperspective ";
+    uint32_t s, q, j;
+
+    tx(&t,
+       "cbuffer C : register(b0) { float4 vp; float4 tx; float4 wd; };\n"
+       "cbuffer F : register(b1) {\n"
+       "  uint4 cw[8]; float4 fac0[8]; float4 fac1[8];\n"
+       "  uint4 fin; float4 fc0, fc1; float4 fogc; uint4 stg; float4 tsc[4];\n"
+       "};\n"
+       "struct VO { float4 p : SV_Position; %sfloat4 d0 : COLOR0;\n"
+       "  %sfloat4 d1 : COLOR1; %sfloat fog : TEXCOORD9;\n"
+       "  float4 t0 : TEXCOORD0; float4 t1 : TEXCOORD1; float4 t2 : TEXCOORD2; float4 t3 : TEXCOORD3;\n"
+       "  noperspective float rw : TEXCOORD6; };\n"
+       "Texture2D tx2[4] : register(t0); TextureCube txc[4] : register(t4); SamplerState sm[4] : register(s0);\n",
+       np, np, np);
+
+    if (k->wbuf_mode == 1)
+        tx(&t, "float4 ps(VO i, out float d : SV_Depth) : SV_Target {\n  d = saturate((1.0 / max(i.rw, 1e-30) - wd.x) * wd.y);\n");
+    else if (k->wbuf_mode == 2)
+        tx(&t, "float4 ps(VO i, float wv : TEXCOORD7, out float d : SV_Depth) : SV_Target {\n  d = saturate((wv - wd.x) * wd.y);\n");
+    else
+        tx(&t, "float4 ps(VO i) : SV_Target {\n");
+
+    for (s = 0; s < 4; s++) {
+        uint32_t mode = (k->stage_program >> (s * 5)) & 0x1Fu;
+        int valid = ((k->stage_valid >> s) & 1u) != 0;
+        int is_cube = ((k->cube_mask >> s) & 1u) != 0;
+        if (mode == 0) {
+            tx(&t, "  float4 t%u = float4(0,0,0,1);\n", s);
+        } else if (mode == 1 || mode == 2) {
+            if (!valid)
+                tx(&t, "  float4 t%u = float4(1,1,1,1);\n", s);
+            else
+                tx(&t, "  float q%u = i.t%u.w != 0.0 ? i.t%u.w : 1.0;\n"
+                       "  float4 t%u = tx2[%u].Sample(sm[%u], (i.t%u.xy / q%u) * tsc[%u].xy);\n",
+                   s, s, s, s, s, s, s, s, s);
+        } else if (mode == 3) {
+            if (!valid)
+                tx(&t, "  float4 t%u = float4(1,1,1,1);\n", s);
+            else if (is_cube)
+                tx(&t, "  float4 t%u = txc[%u].Sample(sm[%u], i.t%u.xyz);\n", s, s, s, s);
+            else
+                tx(&t, "  float4 t%u = tx2[%u].Sample(sm[%u], i.t%u.xy * tsc[%u].xy);\n", s, s, s, s, s);
+        } else if (mode == 4) {
+            tx(&t, "  float4 t%u = saturate(i.t%u);\n", s, s);
+        } else if (mode == 5) {
+            for (j = 0; j < 4; j++) {
+                int ge = ((k->clip_plane_mode >> (s * 4 + j)) & 1u) != 0;
+                tx(&t, "  if (i.t%u.%c %s 0.0) discard;\n", s, comp[j], ge ? ">=" : "<");
+            }
+            tx(&t, "  float4 t%u = float4(0,0,0,0);\n", s);
+        } else {
+            tx(&t, "  float4 t%u = float4(0,0,0,0);\n", s);
+        }
+    }
+    for (q = 0; q < 4; q++)
+        if ((k->alpha_kill >> q) & 1u)
+            tx(&t, "  if (t%u.a == 0.0) discard;\n", q);
+
+    tx(&t,
+       "  float4 r1 = 0, r2 = 0, r3 = float4(fogc.rgb, i.fog), r4 = i.d0, r5 = i.d1;\n"
+       "  float4 r6 = 0, r7 = 0, r8 = t0, r9 = t1, r10 = t2, r11 = t3;\n"
+       "  float4 r12 = float4(0, 0, 0, %s);\n"
+       "  float4 r13 = 0, r14 = 0, r15 = 0;\n",
+       (k->stage_program & 0x1Fu) ? "t0.a" : "1.0");
+
+    for (s = 0; s < k->n_stages; s++) {
+        uint32_t icw = k->cw[s][0], aicw = k->cw[s][1], ocw = k->cw[s][2], aocw = k->cw[s][3];
+        uint32_t fl = ocw >> 12, afl = aocw >> 12;
+        uint32_t d_ab = (ocw >> 4) & 0xFu, d_cd = ocw & 0xFu, d_ms = (ocw >> 8) & 0xFu;
+        uint32_t d_aab = (aocw >> 4) & 0xFu, d_acd = aocw & 0xFu, d_ams = (aocw >> 8) & 0xFu;
+        int need_rgb = d_ab || d_cd || d_ms;
+        int need_alp = d_aab || d_acd || d_ams;
+        int need_mux = (d_ms && (fl & 4u)) || (d_ams && (afl & 4u));
+
+        tx(&t, "  {\n    r1 = fac0[%u]; r2 = fac1[%u];\n",
+           (k->flags & 0x010u) ? s : 0u, (k->flags & 0x100u) ? s : 0u);
+        if (need_mux) {
+            if (k->flags & 1u)
+                tx(&t, "    bool mux = r12.a >= 0.5;\n");
+            else
+                tx(&t, "    bool mux = (((int)(r12.a * 255.0)) & 1) != 0;\n");
+        }
+        if (need_rgb) {
+            uint32_t mo = fl & 0x38u;
+            if (d_ab || d_ms) {
+                tx(&t, "    float3 A = "); psh_emit_in(&t, icw >> 24, 1);
+                tx(&t, ", B = "); psh_emit_in(&t, icw >> 16, 1); tx(&t, ";\n");
+                tx(&t, "    float3 pab = %s;\n", (fl & 2u) ? "dot(A,B).xxx" : "(A*B)");
+            }
+            if (d_cd || d_ms) {
+                tx(&t, "    float3 C = "); psh_emit_in(&t, icw >> 8, 1);
+                tx(&t, ", D = "); psh_emit_in(&t, icw, 1); tx(&t, ";\n");
+                tx(&t, "    float3 pcd = %s;\n", (fl & 1u) ? "dot(C,D).xxx" : "(C*D)");
+            }
+            if (d_ab) { tx(&t, "    float3 ab = "); psh_emit_out(&t, "pab", mo); tx(&t, ";\n"); }
+            if (d_cd) { tx(&t, "    float3 cd = "); psh_emit_out(&t, "pcd", mo); tx(&t, ";\n"); }
+            if (d_ms) {
+                tx(&t, "    float3 ms = ");
+                psh_emit_out(&t, (fl & 4u) ? "(mux ? pcd : pab)" : "(pab + pcd)", mo);
+                tx(&t, ";\n");
+            }
+        }
+        if (need_alp) {
+            uint32_t amo = afl & 0x38u;
+            if (d_aab || d_ams) {
+                tx(&t, "    float aA = "); psh_emit_in(&t, aicw >> 24, 0);
+                tx(&t, ", aB = "); psh_emit_in(&t, aicw >> 16, 0); tx(&t, ";\n");
+                tx(&t, "    float apab = aA * aB;\n");
+            }
+            if (d_acd || d_ams) {
+                tx(&t, "    float aC = "); psh_emit_in(&t, aicw >> 8, 0);
+                tx(&t, ", aD = "); psh_emit_in(&t, aicw, 0); tx(&t, ";\n");
+                tx(&t, "    float apcd = aC * aD;\n");
+            }
+            if (d_aab) { tx(&t, "    float aab = "); psh_emit_out(&t, "apab", amo); tx(&t, ";\n"); }
+            if (d_acd) { tx(&t, "    float acd = "); psh_emit_out(&t, "apcd", amo); tx(&t, ";\n"); }
+            if (d_ams) {
+                tx(&t, "    float ams = ");
+                psh_emit_out(&t, (afl & 4u) ? "(mux ? apcd : apab)" : "(apab + apcd)", amo);
+                tx(&t, ";\n");
+            }
+        }
+        if (d_ab) {
+            tx(&t, "    r%u.rgb = ab;\n", d_ab);
+            if (fl & 0x80u) tx(&t, "    r%u.a = ab.z;\n", d_ab);
+        }
+        if (d_cd) {
+            tx(&t, "    r%u.rgb = cd;\n", d_cd);
+            if (fl & 0x40u) tx(&t, "    r%u.a = cd.z;\n", d_cd);
+        }
+        if (d_ms) tx(&t, "    r%u.rgb = ms;\n", d_ms);
+        if (d_aab) tx(&t, "    r%u.a = aab;\n", d_aab);
+        if (d_acd) tx(&t, "    r%u.a = acd;\n", d_acd);
+        if (d_ams) tx(&t, "    r%u.a = ams;\n", d_ams);
+        tx(&t, "  }\n");
+    }
+
+    if (k->final0 || k->final1) {
+        uint32_t f0 = k->final0, f1 = k->final1, ff = f1 & 0xFFu;
+        tx(&t, "  r1 = fc0; r2 = fc1;\n");
+        tx(&t, "  {\n    float3 fa = %s, fb = %s;\n",
+           (ff & 0x40u) ? "(1.0 - r5.rgb)" : "r5.rgb",
+           (ff & 0x20u) ? "(1.0 - r12.rgb)" : "r12.rgb");
+        tx(&t, "    r14 = float4(%s, 0.0);\n",
+           (ff & 0x80u) ? "saturate(fa + fb)" : "(fa + fb)");
+        tx(&t, "    float3 fE = "); psh_emit_in(&t, f1 >> 24, 1);
+        tx(&t, ", fF = "); psh_emit_in(&t, f1 >> 16, 1); tx(&t, ";\n");
+        tx(&t, "    r15 = float4(fE * fF, 0.0);\n");
+        tx(&t, "    float3 fA = "); psh_emit_in(&t, f0 >> 24, 1);
+        tx(&t, ", fB = "); psh_emit_in(&t, f0 >> 16, 1);
+        tx(&t, ", fC = "); psh_emit_in(&t, f0 >> 8, 1);
+        tx(&t, ", fD = "); psh_emit_in(&t, f0, 1); tx(&t, ";\n");
+        tx(&t, "    float fAl = "); psh_emit_in(&t, f1 >> 8, 0); tx(&t, ";\n");
+        tx(&t, "    float4 o = saturate(float4(fD + fC * (1.0 - fA) + fB * fA, fAl));\n");
+    } else {
+        tx(&t, "  {\n    float4 o = saturate(r12);\n");
+    }
+
+    if (k->alpha_func < 7u) {
+        static const char *const ops[] = { NULL, "<", "==", "<=", ">", "!=", ">=" };
+        if (k->alpha_func == 0u)
+            tx(&t, "    discard;\n");
+        else
+            tx(&t, "    if (!(round(o.a * 255.0) %s tx.z)) discard;\n", ops[k->alpha_func]);
+    }
+    tx(&t, "    return o;\n  }\n}\n");
+    return t.len < t.cap ? t.len : 0;
+}
+
+static ID3D11PixelShader *psh_fallback(uint32_t wbuf_mode)
+{
+    if (!wbuf_mode)
+        return s_ps_full;
+    return (wbuf_mode == 2u && s_ps_full_wv) ? s_ps_full_wv : s_ps_full_w;
+}
+
+static ID3D11PixelShader *psh_get(const Nv2aRenderState *rs, const FullConsts *f, uint32_t wbuf_mode)
+{
+    static int spec_on = -1;
+    static PshKey last_key;
+    static ID3D11PixelShader *last_ps;
+    PshKey key;
+    uint64_t h, ms = 0;
+    uint32_t i, slot, s, n;
+
+    if (spec_on < 0) {
+        const char *e = getenv("RECOMP_GPUBE_SPEC_PS");
+        spec_on = !(e && e[0] == '0');
+    }
+    if (!spec_on)
+        return psh_fallback(wbuf_mode);
+
+    memset(&key, 0, sizeof key);
+    n = f->fin[2] & 0xFFu;
+    if (n > 8u) n = 8u;
+    key.n_stages = n;
+    key.flags = f->fin[2] >> 8;
+    for (i = 0; i < n; i++)
+        memcpy(key.cw[i], f->cw[i], sizeof key.cw[i]);
+    key.final0 = f->fin[0];
+    key.final1 = f->fin[1];
+    key.stage_program = f->fin[3];
+    key.stage_valid = f->stg[1];
+    key.cube_mask = f->stg[2];
+    key.alpha_kill = f->stg[3];
+    for (s = 0; s < 4; s++)
+        if (((key.stage_program >> (s * 5)) & 0x1Fu) == 5u)
+            key.clip_plane_mode |= f->stg[0] & (0xFu << (s * 4));
+    key.alpha_func = rs->alpha_test_enable && rs->alpha_func >= 0x200 && rs->alpha_func <= 0x207
+                   ? (rs->alpha_func - 0x200) : 7u;
+    key.wbuf_mode = wbuf_mode;
+
+    if (prof_on())
+        s_prof_psh_total++;
+
+    if (last_ps && memcmp(&key, &last_key, sizeof key) == 0) {
+        if (prof_on()) s_prof_psh_hits++;
+        return last_ps;
+    }
+
+    h = fnv64(&key, sizeof key, 1469598103934665603ull) | 1ull;
+    slot = (uint32_t)(h ^ (h >> 32)) & (PSH_CACHE - 1);
+    for (i = 0; i < PSH_CACHE; i++) {
+        PshE *e = &s_psh[(slot + i) & (PSH_CACHE - 1)];
+        if (!e->hash) {
+            size_t len = psh_hlsl(&key, s_vsrc, sizeof s_vsrc);
+            ID3DBlob *code = len ? compile_cached("psh", D3DCOMPILE_OPTIMIZATION_LEVEL3,
+                                                  s_vsrc, len, "ps", "ps_5_0", &ms) : NULL;
+            e->hash = h;
+            e->key = key;
+            if (!code || FAILED(ID3D11Device_CreatePixelShader(s_dev, ID3D10Blob_GetBufferPointer(code),
+                                                               ID3D10Blob_GetBufferSize(code), NULL, &e->ps)))
+                e->failed = 1;
+            if (code) ID3D10Blob_Release(code);
+            s_psh_count++;
+            if (e->failed)
+                return psh_fallback(wbuf_mode);
+            last_key = key;
+            last_ps = e->ps;
+            return e->ps;
+        }
+        if (e->hash == h && memcmp(&e->key, &key, sizeof key) == 0) {
+            if (e->failed)
+                return psh_fallback(wbuf_mode);
+            if (prof_on()) s_prof_psh_hits++;
+            last_key = key;
+            last_ps = e->ps;
+            return e->ps;
+        }
+    }
+    return psh_fallback(wbuf_mode);
 }
 
 /* The shader for this batch's program and inputs. NULL if it cannot be built
@@ -3353,8 +3873,8 @@ static void draw_program(const Nv2aSurface *s, const Nv2aBatch *b)
     full_consts(b, &f, srv2, srvc, smp);
     fill_vp_alpha(&k, rs);
     wbuf_fill(&k, rs, b);
-    upload_cb(s_cb, &k, sizeof k);
-    upload_cb(s_cb_full, &f, sizeof f);
+    upload_cb_cached(s_cb, &k, sizeof k, &s_cb_last, &s_cb_last_ok);
+    upload_cb_cached(s_cb_full, &f, sizeof f, &s_cb_full_last, &s_cb_full_last_ok);
     prog_check(p, pb);
 
     ID3D11DeviceContext_IASetInputLayout(s_ctx, p->il);
@@ -3369,9 +3889,8 @@ static void draw_program(const Nv2aSurface *s, const Nv2aBatch *b)
         ID3D11Buffer *cbs[2] = { s_cb, s_cb_full };
         ID3D11DeviceContext_PSSetConstantBuffers(s_ctx, 0, 2, cbs);
     }
-    ID3D11DeviceContext_RSSetState(s_ctx, raster_clip(rs));
-    ID3D11DeviceContext_PSSetShader(s_ctx, !wbuf_on(rs) ? s_ps_full
-                                    : s_ps_full_wv ? s_ps_full_wv : s_ps_full_w, NULL, 0);
+    set_rs_cached(raster_clip(rs));
+    set_ps_cached(psh_get(rs, &f, wbuf_on(rs) ? 2u : 0u));
     ID3D11DeviceContext_PSSetShaderResources(s_ctx, 0, 4, srv2);
     ID3D11DeviceContext_PSSetShaderResources(s_ctx, 4, 4, srvc);
     ID3D11DeviceContext_PSSetSamplers(s_ctx, 0, 4, smp);
@@ -3384,31 +3903,38 @@ static void be_draw(const Nv2aSurface *s, const Nv2aBatch *b)
 {
     const Nv2aRenderState *rs = b->state;
     ID3D11ShaderResourceView *srv = NULL;
-    D3D11_MAPPED_SUBRESOURCE m;
     Consts k;
     UINT bytes = b->count * (UINT)(b->full ? sizeof(Nv2aVertexFull) : sizeof(Nv2aVertex));
     UINT stride = sizeof(Nv2aVertex), off = 0;
-    float bf[4];
+    double pt0 = prof_on() ? qpc_ms() : 0.0;
 
     if (b->program) {
         draw_program(s, b);
+        if (pt0) s_prof_draw_ms += qpc_ms() - pt0;
         return;
     }
-    if (!b->count || !device_up() || !bind(s, rs))
+    if (!b->count || !device_up() || !bind(s, rs)) {
+        if (pt0) s_prof_draw_ms += qpc_ms() - pt0;
         return;
+    }
 
     /* Vertex buffer: grow as needed, rewritten per draw. */
-    if (!vb_reserve(bytes))
+    if (!vb_reserve(bytes)) {
+        if (pt0) s_prof_draw_ms += qpc_ms() - pt0;
         return;
+    }
     if (s_log_draws)
         log_draw(b->full ? "combiner" : b->texture ? "textured" : "untextured", s, b);
     if (b->full) {
         s_path[2]++;
         draw_full(b);
+        if (pt0) s_prof_draw_ms += qpc_ms() - pt0;
         return;
     }
-    if (!vb_put(b->vertices, bytes, &off))
+    if (!vb_put(b->vertices, bytes, &off)) {
+        if (pt0) s_prof_draw_ms += qpc_ms() - pt0;
         return;
+    }
 
     if (b->texture) {
         srv = tex_get(b->texture);
@@ -3427,11 +3953,7 @@ static void be_draw(const Nv2aSurface *s, const Nv2aBatch *b)
     k.tx[3] = rs->alpha_test_enable && rs->alpha_func >= 0x200 && rs->alpha_func <= 0x207
             ? (float)(rs->alpha_func - 0x200) : 7.0f;
     wbuf_fill(&k, rs, b);
-    if (SUCCEEDED(ID3D11DeviceContext_Map(s_ctx, (ID3D11Resource *)s_cb, 0,
-                                          D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-        memcpy(m.pData, &k, sizeof k);
-        ID3D11DeviceContext_Unmap(s_ctx, (ID3D11Resource *)s_cb, 0);
-    }
+    upload_cb_cached(s_cb, &k, sizeof k, &s_cb_last, &s_cb_last_ok);
 
     ID3D11DeviceContext_IASetInputLayout(s_ctx, s_layout);
     ID3D11DeviceContext_IASetPrimitiveTopology(s_ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -3439,24 +3961,19 @@ static void be_draw(const Nv2aSurface *s, const Nv2aBatch *b)
     ID3D11DeviceContext_VSSetShader(s_ctx, s_vs, NULL, 0);
     ID3D11DeviceContext_VSSetConstantBuffers(s_ctx, 0, 1, &s_cb);
     ID3D11DeviceContext_PSSetConstantBuffers(s_ctx, 0, 1, &s_cb);
-    ID3D11DeviceContext_RSSetState(s_ctx, raster_clip(rs));
+    set_rs_cached(raster_clip(rs));
     if (srv) {
         ID3D11SamplerState *smp = sampler(b->texture);
-        ID3D11DeviceContext_PSSetShader(s_ctx, wbuf_on(rs) ? s_ps_tex_w : s_ps_tex, NULL, 0);
+        set_ps_cached(wbuf_on(rs) ? s_ps_tex_w : s_ps_tex);
         ID3D11DeviceContext_PSSetShaderResources(s_ctx, 0, 1, &srv);
         ID3D11DeviceContext_PSSetSamplers(s_ctx, 0, 1, &smp);
     } else {
-        ID3D11DeviceContext_PSSetShader(s_ctx, wbuf_on(rs) ? s_ps_col_w : s_ps_col, NULL, 0);
+        set_ps_cached(wbuf_on(rs) ? s_ps_col_w : s_ps_col);
     }
-    bf[0] = ((rs->blend_color >> 16) & 0xFF) / 255.0f;
-    bf[1] = ((rs->blend_color >> 8) & 0xFF) / 255.0f;
-    bf[2] = (rs->blend_color & 0xFF) / 255.0f;
-    bf[3] = ((rs->blend_color >> 24) & 0xFF) / 255.0f;
-    ID3D11DeviceContext_OMSetBlendState(s_ctx, blend_state(rs), bf, 0xFFFFFFFFu);
-    ID3D11DeviceContext_OMSetDepthStencilState(s_ctx, depth_state(rs, s_cur_ds != NULL),
-                                               rs->stencil_ref & 0xFF);
+    set_output_state(rs);
     ID3D11DeviceContext_Draw(s_ctx, b->count, 0);
     s_cur_rt->dirty = s_cur_rt->drawn = 1;
+    if (pt0) s_prof_draw_ms += qpc_ms() - pt0;
 }
 
 /* ---- Shadow comparison (RECOMP_GPUBE_SHADOW) ------------------------------
@@ -3654,6 +4171,7 @@ static void be_flip(void)
 {
     uint32_t i;
     int force_lin;
+    double pt0 = prof_on() ? qpc_ms() : 0.0;
 
     if (!s_ready)
         return;
@@ -3691,6 +4209,93 @@ static void be_flip(void)
     /* Read the surface in again on the next draw: between frames the CPU
      * may write it (image blits, a title clearing it by hand). */
     s_cur_rt = NULL;
+    invalidate_state_cache();
+    if (pt0) s_prof_flip_ms += qpc_ms() - pt0;
+}
+
+static void shared_free(void)
+{
+    uint32_t i;
+    for (i = 0; i < 3; i++) {
+        if (s_shared[i].km) IDXGIKeyedMutex_Release(s_shared[i].km);
+        if (s_shared[i].tex) ID3D11Texture2D_Release(s_shared[i].tex);
+    }
+    memset(s_shared, 0, sizeof s_shared);
+    s_shared_w = s_shared_h = s_shared_slot = 0;
+}
+
+static int be_present_shared(uint32_t fb_va, uint32_t pitch, GuestSharedFrame *out)
+{
+    static int env_on = -1;
+    Rt *r = NULL;
+    uint32_t i, slot;
+    double pt0 = prof_on() ? qpc_ms() : 0.0;
+
+    if (env_on < 0) {
+        const char *e = getenv("RECOMP_SHARED_PRESENT");
+        env_on = !(e && e[0] == '0');
+    }
+    if (!env_on || s_shared_failed || !s_ready || nv2a_backend_shadow() || !out)
+        return 0;
+    for (i = 0; i < MAX_RT; i++) {
+        Rt *c = &s_rt[i];
+        if (c->tex && !c->swz && c->va == fb_va && c->pitch == pitch) {
+            r = c;
+            break;
+        }
+    }
+    if (!r || r->bpp != 4)
+        return 0;
+    if (r->frame != s_frame
+            && (!r->mem_ok || !r->mem || memcmp(GUEST(r->va), r->mem, (size_t)r->pitch * r->h) != 0))
+        return 0;
+
+    if (!s_shared[0].tex || s_shared_w != r->tw || s_shared_h != r->th) {
+        D3D11_TEXTURE2D_DESC td;
+        shared_free();
+        s_shared_gen++;
+        memset(&td, 0, sizeof td);
+        td.Width = r->tw;
+        td.Height = r->th;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        td.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+        for (i = 0; i < 3; i++) {
+            IDXGIResource *res = NULL;
+            if (FAILED(ID3D11Device_CreateTexture2D(s_dev, &td, NULL, &s_shared[i].tex))
+                    || FAILED(ID3D11Texture2D_QueryInterface(s_shared[i].tex, &IID_IDXGIResource, (void **)&res))
+                    || FAILED(IDXGIResource_GetSharedHandle(res, &s_shared[i].handle))
+                    || FAILED(ID3D11Texture2D_QueryInterface(s_shared[i].tex, &IID_IDXGIKeyedMutex,
+                                                             (void **)&s_shared[i].km))) {
+                if (res) IDXGIResource_Release(res);
+                shared_free();
+                s_shared_failed = 1;
+                fprintf(stderr, "[GPUBE] shared texture creation failed; falling back to CPU copy\n");
+                return 0;
+            }
+            IDXGIResource_Release(res);
+        }
+        s_shared_w = r->tw;
+        s_shared_h = r->th;
+    }
+
+    slot = (s_shared_slot + 1u) % 3u;
+    if (FAILED(IDXGIKeyedMutex_AcquireSync(s_shared[slot].km, 0, 50)))
+        return 0;
+    ID3D11DeviceContext_CopyResource(s_ctx, (ID3D11Resource *)s_shared[slot].tex,
+                                     (ID3D11Resource *)r->tex);
+    IDXGIKeyedMutex_ReleaseSync(s_shared[slot].km, 0);
+    s_shared_slot = slot;
+    out->handle = (uintptr_t)s_shared[slot].handle;
+    out->w = r->tw;
+    out->h = r->th;
+    out->generation = s_shared_gen;
+    if (pt0) s_prof_present_ms += qpc_ms() - pt0;
+    return 1;
 }
 
 static int be_present_frame(uint32_t fb_va, uint32_t pitch,
@@ -3700,6 +4305,7 @@ static int be_present_frame(uint32_t fb_va, uint32_t pitch,
     Rt *r = NULL;
     uint32_t i, need, y;
     D3D11_MAPPED_SUBRESOURCE m;
+    double pt0 = prof_on() ? qpc_ms() : 0.0;
 
     if (!s_ready || nv2a_backend_shadow())
         return 0;
@@ -3773,6 +4379,7 @@ static int be_present_frame(uint32_t fb_va, uint32_t pitch,
     ID3D11DeviceContext_Unmap(s_ctx, (ID3D11Resource *)s_present_staging, 0);
     *out_w = r->tw;
     *out_h = r->th;
+    if (pt0) s_prof_present_ms += qpc_ms() - pt0;
     return 1;
 }
 
@@ -3785,6 +4392,20 @@ static void be_after_flip(void)
     if (!s_ready)
         return;
     s_frame++;
+    if (prof_on() && ++s_prof_flips >= 100) {
+        double inv = 1.0 / (double)s_prof_flips;
+        fprintf(stderr,
+                "[GPUBE-PROF] %u flips: draw %.2f, tex %.2f, relayout %.2f, cpu %.2f, "
+                "flip %.2f, present %.2f ms/flip | psh %u/%u hits (%u compiled)\n",
+                s_prof_flips,
+                s_prof_draw_ms * inv, s_prof_tex_ms * inv, s_prof_relayout_ms * inv,
+                s_prof_cpu_ms * inv, s_prof_flip_ms * inv, s_prof_present_ms * inv,
+                s_prof_psh_hits, s_prof_psh_total, s_psh_count);
+        fflush(stderr);
+        s_prof_flips = s_prof_psh_hits = s_prof_psh_total = 0;
+        s_prof_draw_ms = s_prof_tex_ms = s_prof_relayout_ms = 0.0;
+        s_prof_cpu_ms = s_prof_flip_ms = s_prof_present_ms = 0.0;
+    }
     if (texstat_on())
         texstat_report();
     if (s_check_tex && (s_frame % 100) == 0) {
@@ -3825,6 +4446,8 @@ static void be_after_flip(void)
         ID3D11DeviceContext_OMSetRenderTargets(s_ctx, 0, NULL, NULL);
         s_cur_rt = NULL;
         s_cur_ds = NULL;
+        invalidate_state_cache();
+        shared_free();
         for (i = 0; i < MAX_DS; i++) {
             if (s_ds[i].dsv) ID3D11DepthStencilView_Release(s_ds[i].dsv);
             if (s_ds[i].tex) ID3D11Texture2D_Release(s_ds[i].tex);
@@ -3854,6 +4477,7 @@ static void be_sync(void)
 static void be_cpu_access(uint32_t va, uint32_t bytes, int written)
 {
     uint32_t i;
+    double pt0 = prof_on() ? qpc_ms() : 0.0;
 
     if (!s_ready)
         return;
@@ -3872,6 +4496,7 @@ static void be_cpu_access(uint32_t va, uint32_t bytes, int written)
     }
     if (written)
         tex_invalidate_range(va, bytes);
+    if (pt0) s_prof_cpu_ms += qpc_ms() - pt0;
 }
 
 /* Vertex programs run here unless RECOMP_GPU_VSH=0 (the executor asks). */
@@ -3883,6 +4508,7 @@ void pso_gpu_backend_register(void)
     /* be_flip writes the surfaces back to guest memory, so it has to run before
      * the window copies the frame: present_sync, not the flip callback. */
     guest_frame_set_provider(be_present_frame);
+    guest_frame_set_shared_provider(be_present_shared);
     nv2a_backend_register_with_present_sync(&s_backend, be_flip);
     fprintf(stderr, "[GPUBE] D3D11 back end registered\n");
 }

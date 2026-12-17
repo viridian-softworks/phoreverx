@@ -913,3 +913,77 @@ Added true Hor+ widescreen rendering (`4:3`, `16:9`, `16:10`, `21:9`, and `Match
     - `21:9` at `2x`: confirmed `3.500x` width / `2.000x` height (`2240x960` RT) and verified Title Screen, Pioneer 2 plaza, and Forest 1 (Hor+ ultrawide 3D + centered 4:3 HUD + aligned 3D minimap).
     - `4:3` at `1x`: regression check across Title Screen, Pioneer 2, and Forest 1 passed with original 1:1 proportions and zero non-benign runtime errors (`[ICALL]`, crashes, or ABI errors).
   - **Still to test interactively:** Live pause-menu aspect switching (`4:3` <-> `16:9` <-> `21:9` <-> `Match window`), window dragging under `Match window`, Sofdec `PVIDEO` FMV centering, and Episode II gameplay/menus in a visible window.
+
+## Pass 31: specialized combiner pixel shaders, D3D11 state caching, zero-copy present, FPS counter (2026-12-17)
+
+Renderer CPU/GPU-overhead pass. Output should be pixel-identical to pass 30; every new path has a fallback to the
+previous one, and the generic uber-shaders stay as the fallback (and the reference).
+
+- **Specialized register-combiner pixel shaders (`src/nv2a_d3d11_backend.c`: `PshKey`, `psh_hlsl()`, `psh_get()`):**
+  - Cause: every combiner draw (`draw_full`, `draw_program`) used the generic `s_ps_full` / `s_ps_full_w` /
+    `s_ps_full_wv` uber-shader, which loops over all 8 combiner stages and decodes each input/output control word
+    per pixel at run time.
+  - Now each distinct combiner setup gets its own HLSL, generated from a `PshKey` (active stage count from
+    `control & 0xFF`, `control` flags, the per-stage color/alpha ICW/OCW, `final0`/`final1`, `stage_program`,
+    stage validity, cube mask, clip-plane mode for mode-5 stages, alpha kill, alpha func, W-buffer mode). The
+    generator unrolls only the active stages, folds input mappings (`psh_emit_in`) and output scale/bias
+    (`psh_emit_out`) into constants, skips unused AB/CD/mux-sum outputs and the mux test when unused, emits the
+    final combiner only when `final0 | final1` is non-zero, and bakes the alpha-test compare in.
+  - Compiled with `D3DCOMPILE_OPTIMIZATION_LEVEL3` through the shared on-disk cache (`compile_cached()`, generalized
+    from `prog_compile()`; files are `shader_cache\psh_<fnv64>.cso` beside the existing `vsh_*.cso`). In-memory:
+    512-entry open-addressed table keyed by FNV-64 of the key, plus a last-key fast path. Compile/create failure
+    marks the entry failed and returns `psh_fallback()` (the old uber-shaders).
+  - `full_consts()` now fills only the active stages' control words and skips unpacking the final-combiner
+    constants when there is no final combiner, so the constant-buffer contents (and thus the cache below) are stable.
+  - `RECOMP_GPUBE_SPEC_PS=0` turns it off (back to the uber-shaders), for A/B checks.
+- **Redundant-state elision:** `set_output_state()` (blend state + blend factor, depth-stencil state + stencil ref),
+  `set_ps_cached()`, `set_rs_cached()` and `upload_cb_cached()` (memcmp against the last uploaded `Consts` /
+  `FullConsts`) skip D3D11 calls that would set what is already bound. `be_draw()`'s inline blend/depth/Map code now
+  goes through the same helpers. `invalidate_state_cache()` runs after anything that binds its own state behind the
+  cache's back (`rt_relayout_gpu()`, `scale_pass()`, `be_flip()`, device-loss reset in `be_after_flip()`).
+- **Texture cache lookup:** `tex_get()` used a linear scan of all 512 `s_tex` entries per lookup; now a 1024-slot
+  linear-probing hash (`s_tex_ht`, `tex_ht_hash()` over offset/size/pitch/format/palette/cube/levels). The LRU
+  victim scan only runs on a miss and stops at the first free slot; evictions rebuild the table (`tex_ht_rebuild()`).
+- **Zero-copy present (`be_present_shared()`, `guest_frame_set_shared_provider()`, `frontend/window_win32.cpp`):**
+  - Cause: every shown frame was read back from the GPU into a staging texture, copied into guest-side memory by
+    `guest_frame`, then uploaded again by the window with `UpdateSubresource` — a full GPU→CPU→GPU round trip.
+  - The back end now copies the presented render target into one of 3 `D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX`
+    textures and hands the window a `GuestSharedFrame` (DXGI shared handle, size, generation bumped on recreation);
+    the window opens it with `OpenSharedResource` and samples it under the keyed mutex. Same RT match and
+    "guest memory still equals the RT" check as `be_present_frame()`.
+  - Falls back to the CPU copy when: `RECOMP_SHARED_PRESENT=0`, shadow mode, PVIDEO (Sofdec FMV) overlay active
+    (the overlay is composited on the CPU path; tracked via `s_pvideo_active` / `pvideo_is_active()`), no matching
+    32bpp RT, shared-texture creation fails, or the window fails to open/lock one (it calls `disable_shared()`).
+  - `guest_frame_copy()` returns `2` when the frame has not changed since the last copy (sequence counter) and no
+    overlay is playing, so the window reuses its texture instead of re-uploading.
+  - Shared textures are freed on the device-loss path with the rest of the surfaces. The handles are Win32/DXGI; the
+    interface (`GuestSharedFrame.handle` as `uintptr_t`) is the general "present" step `notes/plan.md` asks for, and
+    a Vulkan back end would provide its own handle type behind it.
+- **Adapter selection (`device_up()`, `src/host_win32.c`):** enumerate DXGI adapters and create the device on the
+  non-software one with the most dedicated VRAM (logged as `[GPUBE] adapter: ...`), falling back to the default
+  hardware device; also export `NvOptimusEnablement` / `AmdPowerXpressRequestHighPerformance` so hybrid-GPU laptops
+  give the window's swap chain the same discrete GPU (cross-adapter shared textures would fail otherwise).
+- **FPS counter:** new `[Display] ShowFPS` setting (`SET_SHOW_FPS`, `RECOMP_SHOW_FPS`, default off, live) draws a
+  small 8x8-bitmap-font HUD in the window's corner, from `guest_frame_stats()` (game flip rate smoothed over ≥0.4 s,
+  last frame's draw count; amber below 29 fps, red below 20). The window title uses the same stats. `settings.rcss` was
+  tightened so the extra row fits.
+- **Profiling:** `RECOMP_GPUBE_PROFILE=1` logs `[GPUBE-PROF]` every 100 flips: ms/flip spent in draw, texture
+  lookup/upload, RT relayout, CPU-access sync, flip writeback and present, plus specialized-shader hits/lookups and
+  how many have been compiled.
+- **SDK:** no new `sdk/` changes in this pass. Re-exported `patches/sdk-local.patch` anyway: it still carried the
+  `kernel_file.c` empty-pattern hunk (the GAME DATA delete fix), which the pinned SDK commit `e71693b` already
+  contains upstream, so the old patch no longer applied cleanly to a fresh checkout. The re-export only drops that
+  hunk (`git -C sdk apply --check --reverse` passes against the working tree).
+- **Verification:**
+  - Built `build/player/pso_recomp.exe` with the changes (12:06, after the last source edit).
+  - Headless & muted (`RECOMP_HEADLESS=1`, `RECOMP_MUTE=1`, `RECOMP_SAVE_DIR` = fresh temp folder,
+    `RECOMP_GPUBE_PROFILE=1`, `--play`, ~110 s, 16:9 settings from `pso.ini`): adapter picked
+    `NVIDIA GeForce RTX 2070 with Max-Q Design (8006 MB)`; ~1,100 flips through boot and the title attract
+    sequence with no `[ICALL] Failed`, shader compile errors or crashes. Specialized shaders: 3–4 compiled in total,
+    hit rate 100% after the first 100 flips (up to ~51k combiner draws per 100 flips); draw 0.07–1.33 ms/flip,
+    texture 0.03–0.23 ms/flip.
+  - The zero-copy present path and FPS HUD only run with a window, so they were not exercised headless.
+  - **Still to test interactively:** visible-window run with `ShowFPS` on (zero-copy path active, FMV fallback when
+    a Sofdec movie plays, return to shared path after it), `RECOMP_GPUBE_SPEC_PS=0` vs `1` screenshot A/B across
+    Pioneer 2 / Forest / Episode II areas, and a hybrid-GPU laptop where the window and back end previously landed
+    on different adapters.

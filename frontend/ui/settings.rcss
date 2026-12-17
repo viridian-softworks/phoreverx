@@ -1,23 +1,26 @@
 #panel {
     position: absolute;
     left: 8%;
-    top: 7%;
+    top: 4%;
     width: 760dp;
 }
 
-h1 { margin-bottom: 10dp; }
+h1 {
+    margin-bottom: 6dp;
+    font-size: 40dp;
+}
 
 .section {
-    margin: 20dp 0dp 8dp 0dp;
-    font-size: 16dp;
+    margin: 12dp 0dp 4dp 0dp;
+    font-size: 15dp;
     font-weight: bold;
     letter-spacing: 2dp;
     color: #7fd0e8;
 }
 
 .row {
-    margin-bottom: 6dp;
-    padding: 10dp 20dp;
+    margin-bottom: 4dp;
+    padding: 7dp 18dp;
 }
 
 /* Floated right, so the last in the row is the leftmost. */
@@ -43,12 +46,16 @@ h1 { margin-bottom: 10dp; }
     color: #ffb347;
 }
 
-#controls, #gamertags, #saves, #back, #exit { width: 340dp; }
-#controls { margin-top: 24dp; }
+#controls, #gamertags, #saves, #back, #exit {
+    width: 340dp;
+    margin-bottom: 6dp;
+    padding: 9dp 18dp;
+}
+#controls { margin-top: 14dp; }
 
 #help {
-    margin-top: 14dp;
+    margin-top: 10dp;
     min-height: 24dp;
-    font-size: 18dp;
+    font-size: 17dp;
     color: #7fd0e8;
 }

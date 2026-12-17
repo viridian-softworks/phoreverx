@@ -5,6 +5,7 @@
  * (sdk/src/video/fb_present.c, gpu_present.c), which this replaces. */
 #include <windows.h>
 #include <d3d11.h>
+#include <dxgi.h>
 #include <d3dcompiler.h>
 #include <cmath>
 #include <cstdio>
@@ -42,6 +43,27 @@ static ID3D11SamplerState *s_samp[2];   /* smooth, sharp */
 static ID3D11VertexShader *s_vs;
 static ID3D11PixelShader *s_ps;
 static float s_active_aspect = (float)GAME_W / GAME_H;
+
+struct SharedSlot {
+    uintptr_t handle;
+    ID3D11Texture2D *tex;
+    ID3D11ShaderResourceView *srv;
+    IDXGIKeyedMutex *km;
+};
+static SharedSlot s_shared[3];
+static uint64_t s_shared_gen;
+
+/* Lightweight D3D11 FPS HUD resources */
+static ID3D11VertexShader *s_hud_vs;
+static ID3D11PixelShader *s_hud_ps;
+static ID3D11InputLayout *s_hud_il;
+static ID3D11Buffer *s_hud_vb;
+static ID3D11Texture2D *s_hud_font;
+static ID3D11ShaderResourceView *s_hud_font_srv;
+static ID3D11BlendState *s_hud_bs;
+static ID3D11RasterizerState *s_hud_rs;
+static ID3D11DepthStencilState *s_hud_dss;
+static int s_hud_state; /* 0 = uninit, 1 = ready, -1 = failed */
 
 template <class T> static void drop(T *&p)
 {
@@ -271,6 +293,9 @@ static bool open_device()
     const D3D_FEATURE_LEVEL want = D3D_FEATURE_LEVEL_11_0;
     DXGI_SWAP_CHAIN_DESC sd = {};
     IDXGIFactory *factory = nullptr;
+    IDXGIFactory1 *fac1 = nullptr;
+    IDXGIAdapter1 *best_ad = nullptr;
+    DXGI_ADAPTER_DESC1 best_desc = {};
 
     sd.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     sd.SampleDesc.Count = 1;
@@ -279,10 +304,40 @@ static bool open_device()
     sd.OutputWindow = s_hwnd;
     sd.Windowed = TRUE;
     sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-    if (FAILED(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                                             D3D11_CREATE_DEVICE_BGRA_SUPPORT, &want, 1, D3D11_SDK_VERSION,
-                                             &sd, &s_chain, &s_dev, nullptr, &s_ctx)))
-        return false;
+
+    if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&fac1))) {
+        IDXGIAdapter1 *ad = nullptr;
+        for (UINT i = 0; fac1->EnumAdapters1(i, &ad) != DXGI_ERROR_NOT_FOUND; i++) {
+            DXGI_ADAPTER_DESC1 d = {};
+            if (SUCCEEDED(ad->GetDesc1(&d)) && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+                if (!best_ad || d.DedicatedVideoMemory > best_desc.DedicatedVideoMemory) {
+                    drop(best_ad);
+                    best_ad = ad;
+                    best_desc = d;
+                    ad = nullptr;
+                }
+            }
+            drop(ad);
+        }
+        fac1->Release();
+    }
+
+    HRESULT hr = E_FAIL;
+    if (best_ad) {
+        hr = D3D11CreateDeviceAndSwapChain(best_ad, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                                           D3D11_CREATE_DEVICE_BGRA_SUPPORT, &want, 1, D3D11_SDK_VERSION,
+                                           &sd, &s_chain, &s_dev, nullptr, &s_ctx);
+        if (SUCCEEDED(hr))
+            fwprintf(stderr, L"[WINDOW] adapter: %ls (%llu MB)\n", best_desc.Description,
+                     (unsigned long long)(best_desc.DedicatedVideoMemory >> 20));
+        drop(best_ad);
+    }
+    if (FAILED(hr)) {
+        if (FAILED(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                                                 D3D11_CREATE_DEVICE_BGRA_SUPPORT, &want, 1, D3D11_SDK_VERSION,
+                                                 &sd, &s_chain, &s_dev, nullptr, &s_ctx)))
+            return false;
+    }
     /* Alt+Enter is toggle_fullscreen's, not DXGI's exclusive mode. */
     if (SUCCEEDED(s_chain->GetParent(IID_PPV_ARGS(&factory)))) {
         factory->MakeWindowAssociation(s_hwnd, DXGI_MWA_NO_ALT_ENTER);
@@ -371,10 +426,54 @@ static bool open_picture()
     return ok;
 }
 
-/* The game's picture, as large as fits at its target aspect ratio. */
-static void draw_picture(const uint32_t *pixels, UINT w, UINT h)
+static void drop_shared()
 {
-    if (!w || !h || !ensure_frame_texture(w, h))
+    for (SharedSlot &s : s_shared) {
+        drop(s.km);
+        drop(s.srv);
+        drop(s.tex);
+        s.handle = 0;
+    }
+    s_shared_gen = 0;
+}
+
+static const SharedSlot *open_shared_slot(uintptr_t handle, uint64_t gen)
+{
+    if (!handle)
+        return nullptr;
+    if (gen != s_shared_gen) {
+        drop_shared();
+        s_shared_gen = gen;
+    }
+    SharedSlot *empty = nullptr;
+    for (SharedSlot &s : s_shared) {
+        if (s.handle == handle && s.srv)
+            return &s;
+        if (!s.handle && !empty)
+            empty = &s;
+    }
+    if (!empty) {
+        empty = &s_shared[0];
+        drop(empty->km);
+        drop(empty->srv);
+        drop(empty->tex);
+        empty->handle = 0;
+    }
+    if (FAILED(s_dev->OpenSharedResource((HANDLE)handle, __uuidof(ID3D11Texture2D), (void **)&empty->tex))
+        || FAILED(s_dev->CreateShaderResourceView(empty->tex, nullptr, &empty->srv))) {
+        drop(empty->srv);
+        drop(empty->tex);
+        return nullptr;
+    }
+    empty->tex->QueryInterface(__uuidof(IDXGIKeyedMutex), (void **)&empty->km);
+    empty->handle = handle;
+    return empty;
+}
+
+/* The game's picture, as large as fits at its target aspect ratio. */
+static void draw_picture(const uint32_t *pixels, UINT w, UINT h, bool upload_pixels, const SharedSlot *shared)
+{
+    if (!w || !h)
         return;
     const float target_a = (w == GAME_W && h == GAME_H) ? s_active_aspect : ((float)w / (float)h);
     const float win_a = (float)s_w / (float)s_h;
@@ -390,8 +489,36 @@ static void draw_picture(const uint32_t *pixels, UINT w, UINT h)
     vp.TopLeftX = ((float)s_w - vp.Width) * 0.5f;
     vp.TopLeftY = ((float)s_h - vp.Height) * 0.5f;
     vp.MaxDepth = 1;
+
+    if (shared && shared->srv) {
+        bool locked = false;
+        if (shared->km) {
+            if (FAILED(shared->km->AcquireSync(0, 50)))
+                return;
+            locked = true;
+        }
+        ID3D11ShaderResourceView *no_srv = nullptr;
+        s_ctx->ClearState();        /* nothing of the screens' drawing stays set */
+        s_ctx->OMSetRenderTargets(1, &s_rtv, nullptr);
+        s_ctx->RSSetViewports(1, &vp);
+        s_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        s_ctx->VSSetShader(s_vs, nullptr, 0);
+        s_ctx->PSSetShader(s_ps, nullptr, 0);
+        s_ctx->PSSetShaderResources(0, 1, &shared->srv);
+        s_ctx->PSSetSamplers(0, 1, &s_samp[(*setting_value(SET_FILTER) | 32) == 'p']);
+        s_ctx->Draw(3, 0);
+        s_ctx->PSSetShaderResources(0, 1, &no_srv);
+        if (locked)
+            shared->km->ReleaseSync(0);
+        return;
+    }
+
+    const bool need_alloc = !s_frame || s_frame_w != w || s_frame_h != h;
+    if (!ensure_frame_texture(w, h))
+        return;
     s_ctx->ClearState();        /* nothing of the screens' drawing stays set */
-    s_ctx->UpdateSubresource(s_frame, 0, nullptr, pixels, w * 4, 0);
+    if (pixels && (upload_pixels || need_alloc))
+        s_ctx->UpdateSubresource(s_frame, 0, nullptr, pixels, w * 4, 0);
     s_ctx->OMSetRenderTargets(1, &s_rtv, nullptr);
     s_ctx->RSSetViewports(1, &vp);
     s_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -400,6 +527,223 @@ static void draw_picture(const uint32_t *pixels, UINT w, UINT h)
     s_ctx->PSSetShaderResources(0, 1, &s_srv);
     s_ctx->PSSetSamplers(0, 1, &s_samp[(*setting_value(SET_FILTER) | 32) == 'p']);
     s_ctx->Draw(3, 0);
+}
+
+/* ── Onscreen FPS HUD ──────────────────────────────────────── */
+
+struct HudVert {
+    float x, y, u, v;
+    uint32_t col;
+};
+
+static uint32_t hud_rgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+{
+    return ((uint32_t)a << 24) | ((uint32_t)b << 16) | ((uint32_t)g << 8) | (uint32_t)r;
+}
+
+static const char s_hud_hlsl[] =
+    "Texture2D t : register(t0); SamplerState s : register(s0);\n"
+    "struct VI { float2 p : POSITION; float2 uv : TEXCOORD0; float4 c : COLOR; };\n"
+    "struct VO { float4 p : SV_Position; float2 uv : TEXCOORD0; float4 c : COLOR; };\n"
+    "VO vs(VI i) { VO o; o.p = float4(i.p, 0, 1); o.uv = i.uv; o.c = i.c; return o; }\n"
+    "float4 ps(VO i) : SV_Target {\n"
+    "  if (i.uv.x < 0.0) return i.c;\n"
+    "  return float4(i.c.rgb, i.c.a * t.Sample(s, i.uv).r);\n"
+    "}\n";
+
+static bool hud_init()
+{
+    if (s_hud_state != 0)
+        return s_hud_state > 0;
+    s_hud_state = -1;
+
+    static const uint8_t font[16][8] = {
+        {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00}, /* ' ' */
+        {0x00,0x00,0x00,0x7E,0x7E,0x00,0x00,0x00}, /* '-' */
+        {0x00,0x00,0x00,0x00,0x00,0x00,0x18,0x18}, /* '.' */
+        {0x3C,0x66,0x6E,0x76,0x66,0x66,0x3C,0x00}, /* '0' */
+        {0x18,0x38,0x18,0x18,0x18,0x18,0x7E,0x00}, /* '1' */
+        {0x3C,0x66,0x06,0x1C,0x30,0x60,0x7E,0x00}, /* '2' */
+        {0x3C,0x66,0x06,0x1C,0x06,0x66,0x3C,0x00}, /* '3' */
+        {0x0C,0x1C,0x3C,0x6C,0x7E,0x0C,0x0C,0x00}, /* '4' */
+        {0x7E,0x60,0x7C,0x06,0x06,0x66,0x3C,0x00}, /* '5' */
+        {0x1C,0x30,0x60,0x7C,0x66,0x66,0x3C,0x00}, /* '6' */
+        {0x7E,0x66,0x06,0x0C,0x18,0x18,0x18,0x00}, /* '7' */
+        {0x3C,0x66,0x66,0x3C,0x66,0x66,0x3C,0x00}, /* '8' */
+        {0x3C,0x66,0x66,0x3E,0x06,0x0C,0x38,0x00}, /* '9' */
+        {0x7E,0x60,0x60,0x7C,0x60,0x60,0x60,0x00}, /* 'F' */
+        {0x7C,0x66,0x66,0x7C,0x60,0x60,0x60,0x00}, /* 'P' */
+        {0x3C,0x66,0x60,0x3C,0x06,0x66,0x3C,0x00}, /* 'S' */
+    };
+    uint8_t atlas[128 * 8] = {};
+    for (int g = 0; g < 16; g++)
+        for (int y = 0; y < 8; y++)
+            for (int x = 0; x < 8; x++)
+                if (font[g][y] & (0x80 >> x))
+                    atlas[y * 128 + g * 8 + x] = 255;
+
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = 128; td.Height = 8; td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8_UNORM; td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init = { atlas, 128, 0 };
+
+    ID3DBlob *vsb = nullptr, *psb = nullptr, *err = nullptr;
+    D3DCompile(s_hud_hlsl, sizeof s_hud_hlsl - 1, "hud", nullptr, nullptr, "vs", "vs_4_0", 0, 0, &vsb, &err);
+    drop(err);
+    D3DCompile(s_hud_hlsl, sizeof s_hud_hlsl - 1, "hud", nullptr, nullptr, "ps", "ps_4_0", 0, 0, &psb, &err);
+    drop(err);
+
+    D3D11_INPUT_ELEMENT_DESC il[] = {
+        { "POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "COLOR",    0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+    };
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = 256 * sizeof(HudVert);
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+
+    D3D11_BLEND_DESC bsd = {};
+    bsd.RenderTarget[0].BlendEnable = TRUE;
+    bsd.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+    bsd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+    bsd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+    bsd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+    bsd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+    bsd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    bsd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+
+    D3D11_RASTERIZER_DESC rsd = {};
+    rsd.FillMode = D3D11_FILL_SOLID;
+    rsd.CullMode = D3D11_CULL_NONE;
+    rsd.DepthClipEnable = FALSE;
+
+    D3D11_DEPTH_STENCIL_DESC dsd = {};
+    dsd.DepthEnable = FALSE;
+
+    if (vsb && psb
+        && SUCCEEDED(s_dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &s_hud_vs))
+        && SUCCEEDED(s_dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &s_hud_ps))
+        && SUCCEEDED(s_dev->CreateInputLayout(il, 3, vsb->GetBufferPointer(), vsb->GetBufferSize(), &s_hud_il))
+        && SUCCEEDED(s_dev->CreateBuffer(&bd, nullptr, &s_hud_vb))
+        && SUCCEEDED(s_dev->CreateTexture2D(&td, &init, &s_hud_font))
+        && SUCCEEDED(s_dev->CreateShaderResourceView(s_hud_font, nullptr, &s_hud_font_srv))
+        && SUCCEEDED(s_dev->CreateBlendState(&bsd, &s_hud_bs))
+        && SUCCEEDED(s_dev->CreateRasterizerState(&rsd, &s_hud_rs))
+        && SUCCEEDED(s_dev->CreateDepthStencilState(&dsd, &s_hud_dss))) {
+        s_hud_state = 1;
+    }
+    drop(vsb);
+    drop(psb);
+    return s_hud_state > 0;
+}
+
+static void drop_hud()
+{
+    drop(s_hud_dss);
+    drop(s_hud_rs);
+    drop(s_hud_bs);
+    drop(s_hud_font_srv);
+    drop(s_hud_font);
+    drop(s_hud_vb);
+    drop(s_hud_il);
+    drop(s_hud_ps);
+    drop(s_hud_vs);
+    s_hud_state = 0;
+}
+
+static int hud_glyph(char c)
+{
+    if (c == '-') return 1;
+    if (c == '.') return 2;
+    if (c >= '0' && c <= '9') return 3 + (c - '0');
+    if (c == 'F') return 13;
+    if (c == 'P') return 14;
+    if (c == 'S') return 15;
+    return 0;
+}
+
+static void hud_quad(std::vector<HudVert> &v, float x0, float y0, float x1, float y1,
+                     float u0, float v0, float u1, float v1, uint32_t col, float sw, float sh)
+{
+    const float nx0 = x0 / sw * 2.0f - 1.0f, ny0 = 1.0f - y0 / sh * 2.0f;
+    const float nx1 = x1 / sw * 2.0f - 1.0f, ny1 = 1.0f - y1 / sh * 2.0f;
+    v.push_back({ nx0, ny0, u0, v0, col });
+    v.push_back({ nx1, ny0, u1, v0, col });
+    v.push_back({ nx1, ny1, u1, v1, col });
+    v.push_back({ nx0, ny0, u0, v0, col });
+    v.push_back({ nx1, ny1, u1, v1, col });
+    v.push_back({ nx0, ny1, u0, v1, col });
+}
+
+static void draw_fps_hud(float fps, bool have_stats)
+{
+    if (!s_w || !s_h || !hud_init())
+        return;
+
+    char text[32];
+    if (!have_stats || fps <= 0.0f)
+        snprintf(text, sizeof text, "--.- FPS");
+    else
+        snprintf(text, sizeof text, "%.1f FPS", fps);
+
+    const float dpi = s_hwnd ? (float)GetDpiForWindow(s_hwnd) / 96.0f : 1.0f;
+    const int iscale = (int)std::lround(2.0f * dpi);
+    const float scale = (float)(iscale > 1 ? iscale : 1);
+    const float cw = 8.0f * scale, ch = 8.0f * scale;
+    const int len = (int)strlen(text);
+    const float pad_x = 8.0f * dpi, pad_y = 6.0f * dpi, accent_w = 3.0f * dpi;
+    const float x = 14.0f * dpi, y = 14.0f * dpi;
+    const float bw = accent_w + pad_x * 2.0f + (float)len * cw;
+    const float bh = pad_y * 2.0f + ch;
+
+    const uint32_t bg_col = hud_rgba(4, 16, 31, 200);
+    const uint32_t acc_col = hud_rgba(33, 182, 232, 255);
+    const uint32_t txt_col = (!have_stats || fps <= 0.0f || fps >= 29.0f)
+        ? hud_rgba(216, 244, 255, 255)
+        : (fps >= 20.0f ? hud_rgba(255, 179, 71, 255) : hud_rgba(255, 107, 107, 255));
+
+    std::vector<HudVert> verts;
+    verts.reserve((size_t)(2 + len) * 6);
+    hud_quad(verts, x, y, x + bw, y + bh, -1.0f, 0.0f, -1.0f, 0.0f, bg_col, (float)s_w, (float)s_h);
+    hud_quad(verts, x, y, x + accent_w, y + bh, -1.0f, 0.0f, -1.0f, 0.0f, acc_col, (float)s_w, (float)s_h);
+
+    float tx = x + accent_w + pad_x;
+    const float ty = y + pad_y;
+    for (int i = 0; i < len; i++) {
+        const int g = hud_glyph(text[i]);
+        if (g > 0) {
+            const float u0 = (float)(g * 8) / 128.0f;
+            const float u1 = (float)(g * 8 + 8) / 128.0f;
+            hud_quad(verts, tx, ty, tx + cw, ty + ch, u0, 0.0f, u1, 1.0f, txt_col, (float)s_w, (float)s_h);
+        }
+        tx += cw;
+    }
+
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (verts.size() > 256 || FAILED(s_ctx->Map(s_hud_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m)))
+        return;
+    memcpy(m.pData, verts.data(), verts.size() * sizeof(HudVert));
+    s_ctx->Unmap(s_hud_vb, 0);
+
+    D3D11_VIEWPORT vp = { 0.0f, 0.0f, (float)s_w, (float)s_h, 0.0f, 1.0f };
+    UINT stride = sizeof(HudVert), off = 0;
+    s_ctx->ClearState();
+    s_ctx->OMSetRenderTargets(1, &s_rtv, nullptr);
+    s_ctx->OMSetBlendState(s_hud_bs, nullptr, 0xFFFFFFFFu);
+    s_ctx->OMSetDepthStencilState(s_hud_dss, 0);
+    s_ctx->RSSetViewports(1, &vp);
+    s_ctx->RSSetState(s_hud_rs);
+    s_ctx->IASetInputLayout(s_hud_il);
+    s_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    s_ctx->IASetVertexBuffers(0, 1, &s_hud_vb, &stride, &off);
+    s_ctx->VSSetShader(s_hud_vs, nullptr, 0);
+    s_ctx->PSSetShader(s_hud_ps, nullptr, 0);
+    s_ctx->PSSetShaderResources(0, 1, &s_hud_font_srv);
+    s_ctx->PSSetSamplers(0, 1, &s_samp[1]);
+    s_ctx->Draw((UINT)verts.size(), 0);
 }
 
 static void apply_resolution(UINT cw, UINT ch)
@@ -604,20 +948,39 @@ int window_main(const WindowGame *game, const WindowOptions *o)
             apply_settings();
 
         uint32_t fw = 0, fh = 0;
-        int copied = s_thread ? s_game->copy_frame(pixels.data(), (uint32_t)pixels.size(), &fw, &fh) : 0;
-        if (copied < 0 && fw && fh) {
-            pixels.resize((size_t)fw * fh);
-            copied = s_game->copy_frame(pixels.data(), (uint32_t)pixels.size(), &fw, &fh);
-        }
-        const bool picture = copied > 0;
-        if (picture) {
-            pic_w = fw;
-            pic_h = fh;
-            if (pixels.capacity() > (size_t)fw * fh * 2 && pixels.capacity() > (size_t)GAME_W * GAME_H * 4) {
-                pixels.resize((size_t)fw * fh);
-                pixels.shrink_to_fit();
+        const SharedSlot *active_shared = nullptr;
+        bool upload_pixels = false;
+        uintptr_t sh_handle = 0;
+        uint32_t sh_w = 0, sh_h = 0;
+        uint64_t sh_gen = 0;
+        if (s_thread && s_game->acquire_shared
+            && s_game->acquire_shared(&sh_handle, &sh_w, &sh_h, &sh_gen)) {
+            active_shared = open_shared_slot(sh_handle, sh_gen);
+            if (active_shared) {
+                pic_w = sh_w;
+                pic_h = sh_h;
+            } else if (s_game->disable_shared) {
+                s_game->disable_shared();
             }
         }
+        int copied = 0;
+        if (!active_shared && s_thread) {
+            copied = s_game->copy_frame(pixels.data(), (uint32_t)pixels.size(), &fw, &fh);
+            if (copied < 0 && fw && fh) {
+                pixels.resize((size_t)fw * fh);
+                copied = s_game->copy_frame(pixels.data(), (uint32_t)pixels.size(), &fw, &fh);
+            }
+            if (copied > 0) {
+                pic_w = fw;
+                pic_h = fh;
+                upload_pixels = (copied == 1);
+                if (pixels.capacity() > (size_t)fw * fh * 2 && pixels.capacity() > (size_t)GAME_W * GAME_H * 4) {
+                    pixels.resize((size_t)fw * fh);
+                    pixels.shrink_to_fit();
+                }
+            }
+        }
+        const bool picture = active_shared != nullptr || copied > 0;
         if (picture && !s_playing) {
             s_playing = true;
             frontend_in_game();
@@ -649,9 +1012,15 @@ int window_main(const WindowGame *game, const WindowOptions *o)
         }
         s_ctx->ClearRenderTargetView(s_rtv, no_colour);
         if (s_playing)
-            draw_picture(pixels.data(), pic_w, pic_h);
+            draw_picture(pixels.data(), pic_w, pic_h, upload_pixels, active_shared);
         if (frontend_visible())
             frontend_draw(s_rtv, c.right, c.bottom);
+        if (s_playing && setting_on(SET_SHOW_FPS)) {
+            float fps = 0.0f;
+            uint32_t draws = 0;
+            bool have_stats = s_game && s_game->stats && s_game->stats(&fps, &draws) != 0;
+            draw_fps_hud(fps, have_stats);
+        }
 
         /* Half a second in, the opening transition has finished. */
         if (o->shot && ++frames == 30) {
@@ -675,6 +1044,8 @@ int window_main(const WindowGame *game, const WindowOptions *o)
     }
     s_ready = false;
     frontend_shutdown();
+    drop_hud();
+    drop_shared();
     drop(s_ps);
     drop(s_vs);
     drop(s_samp[0]);

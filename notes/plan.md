@@ -143,8 +143,9 @@ Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; 
 
 ### Near
 - Online play through newserv (notes below)
-- High resolution
-- Widescreen
+- [x] High resolution (pass 29)
+- [x] Widescreen (pass 30)
+- [x] Renderer overhead: specialized combiner shaders, state caching, zero-copy present, FPS counter (pass 31)
 - High frame rate by interpolation: the renderer draws in-between frames and the game keeps
   running at 30 fps, because changing the flip interval changes game speed (pass 9)
 - Keyboard typing in every text input field, including chat. PSO has it built in: the XBE has
@@ -175,7 +176,8 @@ Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; 
   inside a save don't pass the hook (opened relative to the save's folder), but the folder, opened first, does.
 - [x] Bug: "Creating Game Data" hung for good after "All of the Game Data is damaged ... Is this okay?" > YES
   (2026-12-15), and a GAME DATA delete left the save without `PSO_SYSTEM`. Fixed 2026-12-15 in the SDK
-  (`kernel_file.c`, Win32 `xbox_NtQueryDirectoryFile`; in `patches/sdk-local.patch`). Cause: PSO's delete-one-file
+  (`kernel_file.c`, Win32 `xbox_NtQueryDirectoryFile`; now upstream in the pinned SDK commit `e71693b`, so the
+  hunk was dropped from `patches/sdk-local.patch` in pass 31). Cause: PSO's delete-one-file
   step, `sub_002F2DF0`, deletes the file (`DeleteFileA`), then `FindFirstFileA("<save>\*.*")` to see whether
   anything but `SaveMeta.xbx` is left; if nothing is, it deletes the whole save (`XDeleteSaveGame`). XAPI passes
   `*.*` to `NtQueryDirectoryFile` as an empty pattern, which means "everything"; the SDK searched `<dir>\` and
@@ -334,6 +336,11 @@ Rules to keep it that way:
   thread-local variables. Code for one system goes in its own file, like `src/host_win32.c`.
 - The renderer stays behind the SDK's `Nv2aBackend` interface. High resolution needs a way to show a frame
   without the 640x480 copy in guest memory; make that a general "present" step, not a D3D11 link to the window.
+  Pass 31 added one: `guest_frame`'s `GuestSharedProvider` passes an opaque GPU texture handle (`uintptr_t`, a
+  DXGI shared handle on Windows) from the back end to the window, with the CPU copy as fallback. A Vulkan back
+  end and SDL window would provide their own handle type behind the same interface.
+- Combiner pixel shaders are generated per combiner setup as HLSL (`psh_hlsl()`, pass 31), like the vertex
+  programs; a Vulkan port needs a GLSL/SPIR-V emitter for both, with the generic uber-shader as the fallback.
 - PSO's threads stay on one core, and our own fixes use real locks. ARM reorders memory accesses that x86
   doesn't.
 - Keep the recompiled game code separable from the runtime, so it can become its own library.

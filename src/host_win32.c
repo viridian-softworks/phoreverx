@@ -25,6 +25,10 @@
 #include "guest_frame.h"
 #include "host.h"
 
+/* Request discrete high-performance GPU on Optimus / PowerXpress laptops. */
+__declspec(dllexport) DWORD NvOptimusEnablement = 0x00000001;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+
 /* Guest registers, for the crash report. RECOMP_TLS is not optional: see the
  * register block in main.c. */
 extern RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_esp;
@@ -355,10 +359,23 @@ static int game_saving(void)
     return t && GetTickCount() - (DWORD)t < SAVE_QUIET_MS;
 }
 
+static int acquire_shared_cb(uintptr_t *handle, uint32_t *w, uint32_t *h, uint64_t *generation)
+{
+    GuestSharedFrame sf;
+    if (!guest_frame_acquire_shared(&sf))
+        return 0;
+    if (handle) *handle = sf.handle;
+    if (w) *w = sf.w;
+    if (h) *h = sf.h;
+    if (generation) *generation = sf.generation;
+    return 1;
+}
+
 static int run_window(int skip_launch)
 {
     static const WindowGame game = { pso_boot, guest_frame_copy, game_input, block_input, guest_frame_title, game_closing,
-                                     game_saving, guest_frame_set_target_size, guest_frame_set_aspect };
+                                     game_saving, guest_frame_set_target_size, guest_frame_set_aspect,
+                                     acquire_shared_cb, guest_frame_disable_shared, guest_frame_stats };
     WindowOptions o = { 0 };
 
     o.skip_launch = skip_launch;
