@@ -889,3 +889,27 @@ Added live-switchable internal resolution scaling (`1x`–`6x` and `Match window
     - `RECOMP_GPUBE_SIZE=1440x1080`: Verified Title Screen and Pioneer 2 plaza (`drawn at 2.250x`, `1440x1080`, `1024x1024` unscaled, `30.00 fps`, zero errors) with visual inspection.
     - `RECOMP_GPUBE_SCALE=window` (headless fallback): Booted cleanly to Title Screen at `640x480` with zero errors.
   - **Interactive verification:** User confirmed interactive tests passed in a visible window (live switching and `Match window`).
+
+## Pass 30: Hor+ widescreen with centered 4:3 UI/HUD (2026-12-16)
+
+Added true Hor+ widescreen rendering (`4:3`, `16:9`, `16:10`, `21:9`, and `Match window`) without stretching 2D HUD/menus or increasing guest Xbox RAM usage (the guest framebuffer stays `640x480` while host render targets scale to the full widescreen width and height).
+
+- **Aspect ratio state & PVIDEO FMV centering (`src/guest_frame.h`, `src/guest_frame.c`):**
+  - Added lock-free `guest_frame_set_aspect(float)` / `guest_frame_get_aspect(void)` (falling back to `RECOMP_DISPLAY_ASPECT` in headless runs, clamped to `[4:3, 3.6]`).
+  - Updated `prepare_pvideo_buf()` and `composite_pvideo()` so `PVIDEO` overlays (Sofdec FMVs) map into a centered 4:3 sub-region (`pvideo_43_region()`) instead of stretching horizontally across widescreen frames.
+- **Settings, window & backend (`frontend/settings.h`, `frontend/settings.c`, `frontend/window.h`, `frontend/window_win32.cpp`, `src/host_win32.c`, `src/nv2a_d3d11_backend.c`):**
+  - Added live-switchable `SET_ASPECT_RATIO` (`[Display] AspectRatio`, `RECOMP_DISPLAY_ASPECT`, default `"4:3"`, `restart = 0`) with choices `4:3 (Original)`, `16:9 (Widescreen)`, `16:10`, `21:9 (Ultrawide)`, and `Match window`.
+  - Updated `WindowGame` (`set_aspect`), `window_win32.cpp` (`window_size()`, `apply_settings()`, `draw_picture()`, `apply_resolution()`), and `host_win32.c` so fixed aspect ratios size windowed mode appropriately, `Match window` adapts cleanly on resize (debounced on `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE`) and fullscreen, and `set_resolution()` computes `tw = round(th * aspect)`.
+  - Fixed `rt_scale_xy()`'s headless env-fallback path in `src/nv2a_d3d11_backend.c` so `env_fx` scales accurately at any `sy` (including `1x`) without rounding to integer width multiples (producing exact `1707x960` at `2x` `16:9` and `2240x960` at `2x` `21:9`).
+- **Guest widescreen hooks (`src/recomp_manual.c`, `src/recomp/gen/` regenerated via `tools.recomp`):**
+  - Wrapped `sub_002F86A0` (the single caller of `D3DXMatrixPerspectiveFovRH`) to divide horizontal projection scale (`MEMF(0x589158)` and `MEMF(0x589060)`) by `ws_ratio = aspect / (4/3)` when rendering to the 480p main buffer (skipping Pioneer 2's `1024x1024` RTT) and refresh `SetTransform(D3DTS_PROJECTION)` + cached matrix `0x589A70`.
+  - Wrapped `sub_002F8530` (`D3DXVec3Project`) to temporarily project with un-widened `s_ws_base_proj11` so 3D-to-2D callers produce exact 4:3 screen coordinates aligned with the un-stretched 2D pass.
+  - Wrapped `sub_002F88B0` / `sub_002F8960` (3D-inside-UI scissor + screen-space offset) to live-sync projection on static scenes (`ws_sync_proj_live`), pass through full-screen/split-screen viewports edge-to-edge, and clamp sub-rects to `[0, 640] x [0, 480]` before mapping X around `320` by `1/r` (keeping both Forest 1's 3D radar minimap and Main Menu's shifted `sub_002E1760` 3D cutout aligned inside centered 4:3 UI panels).
+  - Wrapped `sub_0039E010` (`SetVertexShader`), `sub_0039CFD0` (`DrawVerticesUP`), and `sub_002F5DE0` (inline colored 2D polygons) to center `D3DFVF_XYZRHW` (`0x44`/`0x144`) 2D UI draws at 4:3 around the active viewport center (`320` or split-screen center) while leaving full-screen `[0..640, 0..480]` fades un-squeezed.
+- **Verification:**
+  - Regenerated `src/recomp/gen/` (`tools.recomp` wrapped 12 functions as `sub_X_gen`) and built `build/Release/pso_recomp.exe` cleanly via `MSBuild.exe` (`0` errors; `sdk/` untouched).
+  - Headless & muted (`RECOMP_HEADLESS=1`, `RECOMP_MUTE=1`, isolated `testsave` copies via `private/parity/sweep_lib.py`) with visual inspection of aspect-corrected screenshots:
+    - `16:9` at `2x`: confirmed `[GPUBE] drawing at 2.667x the title's width and 2.000x its height` (`1707x960` RT, `1024x1024` RTT unscaled); verified Title Screen (circular rings + crisp centered logo), Pioneer 2 plaza (Hor+ 3D + square-pixel HUD), Forest 1 (Hor+ 3D + aligned 3D radar minimap inside its square UI box + Action Palette + warp pad), warp tunnel particles, and Main Menu / Item Pack / Status (3D cutout flush at centered 4:3 menu border after pre-transform clamping fix in `ws_set_3d_viewport_rect`).
+    - `21:9` at `2x`: confirmed `3.500x` width / `2.000x` height (`2240x960` RT) and verified Title Screen, Pioneer 2 plaza, and Forest 1 (Hor+ ultrawide 3D + centered 4:3 HUD + aligned 3D minimap).
+    - `4:3` at `1x`: regression check across Title Screen, Pioneer 2, and Forest 1 passed with original 1:1 proportions and zero non-benign runtime errors (`[ICALL]`, crashes, or ABI errors).
+  - **Still to test interactively:** Live pause-menu aspect switching (`4:3` <-> `16:9` <-> `21:9` <-> `Match window`), window dragging under `Match window`, Sofdec `PVIDEO` FMV centering, and Episode II gameplay/menus in a visible window.

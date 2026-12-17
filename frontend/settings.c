@@ -19,6 +19,14 @@ static const SettingChoice s_scales[] = {
     { "1", "640 x 480" }, { "2", "1280 x 960" }, { "3", "1920 x 1440" }, { "4", "2560 x 1920" },
     { "5", "3200 x 2400" }, { "6", "3840 x 2880" }, { "7", "4480 x 3360" }, { "8", "5120 x 3840" }, { 0 }
 };
+static const SettingChoice s_aspects[] = {
+    { "4:3", "4:3 (Original)" },
+    { "16:9", "16:9 (Widescreen)" },
+    { "16:10", "16:10" },
+    { "21:9", "21:9 (Ultrawide)" },
+    { "window", "Match window" },
+    { 0 }
+};
 static const SettingChoice s_filters[] = { { "linear", "Smooth" }, { "point", "Sharp" }, { 0 } };
 static const SettingChoice s_internal_scales[] = {
     { "1", "1x (640 x 480)" },
@@ -39,6 +47,8 @@ const Setting g_settings[SETTING_COUNT] = {
         "F11 and Alt+Enter switch too.", 0, s_off_on },
     [SET_WINDOW_SCALE] = { "Display", "WindowScale", "RECOMP_WINDOW_SCALE", "2", "Window size",
         "The largest that fits is used if this one doesn't.", 0, s_scales },
+    [SET_ASPECT_RATIO] = { "Display", "AspectRatio", "RECOMP_DISPLAY_ASPECT", "4:3", "Aspect ratio",
+        "Wider shows more of the 3D world while keeping menus at 4:3. 4:3 is as on the Xbox.", 0, s_aspects },
     [SET_VSYNC] = { "Display", "VSync", "RECOMP_PRESENT_VSYNC", "1", "VSync",
         "Waits for the monitor, so the picture doesn't tear.", 0, s_off_on },
     [SET_FILTER] = { "Display", "Filter", "RECOMP_PRESENT_FILTER", "linear", "Picture scaling",

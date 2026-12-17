@@ -23,10 +23,12 @@
 #include <stddef.h>   /* ptrdiff_t */
 #include <stdlib.h>   /* getenv */
 #include <string.h>   /* strchr */
+#include <math.h>
 #include "platform/xbox_winnt.h"     /* SRWLOCK: windows.h, or the SDK's */
 #include "platform/win32_compat.h"  /* POSIX version of it */
 #include "platform/host_time.h"     /* xbox_HostNowNs */
 #include "gen/recomp_types.h"
+#include "guest_frame.h"
 
 /* ── ICALL trace ring buffer ───────────────────────────────── */
 
@@ -426,6 +428,302 @@ static void player_update(void)
                 MEM8(player + PLAYER_TECHS + i) = (i == TECH_RYUKER || i == TECH_REVERSER) ? 0 : cap;
         }
     }
+}
+
+/* ── Widescreen (Hor+ 3D projection + centered 4:3 UI/HUD) ── */
+
+extern void sub_0039EAC0(void); /* D3DDevice_SetTransform(state, mat_va) */
+extern void sub_002FDA60(void); /* rebuild cached 0x589A70 matrix */
+extern void sub_0039F940(void); /* D3DDevice_SetScissors(count, excl, pRects) */
+extern void sub_0039FAE0(void); /* D3DDevice_SetScreenSpaceOffset(fx, fy) */
+
+extern void sub_002F86A0_gen(void);
+extern void sub_002F8530_gen(void);
+extern void sub_002F88B0_gen(void);
+extern void sub_002F8960_gen(void);
+extern void sub_0039E010_gen(void);
+extern void sub_0039CFD0_gen(void);
+extern void sub_002F5DE0_gen(void);
+
+static float    s_ws_base_proj11 = 0.0f;
+static float    s_ws_applied_proj_r = 1.0f;
+static int      s_ws_proj_main_rt = 0;
+static uint32_t s_ws_cur_fvf = 0;
+
+static float ws_ratio(void)
+{
+    float r = guest_frame_get_aspect() / (4.0f / 3.0f);
+    return r > 1.001f ? r : 1.0f;
+}
+
+static int ws_is_main_rt(void)
+{
+    uint32_t rt = MEM32(0x589020);
+    return !rt || ZX16(MEM16(rt + 8)) == 480u;
+}
+
+typedef struct {
+    uint32_t eax, ecx, edx, ebx, esi, edi, ebp, seh_ebp;
+} WsSavedRegs;
+
+static void ws_save_regs(WsSavedRegs *s)
+{
+    s->eax = g_eax;
+    s->ecx = g_ecx;
+    s->edx = g_edx;
+    s->ebx = g_ebx;
+    s->esi = g_esi;
+    s->edi = g_edi;
+    s->ebp = g_ebp;
+    s->seh_ebp = g_seh_ebp;
+}
+
+static void ws_restore_regs(const WsSavedRegs *s)
+{
+    g_eax = s->eax;
+    g_ecx = s->ecx;
+    g_edx = s->edx;
+    g_ebx = s->ebx;
+    g_esi = s->esi;
+    g_edi = s->edi;
+    g_ebp = s->ebp;
+    g_seh_ebp = s->seh_ebp;
+}
+
+static void ws_call_set_proj_and_cache(void)
+{
+    WsSavedRegs s;
+    ws_save_regs(&s);
+    PUSH32(g_esp, 0x589158u);
+    PUSH32(g_esp, 1u);
+    PUSH32(g_esp, 0u);
+    sub_0039EAC0();
+    PUSH32(g_esp, 0u);
+    sub_002FDA60();
+    ws_restore_regs(&s);
+}
+
+static void ws_sync_proj_live(float r)
+{
+    if (s_ws_proj_main_rt && s_ws_base_proj11 != 0.0f && fabsf(r - s_ws_applied_proj_r) > 0.0005f) {
+        WsSavedRegs s;
+        MEMF(0x589158) = s_ws_base_proj11 / r;
+        MEMF(0x589060) = s_ws_base_proj11 / r;
+        s_ws_applied_proj_r = r;
+        ws_save_regs(&s);
+        PUSH32(g_esp, 0u);
+        sub_002FDA60();
+        ws_restore_regs(&s);
+    }
+}
+
+void sub_002F86A0(void)
+{
+    float r;
+    sub_002F86A0_gen();
+    s_ws_proj_main_rt = ws_is_main_rt();
+    s_ws_base_proj11 = MEMF(0x589158);
+    r = ws_ratio();
+    if (r > 1.001f && s_ws_proj_main_rt && s_ws_base_proj11 != 0.0f) {
+        MEMF(0x589158) = s_ws_base_proj11 / r;
+        MEMF(0x589060) = s_ws_base_proj11 / r;
+        s_ws_applied_proj_r = r;
+        ws_call_set_proj_and_cache();
+    } else {
+        s_ws_applied_proj_r = 1.0f;
+    }
+}
+
+void sub_002F8530(void)
+{
+    if (s_ws_proj_main_rt && s_ws_applied_proj_r > 1.001f && s_ws_base_proj11 != 0.0f) {
+        float cur = MEMF(0x589158);
+        MEMF(0x589158) = s_ws_base_proj11;
+        sub_002F8530_gen();
+        MEMF(0x589158) = cur;
+    } else {
+        sub_002F8530_gen();
+    }
+}
+
+static void ws_set_3d_viewport_rect(int clamped)
+{
+    float r = ws_ratio();
+    uint32_t obj = g_ecx;
+    int32_t x = SMEM32(obj + 0x00);
+    int32_t y = SMEM32(obj + 0x04);
+    int32_t w = SMEM32(obj + 0x08);
+    int32_t h = SMEM32(obj + 0x0C);
+    int32_t off_x = SMEM32(obj + 0x10);
+    int32_t off_y = SMEM32(obj + 0x14);
+    int32_t left = x - off_x;
+    int32_t top = y - off_y;
+    int32_t right = left + w;
+    int32_t bottom = top + h;
+    int32_t l2, r2;
+    float fx, fy;
+    uint32_t rva;
+    WsSavedRegs s;
+
+    ws_sync_proj_live(r);
+
+    if (r <= 1.001f || !ws_is_main_rt()
+            || (left <= 0 && right >= 640 && off_x == 0)
+            || (MEM32(0x53C5F8) > 1 && ((left <= 0 && right == 320) || (left == 320 && right >= 640)))) {
+        if (clamped)
+            sub_002F88B0_gen();
+        else
+            sub_002F8960_gen();
+        return;
+    }
+
+    if (clamped) {
+        if (left < 0) left = 0;
+        if (top < 0) top = 0;
+        if (right > 640) right = 640;
+        if (bottom > 480) bottom = 480;
+    }
+    l2 = (int32_t)lrintf(320.0f + ((float)left - 320.0f) / r);
+    r2 = (int32_t)lrintf(320.0f + ((float)right - 320.0f) / r);
+    if (clamped) {
+        if (l2 < 0) l2 = 0;
+        if (l2 > 640) l2 = 640;
+        if (r2 < l2) r2 = l2;
+        if (r2 > 640) r2 = 640;
+    }
+    fx = MEMF(0x48C0C4) - (float)off_x / r;
+    fy = MEMF(0x48C0C4) - (float)off_y;
+
+    ws_save_regs(&s);
+    g_esp -= 16;
+    rva = g_esp;
+    SMEM32(rva + 0x0) = l2;
+    SMEM32(rva + 0x4) = top;
+    SMEM32(rva + 0x8) = r2;
+    SMEM32(rva + 0xC) = bottom;
+
+    PUSH32(g_esp, rva);
+    PUSH32(g_esp, 0u);
+    PUSH32(g_esp, 1u);
+    PUSH32(g_esp, 0u);
+    sub_0039F940();
+
+    g_esp -= 8;
+    MEMF(g_esp) = fx;
+    MEMF(g_esp + 4) = fy;
+    PUSH32(g_esp, 0u);
+    sub_0039FAE0();
+
+    PUSH32(g_esp, 0x589158u);
+    PUSH32(g_esp, 1u);
+    PUSH32(g_esp, 0u);
+    sub_0039EAC0();
+
+    g_esp += 16;
+    ws_restore_regs(&s);
+    g_esp += 4;
+}
+
+void sub_002F88B0(void)
+{
+    ws_set_3d_viewport_rect(1);
+}
+
+void sub_002F8960(void)
+{
+    ws_set_3d_viewport_rect(0);
+}
+
+void sub_0039E010(void)
+{
+    s_ws_cur_fvf = MEM32(g_esp + 4);
+    sub_0039E010_gen();
+}
+
+void sub_0039CFD0(void)
+{
+    float r = ws_ratio();
+    uint32_t vertCount = MEM32(g_esp + 8);
+    uint32_t pVerts = MEM32(g_esp + 12);
+    uint32_t stride = MEM32(g_esp + 16);
+
+    if (r > 1.001f && ws_is_main_rt() && (s_ws_cur_fvf == 0x44u || s_ws_cur_fvf == 0x144u)
+            && vertCount >= 2 && vertCount <= 4096 && stride >= 16 && pVerts != 0) {
+        float min_x = MEMF(pVerts), max_x = min_x;
+        float min_y = MEMF(pVerts + 4), max_y = min_y;
+        uint32_t i;
+        for (i = 1; i < vertCount; i++) {
+            float vx = MEMF(pVerts + i * stride);
+            float vy = MEMF(pVerts + i * stride + 4);
+            if (vx < min_x) min_x = vx;
+            if (vx > max_x) max_x = vx;
+            if (vy < min_y) min_y = vy;
+            if (vy > max_y) max_y = vy;
+        }
+        if (s_ws_cur_fvf == 0x44u && min_x <= 2.0f && max_x >= 638.0f && min_y <= 2.0f && max_y >= 478.0f) {
+            sub_0039CFD0_gen();
+            return;
+        }
+        {
+            float stack_x[256];
+            float *orig_x = vertCount <= 256 ? stack_x : (float *)malloc((size_t)vertCount * sizeof(float));
+            if (orig_x) {
+                float sx = MEMF(0x589050), ox = MEMF(0x589048);
+                float vp_cx = (sx > 0.01f && sx <= 1.01f) ? (ox + 320.0f * sx) : 320.0f;
+                for (i = 0; i < vertCount; i++) {
+                    orig_x[i] = MEMF(pVerts + i * stride);
+                    MEMF(pVerts + i * stride) = vp_cx + (orig_x[i] - vp_cx) / r;
+                }
+                sub_0039CFD0_gen();
+                for (i = 0; i < vertCount; i++)
+                    MEMF(pVerts + i * stride) = orig_x[i];
+                if (orig_x != stack_x)
+                    free(orig_x);
+                return;
+            }
+        }
+    }
+    sub_0039CFD0_gen();
+}
+
+void sub_002F5DE0(void)
+{
+    float r = ws_ratio();
+    uint32_t arg0 = MEM32(g_esp + 4);
+    int32_t count = (int32_t)MEM32(g_esp + 8);
+
+    if (r > 1.001f && ws_is_main_rt() && arg0 != 0 && count >= 3 && count <= 4096) {
+        uint32_t xy_ptr = MEM32(arg0);
+        if (xy_ptr != 0) {
+            float sx = MEMF(0x589050), ox = MEMF(0x589048);
+            float sy = MEMF(0x589054), oy = MEMF(0x58904C);
+            float min_x = MEMF(xy_ptr) * sx + ox, max_x = min_x;
+            float min_y = MEMF(xy_ptr + 4) * sy + oy, max_y = min_y;
+            int32_t i;
+            for (i = 1; i < count; i++) {
+                float vx = MEMF(xy_ptr + (uint32_t)i * 8u) * sx + ox;
+                float vy = MEMF(xy_ptr + (uint32_t)i * 8u + 4u) * sy + oy;
+                if (vx < min_x) min_x = vx;
+                if (vx > max_x) max_x = vx;
+                if (vy < min_y) min_y = vy;
+                if (vy > max_y) max_y = vy;
+            }
+            if (min_x <= 2.0f && max_x >= 638.0f && min_y <= 2.0f && max_y >= 478.0f) {
+                sub_002F5DE0_gen();
+                return;
+            }
+            {
+                float vp_cx = (sx > 0.01f && sx <= 1.01f) ? (ox + 320.0f * sx) : 320.0f;
+                MEMF(0x589050) = sx / r;
+                MEMF(0x589048) = vp_cx + (ox - vp_cx) / r;
+                sub_002F5DE0_gen();
+                MEMF(0x589050) = sx;
+                MEMF(0x589048) = ox;
+                return;
+            }
+        }
+    }
+    sub_002F5DE0_gen();
 }
 
 /* ── Manual function overrides ─────────────────────────────── */

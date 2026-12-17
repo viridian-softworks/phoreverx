@@ -41,6 +41,7 @@ static bool s_resizing;
 static ID3D11SamplerState *s_samp[2];   /* smooth, sharp */
 static ID3D11VertexShader *s_vs;
 static ID3D11PixelShader *s_ps;
+static float s_active_aspect = (float)GAME_W / GAME_H;
 
 template <class T> static void drop(T *&p)
 {
@@ -65,11 +66,42 @@ static bool setting_on(int setting)
     return *setting_value(setting) != '0';
 }
 
-/* The window's outer size for a scale, or for the largest that fits. */
-static SIZE window_size(int scale, DWORD style, UINT dpi, const RECT *work)
+static float clamp_aspect(float a)
 {
+    const float min_a = (float)GAME_W / GAME_H;
+    if (!(a > 0.0f))
+        return min_a;
+    if (a < min_a) return min_a;
+    if (a > 3.6f)  return 3.6f;
+    return a;
+}
+
+static float fixed_aspect_setting()
+{
+    const char *val = setting_value(SET_ASPECT_RATIO);
+    float ax = 0.0f, ay = 0.0f;
+    if (_stricmp(val, "window") == 0)
+        return 0.0f;
+    if (sscanf(val, "%f:%f", &ax, &ay) == 2 && ax > 0.0f && ay > 0.0f)
+        return clamp_aspect(ax / ay);
+    const double f = atof(val);
+    return f > 0.0 ? clamp_aspect((float)f) : ((float)GAME_W / GAME_H);
+}
+
+static float desired_aspect(UINT cw, UINT ch)
+{
+    const float fixed = fixed_aspect_setting();
+    if (fixed > 0.0f)
+        return fixed;
+    return (cw && ch) ? clamp_aspect((float)cw / (float)ch) : ((float)GAME_W / GAME_H);
+}
+
+/* The window's outer size for a scale and aspect, or for the largest that fits. */
+static SIZE window_size(int scale, float aspect, DWORD style, UINT dpi, const RECT *work)
+{
+    const int base_w = (int)std::lround(GAME_H * clamp_aspect(aspect));
     for (;; scale--) {
-        RECT r = { 0, 0, MulDiv(GAME_W * scale, dpi, 96), MulDiv(GAME_H * scale, dpi, 96) };
+        RECT r = { 0, 0, MulDiv(base_w * scale, dpi, 96), MulDiv(GAME_H * scale, dpi, 96) };
         AdjustWindowRectExForDpi(&r, style, FALSE, 0, dpi);
         const SIZE s = { r.right - r.left, r.bottom - r.top };
         if (scale <= 1 || !work || (s.cx <= work->right - work->left && s.cy <= work->bottom - work->top))
@@ -88,24 +120,33 @@ static void apply_settings()
 {
     static bool full;
     static int scale;           /* as last applied; the player may resize it */
+    static bool aspect_init;
+    static float applied_fixed_aspect;
     static RECT windowed;
     MONITORINFO mi = {};
 
     const bool want_full = setting_on(SET_FULLSCREEN);
     const int want_scale = scale_setting();
+    const float want_fixed = fixed_aspect_setting();
     if (!scale)
         scale = want_scale;     /* open_window did it */
-    if (want_full == full && want_scale == scale)
+    if (!aspect_init) {
+        applied_fixed_aspect = want_fixed;
+        aspect_init = true;
+    }
+    const bool fixed_changed = want_fixed > 0.0f && fabsf(want_fixed - applied_fixed_aspect) > 0.001f;
+    if (want_full == full && want_scale == scale && !fixed_changed)
         return;
     mi.cbSize = sizeof mi;
     if (!GetMonitorInfoW(MonitorFromWindow(s_hwnd, MONITOR_DEFAULTTONEAREST), &mi))
         return;
     if (want_full && !full)
         GetWindowRect(s_hwnd, &windowed);
-    if (want_scale != scale) {
-        if (IsZoomed(s_hwnd))
+    if (want_scale != scale || fixed_changed) {
+        if (!want_full && IsZoomed(s_hwnd))
             ShowWindow(s_hwnd, SW_RESTORE);
-        const SIZE s = window_size(want_scale, WS_OVERLAPPEDWINDOW, GetDpiForWindow(s_hwnd), &mi.rcWork);
+        const float win_aspect = want_fixed > 0.0f ? want_fixed : ((float)GAME_W / GAME_H);
+        const SIZE s = window_size(want_scale, win_aspect, WS_OVERLAPPEDWINDOW, GetDpiForWindow(s_hwnd), &mi.rcWork);
         windowed.left = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - s.cx) / 2;
         windowed.top = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - s.cy) / 2;
         windowed.right = windowed.left + s.cx;
@@ -121,6 +162,8 @@ static void apply_settings()
                  SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     full = want_full;
     scale = want_scale;
+    if (want_fixed > 0.0f)
+        applied_fixed_aspect = want_fixed;
 }
 
 static void toggle_fullscreen()
@@ -211,7 +254,9 @@ static bool open_window(const WindowOptions *o)
     RegisterClassW(&wc);
 
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    const SIZE size = window_size(hidden ? 2 : scale_setting(), style, dpi, hidden ? nullptr : &work);
+    const float init_aspect = hidden ? ((float)GAME_W / GAME_H)
+                                     : (fixed_aspect_setting() > 0.0f ? fixed_aspect_setting() : ((float)GAME_W / GAME_H));
+    const SIZE size = window_size(hidden ? 2 : scale_setting(), init_aspect, style, dpi, hidden ? nullptr : &work);
     const int w = size.cx, h = size.cy;
     s_hwnd = CreateWindowExW(0, wc.lpszClassName, L"Phantasy Star Online", style,
                              work.left + (work.right - work.left - w) / 2,
@@ -326,16 +371,22 @@ static bool open_picture()
     return ok;
 }
 
-/* The game's picture, as large as fits without changing its shape. */
+/* The game's picture, as large as fits at its target aspect ratio. */
 static void draw_picture(const uint32_t *pixels, UINT w, UINT h)
 {
     if (!w || !h || !ensure_frame_texture(w, h))
         return;
-    const float sx = (float)s_w / GAME_W, sy = (float)s_h / GAME_H, s = sx < sy ? sx : sy;
+    const float target_a = (w == GAME_W && h == GAME_H) ? s_active_aspect : ((float)w / (float)h);
+    const float win_a = (float)s_w / (float)s_h;
     D3D11_VIEWPORT vp = {};
 
-    vp.Width = GAME_W * s;
-    vp.Height = GAME_H * s;
+    if (win_a > target_a) {
+        vp.Height = (float)s_h;
+        vp.Width = vp.Height * target_a;
+    } else {
+        vp.Width = (float)s_w;
+        vp.Height = vp.Width / target_a;
+    }
     vp.TopLeftX = ((float)s_w - vp.Width) * 0.5f;
     vp.TopLeftY = ((float)s_h - vp.Height) * 0.5f;
     vp.MaxDepth = 1;
@@ -353,42 +404,64 @@ static void draw_picture(const uint32_t *pixels, UINT w, UINT h)
 
 static void apply_resolution(UINT cw, UINT ch)
 {
-    if (!s_game || !s_game->set_resolution)
+    if (!s_game)
         return;
 
     static const bool env_size = getenv("RECOMP_GPUBE_SIZE") != nullptr;
-    static std::string last_setting;
+    static std::string last_scale_setting;
+    static std::string last_aspect_setting;
     static uint32_t sent_w, sent_h;
+    static float sent_aspect;
 
-    const char *val = setting_value(SET_INTERNAL_SCALE);
-    const bool setting_changed = !last_setting.empty() && last_setting != val;
-    if (env_size && !setting_changed && sent_w == 0) {
-        last_setting = val;
+    const char *scale_val = setting_value(SET_INTERNAL_SCALE);
+    const char *aspect_val = setting_value(SET_ASPECT_RATIO);
+    const bool scale_changed = !last_scale_setting.empty() && last_scale_setting != scale_val;
+    const bool aspect_changed = !last_aspect_setting.empty() && last_aspect_setting != aspect_val;
+    const bool match_window_scale = _stricmp(scale_val, "window") == 0;
+    const bool match_window_aspect = _stricmp(aspect_val, "window") == 0;
+
+    if (s_resizing && (match_window_scale || match_window_aspect)
+        && !scale_changed && !aspect_changed && sent_w != 0)
+        return;
+
+    const float aspect = desired_aspect(cw, ch);
+    s_active_aspect = aspect;
+    if (s_game->set_aspect && fabsf(aspect - sent_aspect) > 0.0005f) {
+        sent_aspect = aspect;
+        s_game->set_aspect(aspect);
+    }
+
+    last_aspect_setting = aspect_val;
+
+    if (!s_game->set_resolution) {
+        last_scale_setting = scale_val;
+        return;
+    }
+    if (env_size && !scale_changed && !aspect_changed && sent_w == 0) {
+        last_scale_setting = scale_val;
         return;
     }
 
     uint32_t w = GAME_W, h = GAME_H;
-    if (_stricmp(val, "window") == 0) {
-        if (s_resizing && !setting_changed && sent_w != 0)
-            return;
+    if (match_window_scale) {
         if (!cw || !ch)
             return;
-        const float sx = (float)cw / GAME_W;
-        const float sy = (float)ch / GAME_H;
-        float s = sx < sy ? sx : sy;
+        const float win_a = (float)cw / (float)ch;
+        const float fit_h = (win_a > aspect) ? (float)ch : ((float)cw / aspect);
+        float s = fit_h / (float)GAME_H;
         if (s < 1.0f) s = 1.0f;
         if (s > 6.0f) s = 6.0f;
-        w = (uint32_t)std::lround(GAME_W * s);
-        h = (uint32_t)std::lround(GAME_H * s);
+        h = (uint32_t)std::lround((float)GAME_H * s);
+        w = (uint32_t)std::lround((float)h * aspect);
     } else {
-        int n = atoi(val);
+        int n = atoi(scale_val);
         if (n < 1 || n > 8)
             n = 1;
-        w = GAME_W * (uint32_t)n;
         h = GAME_H * (uint32_t)n;
+        w = (uint32_t)std::lround((float)h * aspect);
     }
 
-    last_setting = val;
+    last_scale_setting = scale_val;
     if (w != sent_w || h != sent_h) {
         sent_w = w;
         sent_h = h;

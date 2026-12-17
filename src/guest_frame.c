@@ -47,6 +47,7 @@ static volatile LONG s_on;
 
 static GuestFrameProvider s_provider;
 static volatile LONG64    s_target_size;
+static volatile LONG      s_target_aspect_bits;
 
 static uint32_t      s_aa_rows = 1;     /* rows per shown row: 2 for 2x2 AA */
 static wchar_t       s_title[48] = L"Phantasy Star Online";
@@ -78,6 +79,61 @@ int guest_frame_get_target_size(uint32_t *w, uint32_t *h)
     if (w) *w = tw;
     if (h) *h = th;
     return 1;
+}
+
+static float clamp_aspect(float a)
+{
+    const float min_a = 4.0f / 3.0f;
+    if (!(a > 0.0f))
+        return min_a;
+    if (a < min_a) return min_a;
+    if (a > 3.6f)  return 3.6f;
+    return a;
+}
+
+static uint32_t pack_float_bits(float v)
+{
+    uint32_t u = 0;
+    memcpy(&u, &v, sizeof u);
+    return u;
+}
+
+static float unpack_float_bits(uint32_t u)
+{
+    float v = 0.0f;
+    memcpy(&v, &u, sizeof v);
+    return v;
+}
+
+void guest_frame_set_aspect(float aspect)
+{
+    LONG bits = (aspect > 0.0f) ? (LONG)pack_float_bits(clamp_aspect(aspect)) : 0;
+    InterlockedExchange(&s_target_aspect_bits, bits);
+}
+
+float guest_frame_get_aspect(void)
+{
+    static volatile LONG env_init;
+    static float env_aspect = 4.0f / 3.0f;
+    LONG bits = InterlockedCompareExchange(&s_target_aspect_bits, 0, 0);
+    if (bits != 0)
+        return clamp_aspect(unpack_float_bits((uint32_t)bits));
+    if (InterlockedCompareExchange(&env_init, 0, 0) == 0) {
+        const char *e = getenv("RECOMP_DISPLAY_ASPECT");
+        float a = 4.0f / 3.0f, ax = 0.0f, ay = 0.0f;
+        if (e && *e && _stricmp(e, "window") != 0) {
+            if (sscanf(e, "%f:%f", &ax, &ay) == 2 && ax > 0.0f && ay > 0.0f)
+                a = ax / ay;
+            else {
+                double f = atof(e);
+                if (f > 0.0)
+                    a = (float)f;
+            }
+        }
+        env_aspect = clamp_aspect(a);
+        InterlockedExchange(&env_init, 1);
+    }
+    return env_aspect;
 }
 
 static int ensure_buf(FrameBuf *b, uint32_t need)
@@ -205,6 +261,19 @@ void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
 
 /* ── Called by the window ──────────────────────────────────── */
 
+static void pvideo_43_region(uint32_t w, uint32_t h, uint32_t *out_x, uint32_t *out_w)
+{
+    if ((uint64_t)w * FB_H > (uint64_t)h * FB_W + h) {
+        uint32_t w43 = (uint32_t)(((uint64_t)h * FB_W + FB_H / 2) / FB_H);
+        if (w43 > w) w43 = w;
+        *out_w = w43;
+        *out_x = (w - w43) / 2;
+    } else {
+        *out_w = w;
+        *out_x = 0;
+    }
+}
+
 static void prepare_pvideo_buf(uint32_t *pvid, const uint32_t *dst, uint32_t w, uint32_t h,
                                const uint32_t *regs, unsigned bank)
 {
@@ -214,17 +283,19 @@ static void prepare_pvideo_buf(uint32_t *pvid, const uint32_t *dst, uint32_t w, 
     unsigned ow = regs[(NV_PVIDEO_SIZE_OUT + bank * 4u) / 4u] & 0xfff;
     unsigned oh = (regs[(NV_PVIDEO_SIZE_OUT + bank * 4u) / 4u] >> 16) & 0xfff;
     unsigned x1 = ox + ow, y1 = oy + oh, x, y;
+    uint32_t x43 = 0, w43 = w;
     if (x1 > FB_W) x1 = FB_W;
     if (y1 > FB_H) y1 = FB_H;
     if (ox >= x1 || oy >= y1)
         return;
+    pvideo_43_region(w, h, &x43, &w43);
     if (format & NV_PVIDEO_FORMAT_DISPLAY) {
         for (y = oy; y < y1; y++) {
             uint32_t dy = (uint32_t)(((uint64_t)y * h) / FB_H);
             const uint32_t *dr = dst + (size_t)dy * w;
             uint32_t *pr = pvid + (size_t)y * FB_W;
             for (x = ox; x < x1; x++) {
-                uint32_t dx = (uint32_t)(((uint64_t)x * w) / FB_W);
+                uint32_t dx = x43 + (uint32_t)(((uint64_t)x * w43) / FB_W);
                 pr[x] = dr[dx] & 0x00ffffffu;
             }
         }
@@ -241,11 +312,13 @@ static void composite_pvideo(uint32_t *dst, uint32_t w, uint32_t h,
     unsigned oy = (regs[(NV_PVIDEO_POINT_OUT + bank * 4u) / 4u] >> 16) & 0xfff;
     unsigned ow = regs[(NV_PVIDEO_SIZE_OUT + bank * 4u) / 4u] & 0xfff;
     unsigned oh = (regs[(NV_PVIDEO_SIZE_OUT + bank * 4u) / 4u] >> 16) & 0xfff;
-    uint32_t dx0 = (uint32_t)(((uint64_t)ox * w) / FB_W);
-    uint32_t dy0 = (uint32_t)(((uint64_t)oy * h) / FB_H);
-    uint32_t dx1 = (uint32_t)(((uint64_t)(ox + ow) * w + FB_W - 1) / FB_W);
-    uint32_t dy1 = (uint32_t)(((uint64_t)(oy + oh) * h + FB_H - 1) / FB_H);
-    uint32_t x, y;
+    uint32_t x43 = 0, w43 = w;
+    uint32_t dx0, dy0, dx1, dy1, x, y;
+    pvideo_43_region(w, h, &x43, &w43);
+    dx0 = x43 + (uint32_t)(((uint64_t)ox * w43) / FB_W);
+    dy0 = (uint32_t)(((uint64_t)oy * h) / FB_H);
+    dx1 = x43 + (uint32_t)(((uint64_t)(ox + ow) * w43 + FB_W - 1) / FB_W);
+    dy1 = (uint32_t)(((uint64_t)(oy + oh) * h + FB_H - 1) / FB_H);
     if (dx1 > w) dx1 = w;
     if (dy1 > h) dy1 = h;
     for (y = dy0; y < dy1; y++) {
@@ -253,7 +326,7 @@ static void composite_pvideo(uint32_t *dst, uint32_t w, uint32_t h,
         const uint32_t *sr = src_640 + (size_t)sy * FB_W;
         uint32_t *dr = dst + (size_t)y * w;
         for (x = dx0; x < dx1; x++) {
-            uint32_t sx = (uint32_t)(((uint64_t)x * FB_W) / w);
+            uint32_t sx = (uint32_t)(((uint64_t)(x - x43) * FB_W) / w43);
             uint32_t px = sr[sx];
             if (px & 0xff000000u)
                 dr[x] = px;

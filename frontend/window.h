@@ -28,6 +28,7 @@ typedef struct WindowGame {
                                                now could leave them half written */
     void (*set_resolution)(uint32_t w, uint32_t h);
                                             /* optional: desired internal render size */
+    void (*set_aspect)(float aspect);       /* optional: desired display aspect ratio */
 } WindowGame;
 
 typedef struct WindowOptions {

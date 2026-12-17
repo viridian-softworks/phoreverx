@@ -20,6 +20,10 @@ void guest_frame_set_provider(GuestFrameProvider provider);
 void guest_frame_set_target_size(uint32_t w, uint32_t h);
 int  guest_frame_get_target_size(uint32_t *w, uint32_t *h);
 
+/* Desired display aspect ratio (e.g. 16.0f/9.0f; <= 0 resets to env/default 4:3). */
+void  guest_frame_set_aspect(float aspect);
+float guest_frame_get_aspect(void);
+
 /* The newest frame with the video overlay over it, 0xAARRGGBB.
  * Returns 0 until the game has shown one, -1 if dst_pixels < (*w)*(*h),
  * or 1 on success. Window thread only. */

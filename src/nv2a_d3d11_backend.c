@@ -775,8 +775,7 @@ static void rt_scale_xy(float *out_x, float *out_y)
     }
     if (env_fy < 0.0f) {
         const char *e = getenv("RECOMP_GPUBE_SCALE"), *ex = getenv("RECOMP_GPUBE_SCALE_X");
-        const char *a = getenv("RECOMP_DISPLAY_ASPECT"), *sz = getenv("RECOMP_GPUBE_SIZE");
-        float ax = 0.0f, ay = 0.0f;
+        const char *sz = getenv("RECOMP_GPUBE_SIZE");
         unsigned sw = 0, sh = 0;
         int sy;
 
@@ -785,14 +784,14 @@ static void rt_scale_xy(float *out_x, float *out_y)
             env_fx = (float)sw / 640.0f;
             env_fy = (float)sh / 480.0f;
         } else {
+            float aspect = guest_frame_get_aspect();
+            float ws = aspect / (4.0f / 3.0f);
+            if (ws < 1.0f) ws = 1.0f;
             sy = e ? atoi(e) : 1;
             if (sy < 1 || sy > 8)
                 sy = 1;
             env_fy = (float)sy;
-            env_fx = env_fy;
-            if (sy > 1 && a && sscanf(a, "%f:%f", &ax, &ay) == 2 && ax > 0.0f && ay > 0.0f
-                    && ax / ay > 4.0f / 3.0f + 0.01f)
-                env_fx = (float)lrintf((float)sy * (ax / ay) / (4.0f / 3.0f));
+            env_fx = (float)lrintf(640.0f * (float)sy * ws) / 640.0f;
             if (ex && atoi(ex) >= 1 && atoi(ex) <= 16 && sy > 1)
                 env_fx = (float)atoi(ex);
         }
