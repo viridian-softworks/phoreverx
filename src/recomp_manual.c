@@ -534,9 +534,32 @@ void sub_002F86A0(void)
     }
 }
 
+/* Where an object's view test calls the projection (directly or through
+ * sub_002F8830): the decomp's update_object_view_visibility and its kin project
+ * a point at the object's edge and drop the object when it lands left of 0 or
+ * right of 640. With the 4:3 projection that was the 4:3 edge, and objects
+ * vanished in the wider view; these get the widened projection instead. */
+static const uint32_t s_ws_view_test_sites[] = {
+    0x000A8785, 0x000A87D9, 0x000B7A93, 0x000B7AD7, 0x001569D4, 0x00156A2B, 0x00156B34,
+    0x00156B89, 0x00173826, 0x00173875, 0x001CAFDC, 0x001CB02F, 0x001CB3EB, 0x001CB43D,
+    0x001D5373, 0x001D53C6, 0x001D97F8, 0x001DD60C, 0x001DD665, 0x002D2E2C, 0x002D2E83,
+};
+
+static int ws_is_view_test(void)
+{
+    uint32_t ret = MEM32(g_esp), i;
+    if (ret == 0x002F883Bu)
+        ret = MEM32(g_esp + 4);
+    for (i = 0; i < sizeof s_ws_view_test_sites / sizeof s_ws_view_test_sites[0]; i++)
+        if (ret == s_ws_view_test_sites[i])
+            return 1;
+    return 0;
+}
+
 void sub_002F8530(void)
 {
-    if (s_ws_proj_main_rt && s_ws_applied_proj_r > 1.001f && s_ws_base_proj11 != 0.0f) {
+    if (s_ws_proj_main_rt && s_ws_applied_proj_r > 1.001f && s_ws_base_proj11 != 0.0f
+            && !ws_is_view_test()) {
         float cur = MEMF(0x589158);
         MEMF(0x589158) = s_ws_base_proj11;
         sub_002F8530_gen();
