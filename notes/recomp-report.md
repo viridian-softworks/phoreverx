@@ -983,7 +983,6 @@ previous one, and the generic uber-shaders stay as the fallback (and the referen
     hit rate 100% after the first 100 flips (up to ~51k combiner draws per 100 flips); draw 0.07–1.33 ms/flip,
     texture 0.03–0.23 ms/flip.
   - The zero-copy present path and FPS HUD only run with a window, so they were not exercised headless.
-  - **Still to test interactively:** visible-window run with `ShowFPS` on (zero-copy path active, FMV fallback when
-    a Sofdec movie plays, return to shared path after it), `RECOMP_GPUBE_SPEC_PS=0` vs `1` screenshot A/B across
-    Pioneer 2 / Forest / Episode II areas, and a hybrid-GPU laptop where the window and back end previously landed
-    on different adapters.
+  - **Interactive verification (2026-12-17):** User confirmed the remaining tests passed in a visible window:
+    `ShowFPS` HUD with the zero-copy path active, the CPU-copy fallback while a Sofdec movie plays and the return to
+    the shared path after it, `RECOMP_GPUBE_SPEC_PS=0` vs `1` screenshot A/B, and the hybrid-GPU adapter choice.
