@@ -20,6 +20,16 @@ static const SettingChoice s_scales[] = {
     { "5", "3200 x 2400" }, { "6", "3840 x 2880" }, { "7", "4480 x 3360" }, { "8", "5120 x 3840" }, { 0 }
 };
 static const SettingChoice s_filters[] = { { "linear", "Smooth" }, { "point", "Sharp" }, { 0 } };
+static const SettingChoice s_internal_scales[] = {
+    { "1", "1x (640 x 480)" },
+    { "2", "2x (1280 x 960)" },
+    { "3", "3x (1920 x 1440)" },
+    { "4", "4x (2560 x 1920)" },
+    { "5", "5x (3200 x 2400)" },
+    { "6", "6x (3840 x 2880)" },
+    { "window", "Match window" },
+    { 0 }
+};
 static const SettingChoice s_aniso[] = {
     { "1", "Off" }, { "2", "2x" }, { "4", "4x" }, { "8", "8x" }, { "16", "16x" }, { 0 }
 };
@@ -33,6 +43,8 @@ const Setting g_settings[SETTING_COUNT] = {
         "Waits for the monitor, so the picture doesn't tear.", 0, s_off_on },
     [SET_FILTER] = { "Display", "Filter", "RECOMP_PRESENT_FILTER", "linear", "Picture scaling",
         "How the game's 640 x 480 picture is enlarged: smoothly, or with hard pixels.", 0, s_filters },
+    [SET_INTERNAL_SCALE] = { "Graphics", "InternalScale", "RECOMP_GPUBE_SCALE", "1", "Internal resolution",
+        "Resolution the game draws at. Higher is sharper; 1x is as on the Xbox.", 0, s_internal_scales },
     [SET_ANISOTROPY] = { "Graphics", "Anisotropy", "RECOMP_GPUBE_ANISO", "1", "Anisotropic filtering",
         "Keeps floors sharp into the distance. Off is as on the Xbox.", 1, s_aniso },
     [SET_KEYBOARD] = { "Input", "Keyboard", "RECOMP_KEYBOARD", "1", "Keyboard as controller 1",

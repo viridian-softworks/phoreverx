@@ -6,7 +6,11 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 #include <vector>
 
 #include "frontend.h"
@@ -32,6 +36,8 @@ static UINT s_w, s_h;           /* back buffer */
 
 static ID3D11Texture2D *s_frame;
 static ID3D11ShaderResourceView *s_srv;
+static UINT s_frame_w, s_frame_h;
+static bool s_resizing;
 static ID3D11SamplerState *s_samp[2];   /* smooth, sharp */
 static ID3D11VertexShader *s_vs;
 static ID3D11PixelShader *s_ps;
@@ -146,6 +152,12 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     case WM_DESTROY:
         s_running = false;
+        return 0;
+    case WM_ENTERSIZEMOVE:
+        s_resizing = true;
+        return 0;
+    case WM_EXITSIZEMOVE:
+        s_resizing = false;
         return 0;
     case WM_DPICHANGED: {
         const RECT *r = (const RECT *)l;
@@ -268,26 +280,44 @@ static ID3DBlob *compile(const char *entry, const char *target)
     return code;
 }
 
-static bool open_picture()
+static bool ensure_frame_texture(UINT w, UINT h)
 {
-    D3D11_TEXTURE2D_DESC td = {};
-    D3D11_SAMPLER_DESC smp = {};
-    ID3DBlob *vs = compile("vs", "vs_4_0"), *ps = compile("ps", "ps_4_0");
+    if (s_frame && s_frame_w == w && s_frame_h == h)
+        return true;
+    drop(s_srv);
+    drop(s_frame);
+    s_frame_w = s_frame_h = 0;
 
-    td.Width = GAME_W;
-    td.Height = GAME_H;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = w;
+    td.Height = h;
     td.MipLevels = td.ArraySize = 1;
     td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     td.SampleDesc.Count = 1;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(s_dev->CreateTexture2D(&td, nullptr, &s_frame))
+        || FAILED(s_dev->CreateShaderResourceView(s_frame, nullptr, &s_srv))) {
+        drop(s_srv);
+        drop(s_frame);
+        return false;
+    }
+    s_frame_w = w;
+    s_frame_h = h;
+    return true;
+}
+
+static bool open_picture()
+{
+    D3D11_SAMPLER_DESC smp = {};
+    ID3DBlob *vs = compile("vs", "vs_4_0"), *ps = compile("ps", "ps_4_0");
+
     smp.AddressU = smp.AddressV = smp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     smp.MaxLOD = D3D11_FLOAT32_MAX;
     smp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     bool ok = SUCCEEDED(s_dev->CreateSamplerState(&smp, &s_samp[0]));
     smp.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
     ok = ok && vs && ps
-        && SUCCEEDED(s_dev->CreateTexture2D(&td, nullptr, &s_frame))
-        && SUCCEEDED(s_dev->CreateShaderResourceView(s_frame, nullptr, &s_srv))
+        && ensure_frame_texture(GAME_W, GAME_H)
         && SUCCEEDED(s_dev->CreateSamplerState(&smp, &s_samp[1]))
         && SUCCEEDED(s_dev->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &s_vs))
         && SUCCEEDED(s_dev->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &s_ps));
@@ -297,8 +327,10 @@ static bool open_picture()
 }
 
 /* The game's picture, as large as fits without changing its shape. */
-static void draw_picture(const uint32_t *pixels)
+static void draw_picture(const uint32_t *pixels, UINT w, UINT h)
 {
+    if (!w || !h || !ensure_frame_texture(w, h))
+        return;
     const float sx = (float)s_w / GAME_W, sy = (float)s_h / GAME_H, s = sx < sy ? sx : sy;
     D3D11_VIEWPORT vp = {};
 
@@ -308,7 +340,7 @@ static void draw_picture(const uint32_t *pixels)
     vp.TopLeftY = ((float)s_h - vp.Height) * 0.5f;
     vp.MaxDepth = 1;
     s_ctx->ClearState();        /* nothing of the screens' drawing stays set */
-    s_ctx->UpdateSubresource(s_frame, 0, nullptr, pixels, GAME_W * 4, 0);
+    s_ctx->UpdateSubresource(s_frame, 0, nullptr, pixels, w * 4, 0);
     s_ctx->OMSetRenderTargets(1, &s_rtv, nullptr);
     s_ctx->RSSetViewports(1, &vp);
     s_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -317,6 +349,51 @@ static void draw_picture(const uint32_t *pixels)
     s_ctx->PSSetShaderResources(0, 1, &s_srv);
     s_ctx->PSSetSamplers(0, 1, &s_samp[(*setting_value(SET_FILTER) | 32) == 'p']);
     s_ctx->Draw(3, 0);
+}
+
+static void apply_resolution(UINT cw, UINT ch)
+{
+    if (!s_game || !s_game->set_resolution)
+        return;
+
+    static const bool env_size = getenv("RECOMP_GPUBE_SIZE") != nullptr;
+    static std::string last_setting;
+    static uint32_t sent_w, sent_h;
+
+    const char *val = setting_value(SET_INTERNAL_SCALE);
+    const bool setting_changed = !last_setting.empty() && last_setting != val;
+    if (env_size && !setting_changed && sent_w == 0) {
+        last_setting = val;
+        return;
+    }
+
+    uint32_t w = GAME_W, h = GAME_H;
+    if (_stricmp(val, "window") == 0) {
+        if (s_resizing && !setting_changed && sent_w != 0)
+            return;
+        if (!cw || !ch)
+            return;
+        const float sx = (float)cw / GAME_W;
+        const float sy = (float)ch / GAME_H;
+        float s = sx < sy ? sx : sy;
+        if (s < 1.0f) s = 1.0f;
+        if (s > 6.0f) s = 6.0f;
+        w = (uint32_t)std::lround(GAME_W * s);
+        h = (uint32_t)std::lround(GAME_H * s);
+    } else {
+        int n = atoi(val);
+        if (n < 1 || n > 8)
+            n = 1;
+        w = GAME_W * (uint32_t)n;
+        h = GAME_H * (uint32_t)n;
+    }
+
+    last_setting = val;
+    if (w != sent_w || h != sent_h) {
+        sent_w = w;
+        sent_h = h;
+        s_game->set_resolution(w, h);
+    }
 }
 
 /* The back buffer as a 32-bit BMP. */
@@ -375,6 +452,11 @@ static bool start_game()
     }
     frontend_status("Starting...");
     settings_export();
+    if (s_hwnd) {
+        RECT c = {};
+        GetClientRect(s_hwnd, &c);
+        apply_resolution((UINT)c.right, (UINT)c.bottom);
+    }
     /* Recompiled code recurses on the native stack; the SDK's SDL window gives
      * the game 64 MB too. */
     s_thread = CreateThread(nullptr, 64u << 20, game_thread, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
@@ -384,6 +466,7 @@ static bool start_game()
 int window_main(const WindowGame *game, const WindowOptions *o)
 {
     std::vector<uint32_t> pixels(GAME_W * GAME_H);
+    uint32_t pic_w = GAME_W, pic_h = GAME_H;
     const float no_colour[4] = { 0, 0, 0, 1 };
     DWORD titled = 0;
     int frames = 0, rc = 0;
@@ -402,6 +485,12 @@ int window_main(const WindowGame *game, const WindowOptions *o)
         setup_start(o->setup_iso);
     if (!o->shot)
         ShowWindow(s_hwnd, SW_SHOW);
+    if (!o->shot) {
+        apply_settings();
+        RECT init_c = {};
+        GetClientRect(s_hwnd, &init_c);
+        apply_resolution((UINT)init_c.right, (UINT)init_c.bottom);
+    }
     if (o->skip_launch && !start_game())
         return fail(L"Could not start the game.");
 
@@ -441,7 +530,21 @@ int window_main(const WindowGame *game, const WindowOptions *o)
         if (!o->shot)
             apply_settings();
 
-        const bool picture = s_thread && s_game->copy_frame(pixels.data());
+        uint32_t fw = 0, fh = 0;
+        int copied = s_thread ? s_game->copy_frame(pixels.data(), (uint32_t)pixels.size(), &fw, &fh) : 0;
+        if (copied < 0 && fw && fh) {
+            pixels.resize((size_t)fw * fh);
+            copied = s_game->copy_frame(pixels.data(), (uint32_t)pixels.size(), &fw, &fh);
+        }
+        const bool picture = copied > 0;
+        if (picture) {
+            pic_w = fw;
+            pic_h = fh;
+            if (pixels.capacity() > (size_t)fw * fh * 2 && pixels.capacity() > (size_t)GAME_W * GAME_H * 4) {
+                pixels.resize((size_t)fw * fh);
+                pixels.shrink_to_fit();
+            }
+        }
         if (picture && !s_playing) {
             s_playing = true;
             frontend_in_game();
@@ -465,13 +568,15 @@ int window_main(const WindowGame *game, const WindowOptions *o)
             Sleep(16);
             continue;
         }
+        if (!o->shot)
+            apply_resolution((UINT)c.right, (UINT)c.bottom);
         if (!size_back_buffer((UINT)c.right, (UINT)c.bottom)) {
             rc = fail(L"Direct3D 11 stopped working.");
             break;
         }
         s_ctx->ClearRenderTargetView(s_rtv, no_colour);
         if (s_playing)
-            draw_picture(pixels.data());
+            draw_picture(pixels.data(), pic_w, pic_h);
         if (frontend_visible())
             frontend_draw(s_rtv, c.right, c.bottom);
 

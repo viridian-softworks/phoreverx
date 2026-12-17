@@ -867,3 +867,25 @@ and `4OED` offsets, then completed the remaining MVP offline verification slices
   7.5 MB `e.txt` stderr log were all verified directly.
 - **Still left for offline parity:** Very Hard -> Ultimate unlock, remaining Hunter's Guild quests (including Side Story / unlock chains),
   online-to-offline Shop/Mag/Tekker parity edge cases, and non-MVP stages/minibosses listed in `notes/parity-checklist.md`.
+
+## Pass 29: live high-resolution internal rendering (2026-12-16)
+
+Added live-switchable internal resolution scaling (`1x`–`6x` and `Match window`) using a portable pixel-buffer present path from the GPU backend through `guest_frame` to the window, with zero edits to `sdk/`.
+
+- **Settings (`frontend/settings.h`, `frontend/settings.c`):** Added `SET_INTERNAL_SCALE` (`[Graphics] InternalScale`, `RECOMP_GPUBE_SCALE`, default `"1"`, `restart = 0`) with choices `1x (640 x 480)` through `6x (3840 x 2880)` and `Match window`.
+- **Window & dynamic frame presentation (`frontend/window.h`, `frontend/window_win32.cpp`, `src/guest_frame.h`, `src/guest_frame.c`, `src/host_win32.c`):**
+  - Updated `WindowGame` (`copy_frame` with resizable destination buffer negotiation and optional `set_resolution(w, h)`) and replaced `window_win32.cpp`'s fixed `640x480` `ID3D11Texture2D` with a dynamically resized texture (`ensure_frame_texture`).
+  - Added `apply_resolution()` in `window_win32.cpp`, mapping `1x`–`6x` or `Match window` (4:3 viewport size clamped to `[1.0, 6.0]`, debounced across `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE`, and respecting an explicit `RECOMP_GPUBE_SIZE` override until changed in the UI).
+  - Replaced `guest_frame.c`'s static `640x480` arrays with a pointer-swapped dynamic triple buffer (`FrameBuf`), an atomic `guest_frame_set_target_size` / `guest_frame_get_target_size` channel, a `GuestFrameProvider` hook (`guest_frame_set_provider`), and nearest-scaled PVIDEO movie overlay compositing (`overlay_scanout`) for frames larger than `640x480`.
+- **D3D11 backend scaling & live resize (`src/nv2a_d3d11_backend.c`):**
+  - Updated `rt_scale_xy()` to read live target dimensions from `guest_frame_get_target_size()`, falling back to `RECOMP_GPUBE_SIZE` / `RECOMP_GPUBE_SCALE` in headless runs (`"window"` safely clamps to `1x`).
+  - Restricted scaling in `rt_get()` to framebuffer-sized linear surfaces (`640*aa_sx x 480*aa_sy`), keeping PSO's `1024x1024` Pioneer 2 render-to-texture target (`linear` ↔ `swizzled`) at `1x` so it does not thrash or force per-frame readbacks.
+  - Fixed `rt_upload()` for scaled surfaces (`r->mem_ok = 1` after initial guest upload/upscale, cleared in `be_cpu_access()` on CPU writes) so `lazy_wb` skips redundant upscales over intact high-res render targets.
+  - Added `be_present_frame()` (reads the active scaled render target via a reusable staging texture for `guest_frame`), added `fb_dump_active()` in `be_flip()` so `RECOMP_FB_DUMP_FLIPS` still captures downsampled frames, and moved `s_frame++` plus live resolution eviction/download (`rt_download` + `rt_free` + depth/staging reset) to `be_after_flip()` (`s_backend.flip`).
+- **Verification:**
+  - Built `pso_frontend.lib` and `build/Release/pso_recomp.exe` cleanly via `MSBuild.exe` (`0` errors).
+  - Headless & muted (`RECOMP_HEADLESS=1`, `RECOMP_MUTE=1`, isolated `testsave` copies via `private/parity/sweep_lib.py`):
+    - `RECOMP_GPUBE_SCALE=3`: Verified Title Screen, Pioneer 2 plaza, Forest 1, and De Rol Le (`floor 12`). Logs confirmed `640x480 32bpp, drawn at 1920x1440`, `1024x1024` RTT surfaces unscaled with GPU relayout, steady `30.00 fps` (`301/301` frames in `23-35 ms`), zero `[ICALL] Failed` or crashes, and clean visuals across all captured PNGs.
+    - `RECOMP_GPUBE_SIZE=1440x1080`: Verified Title Screen and Pioneer 2 plaza (`drawn at 2.250x`, `1440x1080`, `1024x1024` unscaled, `30.00 fps`, zero errors) with visual inspection.
+    - `RECOMP_GPUBE_SCALE=window` (headless fallback): Booted cleanly to Title Screen at `640x480` with zero errors.
+  - **Interactive verification:** User confirmed interactive tests passed in a visible window (live switching and `Match window`).

@@ -66,6 +66,7 @@
 #include "nv2a_backend.h"
 #include "nv2a_vsh_interp.h"  /* the interpreter the GPU programs transcribe */
 #include "d3d8_swizzle.h"     /* the executor's own swizzle, expand and DXT helpers */
+#include "guest_frame.h"
 
 /* A toolkit without swizzled-surface fields or the shadow mode: every surface
  * is linear and there is no comparison. */
@@ -472,6 +473,7 @@ typedef struct {
     float fx, fy;
     uint32_t tw, th;
     int big;
+    int scalable;
     uint32_t ax, ay;            /* anti-aliasing samples left out (rt_drop_aa) */
     ID3D11Texture2D *lo;
     ID3D11RenderTargetView *lo_rtv;
@@ -499,6 +501,8 @@ static Ds  s_ds[MAX_DS];
 static Rt *s_cur_rt;
 static Ds *s_cur_ds;
 static uint32_t s_use;
+static ID3D11Texture2D *s_present_staging;
+static uint32_t s_present_w, s_present_h, s_present_bpp;
 
 static void tex_invalidate_range(uint32_t va, uint32_t bytes);
 static int guest_range_ok(uint32_t va, uint32_t bytes);
@@ -747,38 +751,57 @@ static int rt_drop_aa(void);
 
 static void rt_scale_xy(float *out_x, float *out_y)
 {
-    static float fx = -1.0f, fy = -1.0f;
-    if (fy < 0.0f) {
+    static float env_fx = -1.0f, env_fy = -1.0f;
+    static uint32_t last_tw, last_th;
+    uint32_t tw = 0, th = 0;
+
+    if (nv2a_backend_shadow()) {
+        *out_x = *out_y = 1.0f;
+        return;
+    }
+    if (guest_frame_get_target_size(&tw, &th)) {
+        float fx = (float)tw / 640.0f;
+        float fy = (float)th / 480.0f;
+        if ((tw != last_tw || th != last_th)
+                && (tw != 640 || th != 480 || last_tw != 0)) {
+            fprintf(stderr, "[GPUBE] target %ux%u (%.3fx width, %.3fx height)\n",
+                    tw, th, fx, fy);
+        }
+        last_tw = tw;
+        last_th = th;
+        *out_x = fx;
+        *out_y = fy;
+        return;
+    }
+    if (env_fy < 0.0f) {
         const char *e = getenv("RECOMP_GPUBE_SCALE"), *ex = getenv("RECOMP_GPUBE_SCALE_X");
         const char *a = getenv("RECOMP_DISPLAY_ASPECT"), *sz = getenv("RECOMP_GPUBE_SIZE");
         float ax = 0.0f, ay = 0.0f;
         unsigned sw = 0, sh = 0;
         int sy;
 
-        if (nv2a_backend_shadow()) {
-            fx = fy = 1.0f;
-        } else if (sz && sscanf(sz, "%u x %u", &sw, &sh) == 2 && sw >= 320 && sh >= 240
+        if (sz && sscanf(sz, "%u x %u", &sw, &sh) == 2 && sw >= 320 && sh >= 240
                    && sw <= 7680 && sh <= 4320) {
-            fx = (float)sw / 640.0f;
-            fy = (float)sh / 480.0f;
+            env_fx = (float)sw / 640.0f;
+            env_fy = (float)sh / 480.0f;
         } else {
             sy = e ? atoi(e) : 1;
             if (sy < 1 || sy > 8)
                 sy = 1;
-            fy = (float)sy;
-            fx = fy;
+            env_fy = (float)sy;
+            env_fx = env_fy;
             if (sy > 1 && a && sscanf(a, "%f:%f", &ax, &ay) == 2 && ax > 0.0f && ay > 0.0f
                     && ax / ay > 4.0f / 3.0f + 0.01f)
-                fx = (float)lrintf((float)sy * (ax / ay) / (4.0f / 3.0f));
+                env_fx = (float)lrintf((float)sy * (ax / ay) / (4.0f / 3.0f));
             if (ex && atoi(ex) >= 1 && atoi(ex) <= 16 && sy > 1)
-                fx = (float)atoi(ex);
+                env_fx = (float)atoi(ex);
         }
-        if (fx != 1.0f || fy != 1.0f)
+        if (env_fx != 1.0f || env_fy != 1.0f)
             fprintf(stderr, "[GPUBE] drawing at %.3fx the title's width and %.3fx its height\n",
-                    fx, fy);
+                    env_fx, env_fy);
     }
-    *out_x = fx;
-    *out_y = fy;
+    *out_x = env_fx;
+    *out_y = env_fy;
 }
 
 /* RECOMP_GPUBE_NO_AA=1 (Nightfire's driving missions):
@@ -1203,7 +1226,8 @@ static void rt_upload(Rt *r)
         ID3D11DeviceContext_UpdateSubresource(s_ctx, (ID3D11Resource *)r->lo, 0, NULL,
                                               GUEST(r->va), r->pitch, 0);
         scale_pass(s_scl_up, r->lo_srv, r->rtv, r->tw, r->th, r->fx, r->fy, r->w, r->h);
-        r->mem_ok = 0;
+        memcpy(r->mem, GUEST(r->va), (size_t)r->pitch * r->h);
+        r->mem_ok = 1;
         return;
     }
     if (r->swz) {
@@ -1289,17 +1313,25 @@ static Rt *rt_get(const Nv2aSurface *s)
         rt_download(r);
         rt_free(r);
     }
-    ax = ay = 1;
-    if (swz) {
-        fx = fy = 1.0f;
-    } else {
-        rt_scale_xy(&fx, &fy);
-        if (rt_drop_aa() && (s->aa_sx > 1 || s->aa_sy > 1)) {
-            ax = s->aa_sx > 1 ? s->aa_sx : 1;
-            ay = s->aa_sy > 1 ? s->aa_sy : 1;
-            fx /= (float)ax;
-            fy /= (float)ay;
+    {
+        uint32_t sx = s->aa_sx > 1 ? s->aa_sx : 1;
+        uint32_t sy = s->aa_sy > 1 ? s->aa_sy : 1;
+        /* Only framebuffer-sized linear surfaces scale; render-to-texture targets
+         * (such as PSO's 1024x1024 Pioneer 2 texture) stay at title size. */
+        int is_fb = !swz && w == 640u * sx && h == 480u * sy;
+        ax = ay = 1;
+        if (!is_fb) {
+            fx = fy = 1.0f;
+        } else {
+            rt_scale_xy(&fx, &fy);
+            if (rt_drop_aa() && (s->aa_sx > 1 || s->aa_sy > 1)) {
+                ax = sx;
+                ay = sy;
+                fx /= (float)ax;
+                fy /= (float)ay;
+            }
         }
+        r->scalable = is_fb;
     }
     tw = (uint32_t)lrintf((float)w * fx);
     th = (uint32_t)lrintf((float)h * fy);
@@ -3600,9 +3632,29 @@ static void shadow_report(void)
     memset(s_path, 0, sizeof s_path);
 }
 
+static int fb_dump_active(void)
+{
+    static const char *spec = (const char *)-1;
+    if (spec == (const char *)-1)
+        spec = getenv("RECOMP_FB_DUMP_FLIPS");
+    if (!spec)
+        return 0;
+    if (strcmp(spec, "1") == 0)
+        return 1;
+    {
+        FILE *f = fopen(spec, "rb");
+        if (f) {
+            fclose(f);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void be_flip(void)
 {
     uint32_t i;
+    int force_lin;
 
     if (!s_ready)
         return;
@@ -3625,13 +3677,114 @@ static void be_flip(void)
         }
         shadow_report();
     }
+    force_lin = fb_dump_active();
     for (i = 0; i < MAX_RT; i++)
-        if (s_rt[i].tex)
-            rt_queue(&s_rt[i]);
+        if (s_rt[i].tex) {
+            if (force_lin && s_rt[i].big) {
+                s_wb_force = 1;
+                rt_queue(&s_rt[i]);
+                s_wb_force = 0;
+            } else {
+                rt_queue(&s_rt[i]);
+            }
+        }
     rt_complete_all();          /* one wait for the GPU, not one per surface */
     /* Read the surface in again on the next draw: between frames the CPU
      * may write it (image blits, a title clearing it by hand). */
     s_cur_rt = NULL;
+}
+
+static int be_present_frame(uint32_t fb_va, uint32_t pitch,
+                            uint32_t **buf, uint32_t *cap,
+                            uint32_t *out_w, uint32_t *out_h)
+{
+    Rt *r = NULL;
+    uint32_t i, need, y;
+    D3D11_MAPPED_SUBRESOURCE m;
+
+    if (!s_ready || nv2a_backend_shadow())
+        return 0;
+    for (i = 0; i < MAX_RT; i++) {
+        Rt *c = &s_rt[i];
+        if (c->tex && !c->swz && c->va == fb_va && c->pitch == pitch) {
+            r = c;
+            break;
+        }
+    }
+    if (!r || !r->big)
+        return 0;
+    if (r->frame != s_frame
+            && (!r->mem_ok || memcmp(GUEST(r->va), r->mem, (size_t)r->pitch * r->h) != 0))
+        return 0;
+
+    if (!s_present_staging || s_present_w != r->tw || s_present_h != r->th
+            || s_present_bpp != r->bpp) {
+        D3D11_TEXTURE2D_DESC td;
+        if (s_present_staging) {
+            ID3D11Texture2D_Release(s_present_staging);
+            s_present_staging = NULL;
+        }
+        ID3D11Texture2D_GetDesc(r->tex, &td);
+        td.Usage = D3D11_USAGE_STAGING;
+        td.BindFlags = 0;
+        td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(ID3D11Device_CreateTexture2D(s_dev, &td, NULL, &s_present_staging)))
+            return 0;
+        s_present_w = r->tw;
+        s_present_h = r->th;
+        s_present_bpp = r->bpp;
+    }
+
+    need = r->tw * r->th;
+    if (!*buf || *cap < need || (*cap > need * 2u && *cap > 640u * 480u * 4u)) {
+        uint32_t *p = (uint32_t *)realloc(*buf, (size_t)need * sizeof(uint32_t));
+        if (!p) {
+            if (!*buf || *cap < need)
+                return 0;
+        } else {
+            *buf = p;
+            *cap = need;
+        }
+    }
+
+    ID3D11DeviceContext_CopyResource(s_ctx, (ID3D11Resource *)s_present_staging,
+                                     (ID3D11Resource *)r->tex);
+    if (FAILED(ID3D11DeviceContext_Map(s_ctx, (ID3D11Resource *)s_present_staging, 0,
+                                       D3D11_MAP_READ, 0, &m)))
+        return 0;
+    if (r->bpp == 4) {
+        uint32_t row = r->tw * 4u;
+        for (y = 0; y < r->th; y++)
+            memcpy(*buf + (size_t)y * r->tw,
+                   (const uint8_t *)m.pData + (size_t)y * m.RowPitch, row);
+    } else {
+        uint32_t x;
+        for (y = 0; y < r->th; y++) {
+            const uint16_t *p = (const uint16_t *)((const uint8_t *)m.pData + (size_t)y * m.RowPitch);
+            uint32_t *dst = *buf + (size_t)y * r->tw;
+            for (x = 0; x < r->tw; x++) {
+                uint16_t v = p[x];
+                uint32_t rr = d3d8_expand_channel((v >> 11) & 0x1F, 5);
+                uint32_t gg = d3d8_expand_channel((v >>  5) & 0x3F, 6);
+                uint32_t bb = d3d8_expand_channel( v        & 0x1F, 5);
+                dst[x] = 0xFF000000u | (rr << 16) | (gg << 8) | bb;
+            }
+        }
+    }
+    ID3D11DeviceContext_Unmap(s_ctx, (ID3D11Resource *)s_present_staging, 0);
+    *out_w = r->tw;
+    *out_h = r->th;
+    return 1;
+}
+
+static void be_after_flip(void)
+{
+    float fx, fy;
+    int any_evicted = 0;
+    uint32_t i;
+
+    if (!s_ready)
+        return;
     s_frame++;
     if (texstat_on())
         texstat_report();
@@ -3639,6 +3792,50 @@ static void be_flip(void)
         fprintf(stderr, "[GPUBE-TEXCHECK] %u textures checked, %u mismatches\n",
                 s_check_tex, s_check_bad);
         fflush(stderr);
+    }
+
+    if (nv2a_backend_shadow())
+        return;
+    rt_scale_xy(&fx, &fy);
+    for (i = 0; i < MAX_RT; i++) {
+        Rt *r = &s_rt[i];
+        float rfx, rfy;
+        uint32_t want_tw, want_th;
+        if (!r->tex || !r->scalable)
+            continue;
+        rfx = fx / (float)(r->ax ? r->ax : 1u);
+        rfy = fy / (float)(r->ay ? r->ay : 1u);
+        want_tw = (uint32_t)lrintf((float)r->w * rfx);
+        want_th = (uint32_t)lrintf((float)r->h * rfy);
+        if (want_tw < 1) want_tw = 1;
+        if (want_th < 1) want_th = 1;
+        if ((want_tw != r->w || want_th != r->h)
+                && (want_tw > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
+                    || want_th > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
+                    || !scale_ready())) {
+            want_tw = r->w;
+            want_th = r->h;
+        }
+        if (want_tw != r->tw || want_th != r->th) {
+            rt_download(r);
+            rt_free(r);
+            any_evicted = 1;
+        }
+    }
+    if (any_evicted) {
+        ID3D11DeviceContext_OMSetRenderTargets(s_ctx, 0, NULL, NULL);
+        s_cur_rt = NULL;
+        s_cur_ds = NULL;
+        for (i = 0; i < MAX_DS; i++) {
+            if (s_ds[i].dsv) ID3D11DepthStencilView_Release(s_ds[i].dsv);
+            if (s_ds[i].tex) ID3D11Texture2D_Release(s_ds[i].tex);
+            memset(&s_ds[i], 0, sizeof s_ds[i]);
+        }
+        if (s_present_staging) {
+            ID3D11Texture2D_Release(s_present_staging);
+            s_present_staging = NULL;
+        }
+        s_present_w = s_present_h = s_present_bpp = 0;
     }
 }
 
@@ -3669,6 +3866,7 @@ static void be_cpu_access(uint32_t va, uint32_t bytes, int written)
             rt_download(r);
         } else {
             r->frame = s_frame - 1;     /* bind reads it in again */
+            r->mem_ok = 0;
             if (r == s_cur_rt)
                 s_cur_rt = NULL;
         }
@@ -3678,13 +3876,14 @@ static void be_cpu_access(uint32_t va, uint32_t bytes, int written)
 }
 
 /* Vertex programs run here unless RECOMP_GPU_VSH=0 (the executor asks). */
-static const Nv2aBackend s_backend = { be_clear, be_draw, NULL, be_sync,
+static const Nv2aBackend s_backend = { be_clear, be_draw, be_after_flip, be_sync,
                                        NV2A_BACKEND_CAP_PROGRAM, be_cpu_access };
 
 void pso_gpu_backend_register(void)
 {
     /* be_flip writes the surfaces back to guest memory, so it has to run before
      * the window copies the frame: present_sync, not the flip callback. */
+    guest_frame_set_provider(be_present_frame);
     nv2a_backend_register_with_present_sync(&s_backend, be_flip);
     fprintf(stderr, "[GPUBE] D3D11 back end registered\n");
 }

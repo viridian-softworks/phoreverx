@@ -29,15 +29,24 @@
 extern ptrdiff_t xbox_GetMemoryOffset(void);
 extern uint32_t xbox_VblankCount(void);
 
-/* Copied once, at the flip, so the window never reads memory the game is
- * already drawing the next frame into. The lock covers the copy out too. */
-static uint32_t      s_frame[FB_W * FB_H];
+typedef struct {
+    uint32_t *px;
+    uint32_t  cap;
+    uint32_t  w;
+    uint32_t  h;
+} FrameBuf;
+
+/* Triple-buffered so the window never reads memory the game is drawing into,
+ * and pointer-swapped under s_lock to avoid copying multi-megapixel frames. */
+static FrameBuf      s_stage, s_next, s_frame;
 static SRWLOCK       s_lock = SRWLOCK_INIT;
-static uint32_t      s_next[FB_W * FB_H];    /* finished, waiting for its vblank */
 static uint32_t      s_next_vblank;
 static int           s_pending;
 static int           s_have;
 static volatile LONG s_on;
+
+static GuestFrameProvider s_provider;
+static volatile LONG64    s_target_size;
 
 static uint32_t      s_aa_rows = 1;     /* rows per shown row: 2 for 2x2 AA */
 static wchar_t       s_title[48] = L"Phantasy Star Online";
@@ -46,6 +55,44 @@ static volatile LONG s_flips, s_draws;
 void guest_frame_enable(void)
 {
     InterlockedExchange(&s_on, 1);
+}
+
+void guest_frame_set_provider(GuestFrameProvider provider)
+{
+    InterlockedExchangePointer((PVOID volatile *)&s_provider, (PVOID)provider);
+}
+
+void guest_frame_set_target_size(uint32_t w, uint32_t h)
+{
+    LONG64 packed = ((LONG64)w << 32) | (LONG64)h;
+    InterlockedExchange64(&s_target_size, packed);
+}
+
+int guest_frame_get_target_size(uint32_t *w, uint32_t *h)
+{
+    LONG64 packed = InterlockedCompareExchange64(&s_target_size, 0, 0);
+    uint32_t tw = (uint32_t)((uint64_t)packed >> 32);
+    uint32_t th = (uint32_t)(uint64_t)packed;
+    if (!tw || !th)
+        return 0;
+    if (w) *w = tw;
+    if (h) *h = th;
+    return 1;
+}
+
+static int ensure_buf(FrameBuf *b, uint32_t need)
+{
+    uint32_t *p;
+    if (!need)
+        return 0;
+    if (b->px && b->cap >= need && !(b->cap > need * 2u && b->cap > FB_W * FB_H * 4u))
+        return 1;
+    p = (uint32_t *)realloc(b->px, (size_t)need * sizeof(uint32_t));
+    if (!p)
+        return b->px && b->cap >= need;
+    b->px = p;
+    b->cap = need;
+    return 1;
 }
 
 /* ── Called by the SDK ─────────────────────────────────────── */
@@ -87,9 +134,12 @@ void xbox_FramebufferWindowFrameStats(uint32_t draws)
  * Called with s_lock held. */
 static void latch(void)
 {
+    FrameBuf tmp;
     if (!s_pending || xbox_VblankCount() == s_next_vblank)
         return;
-    memcpy(s_frame, s_next, sizeof s_frame);
+    tmp = s_frame;
+    s_frame = s_next;
+    s_next = tmp;
     s_have = 1;
     s_pending = 0;
 }
@@ -97,37 +147,57 @@ static void latch(void)
 void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
 {
     const uint8_t *src;
-    uint32_t bpp, x, y;
+    uint32_t bpp, x, y, pw = 0, ph = 0;
+    GuestFrameProvider provider;
+    int got = 0;
+    FrameBuf tmp;
 
     if (!s_on || !fb_va || !pitch)
         return;
-    bpp = pitch / FB_W;
-    src = (const uint8_t *)((uintptr_t)fb_va + xbox_GetMemoryOffset());
+
+    provider = s_provider;
+    if (provider && provider(fb_va, pitch, &s_stage.px, &s_stage.cap, &pw, &ph) && pw && ph) {
+        s_stage.w = pw;
+        s_stage.h = ph;
+        got = 1;
+    }
+    if (!got) {
+        if (!ensure_buf(&s_stage, FB_W * FB_H))
+            return;
+        bpp = pitch / FB_W;
+        src = (const uint8_t *)((uintptr_t)fb_va + xbox_GetMemoryOffset());
+        for (y = 0; y < FB_H; y++) {
+            const uint8_t *row = src + (size_t)y * pitch * (bpp == 8 ? s_aa_rows : 1);
+            uint32_t *dst = s_stage.px + (size_t)y * FB_W;
+
+            if (bpp == 4) {
+                memcpy(dst, row, FB_W * 4);
+            } else if (bpp == 8) {              /* 2x-wide AA: every other pixel */
+                const uint32_t *p = (const uint32_t *)row;
+                for (x = 0; x < FB_W; x++)
+                    dst[x] = p[x * 2];
+            } else if (bpp == 2) {              /* 5:6:5 */
+                const uint16_t *p = (const uint16_t *)row;
+                for (x = 0; x < FB_W; x++) {
+                    uint16_t v = p[x];
+                    uint32_t r = (uint32_t)((v >> 11) & 0x1F) * 255u / 31u;
+                    uint32_t g = (uint32_t)((v >>  5) & 0x3F) * 255u / 63u;
+                    uint32_t b = (uint32_t)( v        & 0x1F) * 255u / 31u;
+                    dst[x] = (r << 16) | (g << 8) | b;
+                }
+            } else {
+                memset(dst, 0, FB_W * 4);
+            }
+        }
+        s_stage.w = FB_W;
+        s_stage.h = FB_H;
+    }
+
     AcquireSRWLockExclusive(&s_lock);
     latch();                    /* one the window hasn't picked up yet */
-    for (y = 0; y < FB_H; y++) {
-        const uint8_t *row = src + (size_t)y * pitch * (bpp == 8 ? s_aa_rows : 1);
-        uint32_t *dst = s_next + (size_t)y * FB_W;
-
-        if (bpp == 4) {
-            memcpy(dst, row, FB_W * 4);
-        } else if (bpp == 8) {              /* 2x-wide AA: every other pixel */
-            const uint32_t *p = (const uint32_t *)row;
-            for (x = 0; x < FB_W; x++)
-                dst[x] = p[x * 2];
-        } else if (bpp == 2) {              /* 5:6:5 */
-            const uint16_t *p = (const uint16_t *)row;
-            for (x = 0; x < FB_W; x++) {
-                uint16_t v = p[x];
-                uint32_t r = (uint32_t)((v >> 11) & 0x1F) * 255u / 31u;
-                uint32_t g = (uint32_t)((v >>  5) & 0x3F) * 255u / 63u;
-                uint32_t b = (uint32_t)( v        & 0x1F) * 255u / 31u;
-                dst[x] = (r << 16) | (g << 8) | b;
-            }
-        } else {
-            memset(dst, 0, FB_W * 4);
-        }
-    }
+    tmp = s_next;
+    s_next = s_stage;
+    s_stage = tmp;
     s_next_vblank = xbox_VblankCount();
     s_pending = 1;
     ReleaseSRWLockExclusive(&s_lock);
@@ -135,11 +205,85 @@ void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
 
 /* ── Called by the window ──────────────────────────────────── */
 
+static void prepare_pvideo_buf(uint32_t *pvid, const uint32_t *dst, uint32_t w, uint32_t h,
+                               const uint32_t *regs, unsigned bank)
+{
+    unsigned format = regs[(NV_PVIDEO_FORMAT + bank * 4u) / 4u];
+    unsigned ox = regs[(NV_PVIDEO_POINT_OUT + bank * 4u) / 4u] & 0xfff;
+    unsigned oy = (regs[(NV_PVIDEO_POINT_OUT + bank * 4u) / 4u] >> 16) & 0xfff;
+    unsigned ow = regs[(NV_PVIDEO_SIZE_OUT + bank * 4u) / 4u] & 0xfff;
+    unsigned oh = (regs[(NV_PVIDEO_SIZE_OUT + bank * 4u) / 4u] >> 16) & 0xfff;
+    unsigned x1 = ox + ow, y1 = oy + oh, x, y;
+    if (x1 > FB_W) x1 = FB_W;
+    if (y1 > FB_H) y1 = FB_H;
+    if (ox >= x1 || oy >= y1)
+        return;
+    if (format & NV_PVIDEO_FORMAT_DISPLAY) {
+        for (y = oy; y < y1; y++) {
+            uint32_t dy = (uint32_t)(((uint64_t)y * h) / FB_H);
+            const uint32_t *dr = dst + (size_t)dy * w;
+            uint32_t *pr = pvid + (size_t)y * FB_W;
+            for (x = ox; x < x1; x++) {
+                uint32_t dx = (uint32_t)(((uint64_t)x * w) / FB_W);
+                pr[x] = dr[dx] & 0x00ffffffu;
+            }
+        }
+    } else {
+        for (y = oy; y < y1; y++)
+            memset(pvid + (size_t)y * FB_W + ox, 0, (size_t)(x1 - ox) * 4);
+    }
+}
+
+static void composite_pvideo(uint32_t *dst, uint32_t w, uint32_t h,
+                             const uint32_t *src_640, const uint32_t *regs, unsigned bank)
+{
+    unsigned ox = regs[(NV_PVIDEO_POINT_OUT + bank * 4u) / 4u] & 0xfff;
+    unsigned oy = (regs[(NV_PVIDEO_POINT_OUT + bank * 4u) / 4u] >> 16) & 0xfff;
+    unsigned ow = regs[(NV_PVIDEO_SIZE_OUT + bank * 4u) / 4u] & 0xfff;
+    unsigned oh = (regs[(NV_PVIDEO_SIZE_OUT + bank * 4u) / 4u] >> 16) & 0xfff;
+    uint32_t dx0 = (uint32_t)(((uint64_t)ox * w) / FB_W);
+    uint32_t dy0 = (uint32_t)(((uint64_t)oy * h) / FB_H);
+    uint32_t dx1 = (uint32_t)(((uint64_t)(ox + ow) * w + FB_W - 1) / FB_W);
+    uint32_t dy1 = (uint32_t)(((uint64_t)(oy + oh) * h + FB_H - 1) / FB_H);
+    uint32_t x, y;
+    if (dx1 > w) dx1 = w;
+    if (dy1 > h) dy1 = h;
+    for (y = dy0; y < dy1; y++) {
+        uint32_t sy = (uint32_t)(((uint64_t)y * FB_H) / h);
+        const uint32_t *sr = src_640 + (size_t)sy * FB_W;
+        uint32_t *dr = dst + (size_t)y * w;
+        for (x = dx0; x < dx1; x++) {
+            uint32_t sx = (uint32_t)(((uint64_t)x * FB_W) / w);
+            uint32_t px = sr[sx];
+            if (px & 0xff000000u)
+                dr[x] = px;
+        }
+    }
+}
+
+static int overlay_scanout(const uint32_t *regs, const uint8_t *src, size_t bytes,
+                           uint32_t *dst, uint32_t w, uint32_t h, unsigned bank)
+{
+    static uint32_t *pvid;
+    if (w == FB_W && h == FB_H)
+        return pvideo_scanout(regs, src, bytes, dst, FB_W, FB_H, bank);
+    if (!pvid) {
+        pvid = (uint32_t *)malloc((size_t)FB_W * FB_H * sizeof(uint32_t));
+        if (!pvid)
+            return 0;
+    }
+    prepare_pvideo_buf(pvid, dst, w, h, regs, bank);
+    if (!pvideo_scanout(regs, src, bytes, pvid, FB_W, FB_H, bank))
+        return 0;
+    composite_pvideo(dst, w, h, pvid, regs, bank);
+    return 1;
+}
+
 /* Draw the NV2A's video overlay over the frame: a newly submitted bank if
  * there is one (copied, drawn, then handed back to the game), else the last
  * one again. It stays up until the next or STOP, but the game may reuse a
  * consumed bank's memory, so its pixels are kept here. */
-static void overlay(uint32_t *dst)
+static void overlay(uint32_t *dst, uint32_t w, uint32_t h)
 {
     static uint8_t  *source;
     static size_t    source_bytes;
@@ -182,7 +326,7 @@ static void overlay(uint32_t *dst)
         if (!copy)
             continue;
         memcpy(copy, (const void *)va, (size_t)bytes);
-        if (!pvideo_scanout(regs, copy, (size_t)bytes, dst, FB_W, FB_H, bank)) {
+        if (!overlay_scanout(regs, copy, (size_t)bytes, dst, w, h, bank)) {
             free(copy);
             continue;
         }
@@ -195,21 +339,32 @@ static void overlay(uint32_t *dst)
         nv2a_hook_pvideo_consume(bank);
     }
     if (!presented && source)
-        pvideo_scanout(source_regs, source, source_bytes, dst, FB_W, FB_H, source_bank);
+        overlay_scanout(source_regs, source, source_bytes, dst, w, h, source_bank);
 }
 
-int guest_frame_copy(uint32_t *dst)
+int guest_frame_copy(uint32_t *dst, uint32_t dst_pixels, uint32_t *w, uint32_t *h)
 {
     int have;
+    uint32_t fw = 0, fh = 0, need;
 
     AcquireSRWLockExclusive(&s_lock);
     latch();
-    have = s_have;
-    if (have)
-        memcpy(dst, s_frame, sizeof s_frame);
+    have = s_have && s_frame.px && s_frame.w && s_frame.h;
+    if (have) {
+        fw = s_frame.w;
+        fh = s_frame.h;
+        need = fw * fh;
+        if (w) *w = fw;
+        if (h) *h = fh;
+        if (dst_pixels < need) {
+            ReleaseSRWLockExclusive(&s_lock);
+            return -1;
+        }
+        memcpy(dst, s_frame.px, (size_t)need * 4);
+    }
     ReleaseSRWLockExclusive(&s_lock);
     if (have)
-        overlay(dst);
+        overlay(dst, fw, fh);
     return have;
 }
 
