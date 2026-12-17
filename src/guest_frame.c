@@ -47,7 +47,9 @@ static volatile LONG s_on;
 
 static GuestFrameProvider  s_provider;
 static GuestSharedProvider s_shared_provider;
+static GuestInterpRenderer s_interp_renderer;
 static volatile LONG       s_shared_disabled;
+static volatile LONG       s_interp_set, s_interp_on;
 static GuestSharedFrame    s_next_shared, s_frame_shared;
 static int                 s_next_is_shared, s_frame_is_shared;
 static uint64_t            s_frame_seq, s_copied_seq;
@@ -58,6 +60,8 @@ static uint32_t      s_aa_rows = 1;     /* rows per shown row: 2 for 2x2 AA */
 static wchar_t       s_title[48] = L"Phantasy Star Online";
 static volatile LONG s_flips, s_draws;
 static volatile LONG s_pvideo_active;
+
+static int pvideo_is_active(void);
 
 void guest_frame_enable(void)
 {
@@ -77,6 +81,43 @@ void guest_frame_set_shared_provider(GuestSharedProvider provider)
 void guest_frame_disable_shared(void)
 {
     InterlockedExchange(&s_shared_disabled, 1);
+}
+
+void guest_frame_set_interp(int enabled)
+{
+    InterlockedExchange(&s_interp_on, enabled ? 1 : 0);
+    InterlockedExchange(&s_interp_set, 1);
+}
+
+int guest_frame_get_interp(void)
+{
+    static volatile LONG env_init;
+    static int env_on;
+    if (InterlockedCompareExchange(&s_interp_set, 0, 0))
+        return InterlockedCompareExchange(&s_interp_on, 0, 0) != 0;
+    if (InterlockedCompareExchange(&env_init, 0, 0) == 0) {
+        const char *e = getenv("RECOMP_FRAME_RATE");
+        env_on = e && *e && strcmp(e, "30") != 0 && strcmp(e, "0") != 0;
+        InterlockedExchange(&env_init, 1);
+    }
+    return env_on;
+}
+
+void guest_frame_set_interp_renderer(GuestInterpRenderer fn)
+{
+    InterlockedExchangePointer((PVOID volatile *)&s_interp_renderer, (PVOID)fn);
+}
+
+int guest_frame_render_interp(GuestSharedFrame *out)
+{
+    GuestInterpRenderer fn;
+    if (!out || !guest_frame_get_interp()
+            || InterlockedCompareExchange(&s_shared_disabled, 0, 0)
+            || pvideo_is_active())
+        return 0;
+    fn = (GuestInterpRenderer)InterlockedCompareExchangePointer(
+        (PVOID volatile *)&s_interp_renderer, NULL, NULL);
+    return fn ? fn(out) : 0;
 }
 
 void guest_frame_set_target_size(uint32_t w, uint32_t h)

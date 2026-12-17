@@ -28,6 +28,12 @@ void guest_frame_set_shared_provider(GuestSharedProvider provider);
 int  guest_frame_acquire_shared(GuestSharedFrame *out);
 void guest_frame_disable_shared(void);
 
+typedef int (*GuestInterpRenderer)(GuestSharedFrame *out);
+void guest_frame_set_interp(int enabled);
+int  guest_frame_get_interp(void);
+void guest_frame_set_interp_renderer(GuestInterpRenderer fn);
+int  guest_frame_render_interp(GuestSharedFrame *out);
+
 /* Desired internal render size (0,0 = unset; falls back to env/1x). */
 void guest_frame_set_target_size(uint32_t w, uint32_t h);
 int  guest_frame_get_target_size(uint32_t *w, uint32_t *h);

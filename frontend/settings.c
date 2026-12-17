@@ -38,6 +38,13 @@ static const SettingChoice s_internal_scales[] = {
     { "window", "Match window" },
     { 0 }
 };
+static const SettingChoice s_frame_rates[] = {
+    { "30", "30 FPS (Original)" },
+    { "60", "60 FPS (Interpolated)" },
+    { "120", "120 FPS (Interpolated)" },
+    { "monitor", "Match monitor (Interpolated)" },
+    { 0 }
+};
 static const SettingChoice s_aniso[] = {
     { "1", "Off" }, { "2", "2x" }, { "4", "4x" }, { "8", "8x" }, { "16", "16x" }, { 0 }
 };
@@ -57,6 +64,8 @@ const Setting g_settings[SETTING_COUNT] = {
         "Shows the game's frame rate in the corner of the screen.", 0, s_off_on },
     [SET_INTERNAL_SCALE] = { "Graphics", "InternalScale", "RECOMP_GPUBE_SCALE", "1", "Internal resolution",
         "Resolution the game draws at. Higher is sharper; 1x is as on the Xbox.", 0, s_internal_scales },
+    [SET_FRAME_RATE] = { "Graphics", "FrameRate", "RECOMP_FRAME_RATE", "30", "Frame rate",
+        "Smooths 3D motion above 30 FPS by interpolating between game frames. 30 FPS is as on the Xbox.", 0, s_frame_rates },
     [SET_ANISOTROPY] = { "Graphics", "Anisotropy", "RECOMP_GPUBE_ANISO", "1", "Anisotropic filtering",
         "Keeps floors sharp into the distance. Off is as on the Xbox.", 1, s_aniso },
     [SET_KEYBOARD] = { "Input", "Keyboard", "RECOMP_KEYBOARD", "1", "Keyboard as controller 1",

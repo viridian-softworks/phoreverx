@@ -389,3 +389,8 @@ Open questions:
 - Where are XNet's socket functions in the XBE?
 - Does PSO find its server through XOnline matchmaking or a hardcoded hostname?
 - ~~Which build is it?~~ US disc `4OED`: its memory allocator addresses match newserv's table.
+- Should the game catch up after a late frame? Today it slows down, as on the console (pass 32). Put off until two
+  clients can play through newserv. newserv's source shows no frame-rate check, only a ping after 30 s of silence and
+  a disconnect after 60 s, but some commands give durations in frames, so a slow client falls behind the others. If
+  added: shorten only the flip wait, never average more than 30 fps, win back a few frames at most, and forget the
+  rest after loading or a long stall. Also find out what PSO uses its server time offset (`B1`, in frames) for.

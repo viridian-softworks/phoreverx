@@ -4,6 +4,7 @@
  * letterboxing and borderless fullscreen are as in the SDK's own window
  * (sdk/src/video/fb_present.c, gpu_present.c), which this replaces. */
 #include <windows.h>
+#include <mmsystem.h>
 #include <d3d11.h>
 #include <dxgi.h>
 #include <d3dcompiler.h>
@@ -137,6 +138,34 @@ static int scale_setting()
     return scale < 1 || scale > 8 ? 2 : scale;
 }
 
+static int desired_interp_fps()
+{
+    const char *v = setting_value(SET_FRAME_RATE);
+    if (!v || !*v || strcmp(v, "30") == 0)
+        return 30;
+    if (_stricmp(v, "monitor") == 0)
+        return 0;
+    const int fps = atoi(v);
+    if (fps == 60 || fps == 120)
+        return fps;
+    return 30;
+}
+
+static int monitor_refresh_hz()
+{
+    MONITORINFOEXW mi = {};
+    DEVMODEW dm = {};
+    mi.cbSize = sizeof mi;
+    dm.dmSize = sizeof dm;
+    if (s_hwnd && GetMonitorInfoW(MonitorFromWindow(s_hwnd, MONITOR_DEFAULTTONEAREST), &mi)
+        && EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)
+        && dm.dmDisplayFrequency >= 30)
+        return (int)dm.dmDisplayFrequency;
+    if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency >= 30)
+        return (int)dm.dmDisplayFrequency;
+    return 60;
+}
+
 /* Makes the window follow its settings. Cheap when nothing changed. */
 static void apply_settings()
 {
@@ -145,7 +174,14 @@ static void apply_settings()
     static bool aspect_init;
     static float applied_fixed_aspect;
     static RECT windowed;
+    static int sent_interp = -1;
     MONITORINFO mi = {};
+
+    const int want_interp = desired_interp_fps() != 30 ? 1 : 0;
+    if (s_game && s_game->set_interp && want_interp != sent_interp) {
+        sent_interp = want_interp;
+        s_game->set_interp(want_interp);
+    }
 
     const bool want_full = setting_on(SET_FULLSCREEN);
     const int want_scale = scale_setting();
@@ -678,7 +714,7 @@ static void hud_quad(std::vector<HudVert> &v, float x0, float y0, float x1, floa
     v.push_back({ nx0, ny1, u0, v1, col });
 }
 
-static void draw_fps_hud(float fps, bool have_stats)
+static void draw_fps_hud(float fps, bool have_stats, float warn_fps)
 {
     if (!s_w || !s_h || !hud_init())
         return;
@@ -701,7 +737,7 @@ static void draw_fps_hud(float fps, bool have_stats)
 
     const uint32_t bg_col = hud_rgba(4, 16, 31, 200);
     const uint32_t acc_col = hud_rgba(33, 182, 232, 255);
-    const uint32_t txt_col = (!have_stats || fps <= 0.0f || fps >= 29.0f)
+    const uint32_t txt_col = (!have_stats || fps <= 0.0f || fps >= warn_fps)
         ? hud_rgba(216, 244, 255, 255)
         : (fps >= 20.0f ? hud_rgba(255, 179, 71, 255) : hud_rgba(255, 107, 107, 255));
 
@@ -869,6 +905,8 @@ static bool start_game()
     }
     frontend_status("Starting...");
     settings_export();
+    if (s_game->set_interp)
+        s_game->set_interp(desired_interp_fps() != 30 ? 1 : 0);
     if (s_hwnd) {
         RECT c = {};
         GetClientRect(s_hwnd, &c);
@@ -888,15 +926,27 @@ int window_main(const WindowGame *game, const WindowOptions *o)
     DWORD titled = 0;
     int frames = 0, rc = 0;
     bool blocked = false;
+    LARGE_INTEGER qpc_freq = {}, next_present_qpc = {}, fps_qpc0 = {};
+    int fps_frames = 0;
+    float out_fps = 0.0f;
+
+    QueryPerformanceFrequency(&qpc_freq);
+    timeBeginPeriod(1);
 
     s_game = game;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    if (!open_window(o))
+    if (!open_window(o)) {
+        timeEndPeriod(1);
         return fail(L"Could not open a window.");
-    if (!open_device() || !open_picture())
+    }
+    if (!open_device() || !open_picture()) {
+        timeEndPeriod(1);
         return fail(L"Could not start Direct3D 11. The game needs a graphics card that supports it.");
-    if (!frontend_init(s_hwnd, s_dev, o->setup != 0))
+    }
+    if (!frontend_init(s_hwnd, s_dev, o->setup != 0)) {
+        timeEndPeriod(1);
         return fail(L"Could not load the screens from the \"ui\" folder beside the program.");
+    }
     s_ready = true;
     if (o->setup_iso)
         setup_start(o->setup_iso);
@@ -953,7 +1003,21 @@ int window_main(const WindowGame *game, const WindowOptions *o)
         uintptr_t sh_handle = 0;
         uint32_t sh_w = 0, sh_h = 0;
         uint64_t sh_gen = 0;
-        if (s_thread && s_game->acquire_shared
+        const int target_fps = desired_interp_fps();
+        const bool interp_on = (target_fps != 30);
+        bool used_interp = false;
+        if (s_thread && interp_on && s_game->render_interp
+            && s_game->render_interp(&sh_handle, &sh_w, &sh_h, &sh_gen)) {
+            active_shared = open_shared_slot(sh_handle, sh_gen);
+            if (active_shared) {
+                pic_w = sh_w;
+                pic_h = sh_h;
+                used_interp = true;
+            } else if (s_game->disable_shared) {
+                s_game->disable_shared();
+            }
+        }
+        if (s_thread && !active_shared && s_game->acquire_shared
             && s_game->acquire_shared(&sh_handle, &sh_w, &sh_h, &sh_gen)) {
             active_shared = open_shared_slot(sh_handle, sh_gen);
             if (active_shared) {
@@ -1015,11 +1079,32 @@ int window_main(const WindowGame *game, const WindowOptions *o)
             draw_picture(pixels.data(), pic_w, pic_h, upload_pixels, active_shared);
         if (frontend_visible())
             frontend_draw(s_rtv, c.right, c.bottom);
+        if (s_playing) {
+            LARGE_INTEGER now_qpc;
+            QueryPerformanceCounter(&now_qpc);
+            fps_frames++;
+            if (!fps_qpc0.QuadPart) {
+                fps_qpc0 = now_qpc;
+                fps_frames = 0;
+            } else {
+                const double dt = (double)(now_qpc.QuadPart - fps_qpc0.QuadPart) / (double)qpc_freq.QuadPart;
+                if (dt >= 0.4) {
+                    out_fps = (float)((double)fps_frames / dt);
+                    fps_qpc0 = now_qpc;
+                    fps_frames = 0;
+                }
+            }
+        }
         if (s_playing && setting_on(SET_SHOW_FPS)) {
-            float fps = 0.0f;
-            uint32_t draws = 0;
-            bool have_stats = s_game && s_game->stats && s_game->stats(&fps, &draws) != 0;
-            draw_fps_hud(fps, have_stats);
+            if (used_interp) {
+                const float exp_fps = target_fps > 0 ? (float)target_fps : (float)monitor_refresh_hz();
+                draw_fps_hud(out_fps, out_fps > 0.0f, exp_fps * 0.9f);
+            } else {
+                float fps = 0.0f;
+                uint32_t draws = 0;
+                bool have_stats = s_game && s_game->stats && s_game->stats(&fps, &draws) != 0;
+                draw_fps_hud(fps, have_stats, 29.0f);
+            }
         }
 
         /* Half a second in, the opening transition has finished. */
@@ -1030,9 +1115,41 @@ int window_main(const WindowGame *game, const WindowOptions *o)
         }
         /* Present returns at once without vsync, or when nothing is visible. */
         const bool vsync = !o->shot && setting_on(SET_VSYNC);
-        if (s_chain->Present(vsync ? 1 : 0, 0) != S_OK || !vsync)
-            Sleep(16);
+        const HRESULT phr = s_chain->Present(vsync ? 1 : 0, 0);
+        if (!interp_on) {
+            next_present_qpc.QuadPart = 0;
+            if (phr != S_OK || !vsync)
+                Sleep(16);
+        } else {
+            int cap_fps = target_fps;
+            if (cap_fps == 0 && !vsync)
+                cap_fps = monitor_refresh_hz();
+            if (cap_fps > 0) {
+                const LONGLONG step = qpc_freq.QuadPart / cap_fps;
+                LARGE_INTEGER now;
+                QueryPerformanceCounter(&now);
+                if (!next_present_qpc.QuadPart || now.QuadPart - next_present_qpc.QuadPart > step * 2)
+                    next_present_qpc.QuadPart = now.QuadPart + step;
+                else
+                    next_present_qpc.QuadPart += step;
+                for (;;) {
+                    QueryPerformanceCounter(&now);
+                    const LONGLONG rem = next_present_qpc.QuadPart - now.QuadPart;
+                    if (rem <= 0)
+                        break;
+                    const double rem_ms = (double)rem * 1000.0 / (double)qpc_freq.QuadPart;
+                    if (rem_ms > 2.0)
+                        Sleep((DWORD)(rem_ms - 1.5));
+                    else
+                        YieldProcessor();
+                }
+            } else if (phr != S_OK) {
+                Sleep(8);
+            }
+        }
     }
+
+    timeEndPeriod(1);
 
     if (s_thread) {
         /* TerminateProcess, not a return: the game's threads are still running,

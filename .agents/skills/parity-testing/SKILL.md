@@ -34,6 +34,11 @@ Useful runtime switches (all set per-command, not persistently):
 - `RECOMP_GPU=cpu`: Fall back to the SDK's software rasterizer instead of D3D11.
 - `RECOMP_GPUBE_SHADOW=1` (with `RECOMP_TEX_BILINEAR=1` and `RECOMP_GPUBE_MIPMAPS=0`): Render frames on both GPU and CPU and write diff images to `logs\compare\`.
 - `RECOMP_GPUBE_PROFILE=1`: Log `[GPUBE-PROF]` every 100 flips (ms/flip in draw, texture, relayout, CPU sync, flip, present; specialized pixel-shader hits and compile count).
+- `RECOMP_GUEST_CPUS=<n>`: Core the guest threads are pinned to (default 0). Give each copy its own when several run at once, or while the user is playing; on one core they slow each other down.
+- `RECOMP_FRAME_RATE=60` (or `120`, `monitor`): Also drives interpolation in headless runs.
+- `RECOMP_INTERP_DIAG=1`: Log `[INTERP]` every 120 subframes: draws matched, particles paired, speed of the shown motion (1.0 is right), replay time and how long the game waited for the lock.
+- `RECOMP_INTERP_LIVE=<file>`: The file's first character switches interpolation while running: `0` off, `1` on, `2` record only.
+- `RECOMP_INTERP_DUMP=<file>`: While the file exists, append each frame's draws and their matches to `<file>.txt`; if it isn't empty, also write each subframe as a BMP (slow).
 - `RECOMP_GPUBE_SPEC_PS=0`: Use the generic combiner uber-shaders instead of per-setup specialized pixel shaders (A/B rendering checks).
 - `RECOMP_SHARED_PRESENT=0`: Disable the zero-copy shared-texture present and use the CPU readback/upload path (windowed runs only).
 - Settings > Display > FPS counter (`[Display] ShowFPS=1` in `pso.ini`): Onscreen FPS HUD in windowed runs.

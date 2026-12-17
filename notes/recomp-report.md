@@ -986,3 +986,127 @@ previous one, and the generic uber-shaders stay as the fallback (and the referen
   - **Interactive verification (2026-12-17):** User confirmed the remaining tests passed in a visible window:
     `ShowFPS` HUD with the zero-copy path active, the CPU-copy fallback while a Sofdec movie plays and the return to
     the shared path after it, `RECOMP_GPUBE_SPEC_PS=0` vs `1` screenshot A/B, and the hybrid-GPU adapter choice.
+
+## Pass 32: frame interpolation fixes: particles, jumping objects, frame drops (2026-12-17)
+
+Three faults reported with interpolation on: particles and effects changing speed or glitching, dropped frames turning
+into slow motion, and objects jumping for a frame while the camera turns. All in `src/nv2a_d3d11_backend.c`.
+
+- **Particles:** PSO projects these itself and draws each as a screen-space quad (`REC_PROG`, rhw 1), so they were
+  never interpolated or moved with the camera: they jumped at 30 fps in a world that glided. Each is now taken back to
+  eye space with the frame's projection, paired with itself in the previous frame and drawn in between. Pairing lines up
+  each texture's particles as two sequences in draw order. The flipbook cell stays the current frame's. HUD quads look
+  the same but have a fixed depth below `PARTICLE_MIN_Z`, and are left alone.
+- **Effects, textures:** recorded draws could be replayed with the next frame's texture contents. With interpolation on
+  a changed texture is now replaced, not rewritten, and sampled render targets are copied. Texture coordinates and
+  texture matrices that move 0.05 or more in a frame are flipbook steps and are no longer blended.
+- **Jumping objects:** draws took the nearest free draw with the same geometry, one after another, so a fern or rock
+  that had just come into view could take its neighbour's place and slide for a frame. What stands still in the world is
+  now settled first, the rest is matched cheapest pair first within a distance limit, and anything new only moves with
+  the camera. The cut guard's screen-distance test is gone: it rejected good matches beside the camera.
+- **Frame drops:** PSO moves on a fixed step per frame, so a late frame is slow motion. Interpolation made frames late:
+  hashing, matching and replay ran on the game's thread or held the renderer lock. The game's thread now only copies its
+  draws; the rest runs on the window's thread, replaying through a deferred context, with the lock held to submit.
+- **Timing:** each pair started at the moment the game finished drawing, which varies, so motion sped up and slowed
+  down. Start times are now smoothed.
+- **Not fixed, by design so far:** a frame the game or renderer itself delivers late still slows the game, as on the
+  console. Catching up would change flip pacing.
+- **Test support:** `RECOMP_FRAME_RATE` now also drives interpolation in headless runs; `RECOMP_INTERP_DIAG`,
+  `RECOMP_INTERP_DUMP` and `RECOMP_INTERP_LIVE` (see the `parity-testing` skill).
+- **Verification** (headless, muted, copied save, 1920x1080 16:9, 60 Hz unless noted):
+  - Old and new builds side by side in Forest 1: turning interpolation on cost the old build about 17% of its frame rate
+    (21.1 to 17.6 fps) and the new one about 6% (20.5 to 19.3). The game waited 193 ms and 20 ms per 120 subframes.
+    Compare these only with each other: both ran before pass 33's fix, and with their guest threads sharing CPU 0. The
+    two players stood in different spots with about the same number of draws. Alone, both builds hold 30.
+  - Forest 1 camera turns: unmatched solid draws with a free lookalike nearby went from 505 (with the screen-distance
+    test) to 0. Matches still more than 3 units off the camera's motion were looked at for one frame only, and were the
+    player turning round.
+  - Dragon fire: 2,823 of 3,055 particles paired, none skipping a flipbook cell; subframe images looked right.
+  - Motion ran at 0.98-0.99 of real time at 60 Hz when the game held 30, and 0.98-1.00 at 120 Hz in the Dragon fight.
+  - Not tested: a visible window, changing the resolution while playing, Episode II, and effects other than the above.
+
+## Pass 33: Pioneer 2 at 15-20 fps (2026-12-17)
+
+**Symptom.** 18-20 fps on Pioneer 2 at 1x, with interpolation off. Plugging the laptop in hardly helped.
+
+**Cause.** `ffp_ensure()` runs for every fixed-function draw and called `getenv` three times before its "already set up" return:
+`RECOMP_SUBPIXEL_SNAP`, `RECOMP_GPUBE_Z_SATURATE`, and `RECOMP_GPUBE_PERSP_COLOR` through `persp_color()`, which didn't keep
+its answer. `getenv` searches the whole environment. The plaza has about 4,000 of these draws a frame (Forest 1 about 1,400),
+so the lookups took some 60% of the graphics thread's busy time, and the game's thread waited for it in D3D's kickoff loop
+(`0x0039E4A0`). A sampling profile showed it as ucrtbase's `strchr`, the nearest exported name.
+
+The fixed-function path on the graphics card came with the interpolation work, so no commit has this fault.
+
+**Fix.** The two settings are read after the early return, and `persp_color()` reads its once.
+
+**Verification.** Headless, 854x480, player at the same spot in the plaza, each build pinned to its own core
+(`RECOMP_GUEST_CPUS=4` and `=8`) and running together: 9.9 fps and 74-78 ms of drawing a frame before, 30.1 fps and 13.6 ms
+after. The camera differed a little (about 4,000 and 3,500 draws): 19 and 4 us a draw. Not yet confirmed in a visible window.
+
+**When measuring:** `RECOMP_GUEST_CPUS=0` pins every copy of the game to CPU 0, so two running at once slow each other
+down. Give each test copy its own core.
+
+## Pass 34: widescreen culling, spinning effects under interpolation (2026-12-17)
+
+### Objects vanish before the edge of a 16:9 view
+
+**Symptom.** Crates and other objects disappeared near the left and right edges of a 16:9 view while still on screen.
+
+**Cause.** The objects' view test (the decomp's `update_object_view_visibility` and its kind) moves a point by the object's
+radius along the camera's right vector, projects it, and drops the object if it lands left of 0 or right of 640. The
+projection goes through `0x002F8530` (`D3DXVec3Project`), directly or through `0x002F8830`. Pass 30 made that function
+project with the 4:3 matrix so 2D overlays line up, so the tests used the 4:3 edge.
+
+**Fix.** `sub_002F8530` in `src/recomp_manual.c` uses the widened projection when its caller is one of the 21 view tests. Those
+are the call sites (return addresses) that compare the result with 640.0. A call through `0x002F8830` is identified by that
+wrapper's caller.
+
+**Verification.** Headless 16:9, the same turn in Forest 1 with the old and new builds side by side. The new build keeps a crate
+drawn at the left edge, where the old one has already removed it. Overlays aligned with objects (HUD markers) were unchanged.
+
+### Laser fences and transporter rings stutter under interpolation
+
+**Symptom.** With interpolation on, laser fences and transporter rings played in fits and starts.
+
+**Cause.** These effects spin far each game frame. A fence beam is a set of crossing strips turned about 72 degrees a frame (it
+repeats every 5 frames), and the eye sees the small turn back to the nearest look-alike, not the 72 degrees. Pairs turned past
+75 degrees were cut by `rec_pair_cut_guard` and stood still for the frame (about 400 blended draws in 17 frames at the Forest 1
+start). The rest were interpolated through the long way round, so the effect alternated between standing, spinning the wrong
+way and jumping.
+
+**Fix.** `rec_match_shapes` in `src/nv2a_d3d11_backend.c` runs after the other matching passes:
+- Unpairs blended 3D draws whose transform turned more than 45 degrees.
+- Pairs each unpaired blended draw (64 corners at most) with the same-shape draw of the last frame whose corners are nearest in
+  eye space, gated by its size.
+- Each corner is matched with the nearest corner of the other draw, not the one with the same index, because a shape that looks
+  the same turned 90 or 180 degrees comes back with its corners in another order.
+
+Such pairs (`match_eye`) skip the cut guard and the matrix blend. `interp_record` moves each corner in a straight line from its
+partner, carried by the camera's move.
+
+**Verification.** Forest 1 start, old and new matching side by side (each on its own core), 17-18 dumped frames each: unpaired
+blended 3D draws 408 of 6,902 before, 0 of 7,308 after, with no cuts. Opaque draws were unaffected (1 of 20,173 and 0 of 21,366
+unpaired). Not yet confirmed by eye in a visible window.
+
+### RAcaseal's face shows through her hair under interpolation
+
+**Symptom.** On a RAcaseal, her helmet and hair flickered against each other, but only with interpolation on.
+
+**Cause.** Her hair is thirty skinned strips under one transform, and they're matched by `rec_match_movers` (the same-shape
+pass): nearest predicted centre first. When she turned, a strip often ended nearer its neighbour's last place than its own,
+so strips were paired with each other (8 with 17, 12 with 29, ...). The vertex blend then stretched one strip into another
+for the in-between frames, opening holes the face (a rigid part drawn later) showed through. This happened in a third of the
+frames while turning. The draw-order tie-break (`1e-3` per draw number of difference) was too small to matter.
+
+**Fix.** `rec_match_order`, run between the exact and the same-shape passes. A model draws its parts in the same order every
+frame, so each unpaired draw first gets the draw at the same place in the order. The place is counted from the last draw
+matched before it, and the draw must have the same shape and be in reach (`rec_mover_dist`, the movers' test, now shared).
+
+**Verification.** Headless Forest 1 with Valentine (a RAcaseal in the test save copy), turning while dumping:
+- Paired out of order (a draw whose offset differs from both neighbours'): 602 of 16,885 before, 132 of 24,712 after. All 132
+  are the blended fence strips that `rec_match_shapes` pairs that way on purpose. None are solid draws.
+- Head crops of the in-between frames: before, the face showed through the hair in 4 of 10. After, in none of 12.
+- Unpaired solid draws were 0 except in two frames: far scenery coming into draw range (17 draws at about 495 units), and a
+  repeated frame whose 67 unpaired draws were all behind the camera.
+
+Not yet confirmed by eye in a visible window.

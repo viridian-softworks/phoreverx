@@ -371,17 +371,70 @@ static int acquire_shared_cb(uintptr_t *handle, uint32_t *w, uint32_t *h, uint64
     return 1;
 }
 
+static int render_interp_cb(uintptr_t *handle, uint32_t *w, uint32_t *h, uint64_t *generation)
+{
+    GuestSharedFrame sf;
+    if (!guest_frame_render_interp(&sf))
+        return 0;
+    if (handle) *handle = sf.handle;
+    if (w) *w = sf.w;
+    if (h) *h = sf.h;
+    if (generation) *generation = sf.generation;
+    return 1;
+}
+
 static int run_window(int skip_launch)
 {
     static const WindowGame game = { pso_boot, guest_frame_copy, game_input, block_input, guest_frame_title, game_closing,
                                      game_saving, guest_frame_set_target_size, guest_frame_set_aspect,
-                                     acquire_shared_cb, guest_frame_disable_shared, guest_frame_stats };
+                                     acquire_shared_cb, guest_frame_disable_shared, guest_frame_stats,
+                                     guest_frame_set_interp, render_interp_cb };
     WindowOptions o = { 0 };
 
     o.skip_launch = skip_launch;
     guest_frame_enable();
     usb_gamepad_set_source(read_pad);
     return window_main(&game, &o);
+}
+
+/* A headless run with RECOMP_FRAME_RATE above 30: nothing shows the in-between
+ * frames, so this asks for them at that rate as the window would, for tests.
+ * RECOMP_INTERP_LIVE=<file> switches it as it runs, for A/B in one scene: the
+ * file starts with 0 (off), 1 (on) or 2 (record the draws, show nothing). */
+static DWORD WINAPI headless_interp_thread(LPVOID param)
+{
+    LONGLONG step, next;
+    LARGE_INTEGER f, now;
+    GuestSharedFrame sf;
+    const char *live = getenv("RECOMP_INTERP_LIVE");
+    int mode = '1', n = 0;
+
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&now);
+    step = f.QuadPart / (int)(intptr_t)param;
+    next = now.QuadPart;
+    for (;;) {
+        if (live && n++ % 30 == 0) {
+            FILE *lf = fopen(live, "rb");
+            int c = lf ? fgetc(lf) : EOF;
+            if (lf) fclose(lf);
+            if (c >= '0' && c <= '2' && c != mode) {
+                mode = c;
+                guest_frame_set_interp(mode != '0');
+                fprintf(stderr, "[INTERP] live mode %c\n", mode);
+            }
+        }
+        if (mode == '1')
+            guest_frame_render_interp(&sf);
+        next += step;
+        QueryPerformanceCounter(&now);
+        if (now.QuadPart > next + step)
+            next = now.QuadPart;
+        while (now.QuadPart < next) {
+            Sleep(1);
+            QueryPerformanceCounter(&now);
+        }
+    }
 }
 
 /* ── WinMain ───────────────────────────────────────────────── */
@@ -415,8 +468,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
     /* --play starts the game at once, without the launch screen. A headless run
      * has neither. */
-    if (!getenv("RECOMP_FB_WINDOW"))
+    if (!getenv("RECOMP_FB_WINDOW")) {
+        if (guest_frame_get_interp()) {
+            int hz = atoi(getenv("RECOMP_FRAME_RATE"));
+            guest_frame_enable();
+            CreateThread(NULL, 0, headless_interp_thread,
+                         (LPVOID)(intptr_t)(hz > 30 ? hz : 60), 0, NULL);
+        }
         return pso_boot();
+    }
     return run_window(strstr(lpCmdLine, "--play") != NULL);
 }
 

@@ -34,6 +34,9 @@ typedef struct WindowGame {
     void (*disable_shared)(void);           /* optional: disable shared path on failure */
     int  (*stats)(float *fps, uint32_t *draws);
                                             /* optional: smoothed game FPS and draw count */
+    void (*set_interp)(int enabled);        /* optional: toggle >30fps frame interpolation */
+    int  (*render_interp)(uintptr_t *handle, uint32_t *w, uint32_t *h, uint64_t *generation);
+                                            /* optional: render/acquire interpolated shared frame */
 } WindowGame;
 
 typedef struct WindowOptions {
