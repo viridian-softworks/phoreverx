@@ -1461,3 +1461,9 @@ relay is needed), and a team/Forest session over the bridge.
   authenticate the offer/answer with a key derived from the room code (as Trystero does).
 - If two joiners announce at once, the tracker may hand one's offer to the other joiner; the 10 s re-announce
   recovers. Windows-only sockets. Callbacks and pipes are never freed (fine for a test tool).
+
+**Setup build fix (2026-12-18).** `tools/package_setup.ps1` failed to link `phorever_setup.exe`: undefined
+`timeBeginPeriod`/`timeEndPeriod`. Cause: `frontend/window_win32.cpp` calls them since `01621f1` (frame interpolation),
+but only the game linked `winmm`, not `pso_frontend`, which is all the setup program links. Fix: `winmm` added to
+`pso_frontend`'s public link libraries (`frontend/CMakeLists.txt`). Verified: the packager's Zig build of
+`phorever_setup` from the working tree now links.

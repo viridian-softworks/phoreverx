@@ -53,7 +53,7 @@ target_include_directories(pso_frontend
 target_compile_definitions(pso_frontend PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 target_link_libraries(pso_frontend
     PRIVATE RmlUi::RmlUi
-    PUBLIC d3d11 dxgi dxguid imm32 ole32 shell32
+    PUBLIC d3d11 dxgi dxguid imm32 ole32 shell32 winmm
         $<IF:$<BOOL:${MINGW}>,xinput1_4,xinput>
         $<IF:$<BOOL:${MINGW}>,d3dcompiler_47,d3dcompiler>
 )
