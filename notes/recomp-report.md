@@ -1169,3 +1169,107 @@ headless runs in scratch folders, each with its own copy of `pso.ini` (junctions
   its own "(No.101) Attempt to connect to the server has failed" message, without crashing.
 
 The environment override wasn't run; it's the same `getenv` check as before.
+
+## Pass 36: typing on the keyboard: chat and the on-screen keyboard (2026-12-18)
+
+**Goal.** Type with the host keyboard into chat (including server commands) and into the text-entry screens
+(character name, team name, and so on), on any host layout.
+
+**Findings.**
+- PSO supports a USB keyboard itself. Its XID driver (`0x3FB6E0`) also claims HID class 3, and
+  `XInitDevices` (`0x49B948`) preallocates 4 keyboards (device type `0x3FB034`). `sub_00302570` polls it once a
+  frame (`0x403E76`: VK and up/down flags). It turns the keys into GameCube keyboard codes through `0x496B62` into
+  the keyboard state at `0x634440` (held keys at `0x58A6C4`, pressed bitmap from `0x6344D8`).
+- The only reader is the chat window `TWindowKeyBoardHard` (vtable `0x44A9BC`, update `0x268230`). It opens itself
+  when a character key is pressed, and its keys call the text object's editing functions (table `0x57CB78`).
+  The text-entry screens use only the on-screen keyboard `TWindowKeyBoardSoft` (vtable `0x44A8A8`, update
+  `0x268EC0`; its keys go through `sub_0026A500` and table `0x57CB20`). On the Xbox the keyboard worked only in
+  chat, so name entry from the keyboard is a Phorever addition.
+- Both windows edit a text object (hard window +0x74, soft window +0x6C). `0x267AC0` inserts a character (esi =
+  text, eax = character), and the soft keyboard sets text +0x64 = 2 first. The editing keys are text functions
+  (ecx = text): OK/Enter `0x267BB0`, Esc `0x267C30`, Backspace `0x267CA0`, Delete `0x267D50`, right `0x267DB0`,
+  left `0x267DF0`. Esc empties the text if there is any; otherwise it closes the window.
+- Hard window flags at +0x60: 0x100 hidden, 0x200 chat not allowed (set while a menu is open). Until the window
+  has first closed, 0x100 is clear even though nothing shows.
+
+**Fix.**
+- SDK (`patches/sdk-local.patch`): `sdk/src/usb/usb_keyboard.c`/`.h` are a HID boot keyboard (standard
+  descriptors and class requests, LED reports accepted). `ohci.c` connects it as device 5 on the first port after the
+  pads, once they are configured (`RECOMP_USB_KEYBOARD`, default on in `src/main.c`; `0` turns it off). Characters
+  come in as typed characters and go out as US key usages, each held 50 ms, because PSO samples held keys once a
+  frame. So the host layout doesn't matter. `RECOMP_KEYBOARD_TRACE` logs each report. The new files are
+  intent-to-add in the SDK index so the patch carries them.
+- `src/text_input.c`/`.h` wrap both updates in `recomp_lookup_manual` (they are called through the vtable, so no
+  recompile is needed; the generated functions still run, so nothing goes in `manual_functions.json`).
+  - The hard window wrapper reports whether chat is possible or open. When asked, it opens the window with the
+    window's own open sequence (show time 0x3C, clear hidden, clear text +0x1C0 bit 0x40, `0x2676B0`).
+  - The soft wrapper reports an open on-screen keyboard (state +0x2C bit 1, not closing) and applies queued
+    characters and keys with PSO's own functions. It checks the window's restrictions first: capitals only, the
+    name-character check `0x268050`, digits only. It stops after OK/Esc, so the rest waits for the next window.
+- `src/host_win32.c` (`typing_input`, before the pad keys):
+  - Chat: when chat is possible, Enter opens it. While typing, `WM_CHAR` goes to the USB keyboard; Enter,
+    Esc, Backspace, Delete and the arrows are tapped. Typing ends when PSO closes the window (Enter sends; Esc empties,
+    then closes), or after 1 s if it never opened. Repeats of Enter and Esc are ignored.
+  - With "keyboard as controller" off, a typed character opens chat, as on the Xbox.
+  - On-screen keyboard: while one is up, characters and Enter/Esc/Backspace/Delete/Left/Right go to it.
+  - While either is in use, the keyboard plays no pad (`read_pad`). Held keys are cleared when chat opens. The
+    controller still works.
+- `frontend/window.h` gets an optional `typing` callback. `window_win32.cpp` hands Esc to the game while it returns 1,
+  instead of opening Settings.
+- Test hook: `RECOMP_TYPE_LIVE=<file>` (headless only) types what is appended to the file through the same
+  `typing_input`. It understands `{enter} {esc} {bs} {left} {right}` and skips what an earlier run left in the file.
+
+**Verification.** Headless and muted, isolated `testsave` copy, `Nort`:
+- The keyboard enumerates (XID descriptor request stalls as expected, then SET_PROTOCOL boot and SET_IDLE). PSO
+  opens it on port 1. Pads still work, including GAME DATA select.
+- Online lobby on local newserv: Enter + "Hello from a keyboard" + Enter. newserv logged command `06` with the text,
+  and the bar closed. Also "Final check, 100% OK?" and "/lobby info". Enter + text + Esc cleared it and sent
+  nothing; Esc twice more closed the window. With the main menu open (flags 0x300), Enter stays Start.
+- Offline Pioneer 2: Enter + "Offline hello" + Enter shows Nort's speech bubble.
+- New character, CHARACTER NAME: Backspace×4 + "Kb Test!" replaced "Test". Left, Left, "x" gave "Kb Tesxt!", and
+  Enter accepted it. On the final build "Claude2" was entered and accepted the same way.
+
+**Not yet verified.** Other on-screen-keyboard screens (team name/password, Guild Card text, chat shortcuts),
+the "keyboard as controller off" path, and a real windowed session. Known gap: wherever chat is possible (lobby, and
+Pioneer 2/field), Enter opens chat, so a keyboard-only player needs another key bound to Start to open the menu there.
+
+**Tab as Start (2026-12-18).** Decided with the user: the default keyboard layout (`frontend/controls.c`) binds Start
+to Enter and Tab, using the second key slot. The README controls table says so. A `pso.ini` with a saved `[Keyboard]`
+section keeps its own Start binding. Built; not run, since headless runs don't read the keyboard layout.
+
+## Pass 38: chat typing delay, and a "Say:" label (2026-12-18)
+
+**Reported.** Typed characters show up in chat after a long delay, and nothing shows that chat is open until the first
+character.
+
+**Findings.**
+- Delay: each character cost 100–120 ms of emulated USB reports (key 50 ms, everything up 50 ms, plus 20 ms of Shift
+  first). That is slower than normal typing (8–10 characters/s), so the queue grew while typing. PSO's keyboard poll
+  `sub_00302570` takes every keystroke `0x403E76` has each frame. Down adds a key to the held list `0x58A6C4` and up
+  removes it, so a key only has to stay down across one frame. A different next key can replace it in the same
+  report.
+- Label: `[0x6344F8]` is the current language (0 = Japanese). It isn't a key-repeat guard, as pass 36 called it, so
+  `text_input.c` names it `LANGUAGE` now. The chat window's render (`0x2682B0`, vtable slot 2, GC
+  `TWindowKeyBoardHard::render` / `draw_status_text`) labels the open window with the input mode ("半英数" and so
+  on) for 60 frames, in Japanese only. It sets the text parameters at `0x633524` (depth, right limit, clip, mode,
+  context) and calls `draw_window_text` (`0x25C520`: eax = text; point, colour, width, 0). The point is in screen
+  coordinates, and with clip 0 the context isn't used. The frame it draws first (`0x255510`) has an empty layout
+  outside Japanese, with depth 0.
+
+**Fix.**
+- `sdk/src/usb/usb_keyboard.c`: a tap is one report, the key down, held 45 ms (by `xbox_HostNowNs` rather than
+  `GetTickCount`, whose 15.6 ms steps could cut a hold short). An all-up report (40 ms) goes in only before the same
+  key again, and a report with the new modifiers before a change of Shift. Once the queue runs out the keys go up,
+  before PSO's key repeat can start. So a run of different keys costs 45 ms each, about 22 characters/s.
+- `src/text_input.c` wraps the render too (`recomp_lookup_manual`, no recompile). While the host keyboard types into
+  chat (`text_input_chat_typing`, from `host_win32.c`) and the window is open, it draws "Say:" in white with PSO's
+  window text. It goes at the chat window's position (+0x30), the row above the text, at the window's depth (+0x1C).
+  It saves and restores the text parameters around the draw.
+
+**Verification.** Headless and muted, isolated `testsave` copy, `Nort` in offline Pioneer 2:
+- "Hello aabbCCdd AaBb!! 100% ok" arrived exactly, covering doubled letters, Shift changes and symbols.
+- "Say:" shows as soon as Enter opens chat, stays above the text as it wraps to two lines, and is gone after the
+  message is sent (screenshots). The long test line was cut at PSO's own chat length.
+
+**Not yet verified.** Typing faster than the test hook's 60 ms per character, and the label in the online lobby and in
+split screen.

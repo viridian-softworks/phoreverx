@@ -2672,11 +2672,124 @@ index 2b7859c..106dc7f 100644
  DWORD  QueueUserAPC(PAPCFUNC func, HANDLE thread, ULONG_PTR data);
  
  /* ---- Sleep ------------------------------------------------------------ */
+diff --git a/src/usb/CMakeLists.txt b/src/usb/CMakeLists.txt
+index e66535e..597afd7 100644
+--- a/src/usb/CMakeLists.txt
++++ b/src/usb/CMakeLists.txt
+@@ -3,6 +3,7 @@
+ add_library(xbox_usb STATIC
+     ohci.c
+     usb_gamepad.c
++    usb_keyboard.c
+     pad_movie.c
+ )
+ 
 diff --git a/src/usb/ohci.c b/src/usb/ohci.c
-index 94c6b17..6052621 100644
+index 94c6b17..21578c4 100644
 --- a/src/usb/ohci.c
 +++ b/src/usb/ohci.c
-@@ -1105,8 +1105,9 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -13,6 +13,7 @@
+ #include "../kernel/xbox_memory_layout.h"
+ #include "../kernel/kernel.h"
+ #include "usb_gamepad.h"
++#include "usb_keyboard.h"
+ #include "../input/xinput_xbox.h"   /* xbox_InputSetState: rumble */
+ 
+ #include <stdio.h>
+@@ -415,9 +416,13 @@ static void ohci_write(void *dev, uint32_t off, uint64_t val, int size)
+ #define TD_ROUNDING    (1u << 18)   /* bufferRounding: a short packet is fine */
+ 
+ 
+-/* Per pad: each device on the bus has its own control pipe state. */
+-static uint32_t g_setup_pending_[USB_GAMEPAD_MAX];
+-static UsbSetup g_setup_[USB_GAMEPAD_MAX];
++/* Devices on the bus: the pads, 0 to 3, then the keyboard. */
++#define OHCI_KEYBOARD USB_GAMEPAD_MAX
++#define OHCI_DEVICES  (USB_GAMEPAD_MAX + 1)
++
++/* Per device: each device on the bus has its own control pipe state. */
++static uint32_t g_setup_pending_[OHCI_DEVICES];
++static UsbSetup g_setup_[OHCI_DEVICES];
+ #define g_setup_pending g_setup_pending_[pad]
+ #define g_setup         g_setup_[pad]
+ 
+@@ -430,15 +435,17 @@ static UsbSetup g_setup_[USB_GAMEPAD_MAX];
+  * again, which is exactly the loop DDS9 sat in -- GET_DESCRIPTOR, SET_ADDRESS,
+  * GET_DESCRIPTOR, forever. The answer is computed once per setup packet and
+  * then consumed. */
+-static uint8_t g_ctrl_buf_[USB_GAMEPAD_MAX][64];
+-static int     g_ctrl_len_[USB_GAMEPAD_MAX] = {-1, -1, -1, -1};
+-static int     g_ctrl_sent_[USB_GAMEPAD_MAX];
++static uint8_t g_ctrl_buf_[OHCI_DEVICES][64];
++static int     g_ctrl_len_[OHCI_DEVICES] = {-1, -1, -1, -1, -1};
++static int     g_ctrl_sent_[OHCI_DEVICES];
+ #define g_ctrl_buf  g_ctrl_buf_[pad]
+ #define g_ctrl_len  g_ctrl_len_[pad]
+ #define g_ctrl_sent g_ctrl_sent_[pad]
+ 
+-/* Pads plugged in so far, in port order. */
++/* Pads plugged in so far, in port order, and whether the keyboard is. */
+ static int s_plugged_pads;
++static int s_plugged_keyboard;
++static int s_want_keyboard;      /* RECOMP_USB_KEYBOARD */
+ 
+ /* Which pad an endpoint descriptor talks to: by its function address, and
+  * address 0 -- the default address a device answers before SET_ADDRESS --
+@@ -452,6 +459,8 @@ static int ohci_pad_for(uint32_t ed0)
+     for (d = 0; d < s_plugged_pads; d++)
+         if (fa ? usb_gamepad_address(d) == fa : usb_gamepad_address(d) == 0)
+             return d;
++    if (s_plugged_keyboard && usb_keyboard_address() == fa)
++        return OHCI_KEYBOARD;
+     return -1;
+ }
+ 
+@@ -597,9 +606,9 @@ static uint32_t ohci_do_td(OhciController *hc, uint32_t ed0, uint32_t td)
+             g_ctrl_len = -1;   /* answered lazily on the first IN */
+             g_ctrl_sent = 0;
+             if (s_trace) {
+-                fprintf(stderr, "  [OHCI%d] SETUP %02X %02X value %04X "
++                fprintf(stderr, "  [OHCI%d] SETUP dev %d: %02X %02X value %04X "
+                                 "index %04X len %u\n",
+-                        hc->index, g_setup.bmRequestType, g_setup.bRequest,
++                        hc->index, pad, g_setup.bmRequestType, g_setup.bRequest,
+                         g_setup.wValue, g_setup.wIndex, g_setup.wLength);
+                 fflush(stderr);
+             }
+@@ -614,8 +623,10 @@ static uint32_t ohci_do_td(OhciController *hc, uint32_t ed0, uint32_t td)
+             if (!g_setup_pending)
+                 return TD_CC_NOERROR;
+             if (g_ctrl_len < 0) {
+-                g_ctrl_len = usb_gamepad_control(pad, &g_setup, g_ctrl_buf,
+-                                                 (int)sizeof g_ctrl_buf);
++                g_ctrl_len = pad == OHCI_KEYBOARD
++                    ? usb_keyboard_control(&g_setup, g_ctrl_buf, (int)sizeof g_ctrl_buf)
++                    : usb_gamepad_control(pad, &g_setup, g_ctrl_buf,
++                                          (int)sizeof g_ctrl_buf);
+                 if (g_ctrl_len < 0) {
+                     /* Worth saying out loud. A stall here halts the
+                      * endpoint until the driver clears it, and a driver
+@@ -652,7 +663,9 @@ static uint32_t ohci_do_td(OhciController *hc, uint32_t ed0, uint32_t td)
+             /* The pad's report, on its interrupt endpoint. */
+             uint8_t rep[32];
+             s_n_report++;
+-            int n = usb_gamepad_report(pad, rep, (int)sizeof rep);
++            int n = pad == OHCI_KEYBOARD
++                ? usb_keyboard_report(rep, (int)sizeof rep)
++                : usb_gamepad_report(pad, rep, (int)sizeof rep);
+             if (n > len) n = len;
+             if (n > 0 && guest_ptr(cbp, (uint32_t)n))
+                 memcpy(guest_ptr(cbp, (uint32_t)n), rep, (size_t)n);
+@@ -670,7 +683,7 @@ static uint32_t ohci_do_td(OhciController *hc, uint32_t ed0, uint32_t td)
+          * (16-bit each) -- on the interrupt OUT endpoint, or as the data of
+          * a SET_REPORT (21 09) on the control pipe. Forwarded to the host
+          * pad; RECOMP_RUMBLE=0 ignores it. */
+-        if (len >= 6 && guest_ptr(cbp, 6u)
++        if (pad != OHCI_KEYBOARD && len >= 6 && guest_ptr(cbp, 6u)
+             && (endpoint != 0 || (g_setup_pending && g_setup.bmRequestType == 0x21
+                                   && g_setup.bRequest == 0x09))) {
+             static int rumble = -1;
+@@ -1105,8 +1118,9 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
          /* Operational is HCFS == 10b in bits 7:6. Interrupting a controller
           * the driver has not started yet is not a test of anything. */
          if ((control & 0xC0u) != 0x80u) {
@@ -2688,6 +2801,41 @@ index 94c6b17..6052621 100644
              continue;
          }
          if (!(enable & INTR_MIE))
+@@ -1154,6 +1168,23 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+             }
+         }
+ 
++        /* The keyboard, the same way, once every pad is configured: on the
++         * port after the last pad, as the Xbox keyboard adapter took a
++         * controller port. With a pad on every port there is none left. */
++        if (plugged && s_want_keyboard && !s_plugged_keyboard
++            && s_plugged_pads == s_npads && (unsigned)s_npads < s_ndp
++            && usb_gamepad_configured(s_plugged_pads - 1)) {
++            if (++settle > 50) {
++                unsigned port = (first_port + (unsigned)s_plugged_pads) % s_ndp;
++                hc->reg[(HcRhPortStatus1 + port * 4) / 4] |= PORT_CCS | PORT_CSC;
++                hc->reg[HcInterruptStatus / 4] |= INTR_RHSC;
++                fprintf(stderr, "  [OHCI0] keyboard arriving on port %u%c", port + 1, 10);
++                fflush(stderr);
++                s_plugged_keyboard = 1;
++                settle = 0;
++            }
++        }
++
+         /* The frame clock.
+          *
+          * INTR_SF was defined and never raised, and HcFmNumber only moved when
+@@ -1355,6 +1386,10 @@ void xbox_OhciInit(void)
+ 
+     s_enabled = 1;
+     s_trace   = getenv("RECOMP_USB_TRACE") != NULL;
++    {
++        const char *kb = getenv("RECOMP_USB_KEYBOARD");
++        s_want_keyboard = kb && *kb && *kb != '0';
++    }
+     {
+         const char *hcspec = getenv("RECOMP_USB_HC");
+         const char *ndpspec = getenv("RECOMP_USB_NDP");
 diff --git a/src/usb/usb_gamepad.c b/src/usb/usb_gamepad.c
 index 1374888..f4aa4ef 100644
 --- a/src/usb/usb_gamepad.c
@@ -2740,6 +2888,279 @@ index 18291d7..48568c6 100644
  /* The address the host assigned pad `pad` with SET_ADDRESS, 0 until it does,
   * and whether it has been configured. */
  uint8_t usb_gamepad_address(int pad);
+diff --git a/src/usb/usb_keyboard.c b/src/usb/usb_keyboard.c
+new file mode 100644
+index 0000000..d5819bf
+--- /dev/null
++++ b/src/usb/usb_keyboard.c
+@@ -0,0 +1,220 @@
++/*
++ * usb_keyboard.c -- a HID boot keyboard, as the console's USB stack sees one.
++ *
++ * Descriptors and requests from the USB 2.0 specification and the HID 1.11
++ * specification (boot interface, appendix B). The report is the boot
++ * keyboard's: modifiers, a reserved byte, then up to six key usages.
++ */
++#include "usb_keyboard.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "../input/xinput_xbox.h"   /* the platform's lock types */
++#include "platform/host_time.h"     /* xbox_HostNowNs */
++
++static const uint8_t s_device_desc[18] = {
++    18, 0x01,
++    0x10, 0x01,     /* bcdUSB 1.10                     */
++    0x00, 0x00, 0x00,
++    0x08,           /* bMaxPacketSize0                 */
++    0x5E, 0x04,     /* idVendor  0x045E                */
++    0x50, 0x07,     /* idProduct 0x0750, a plain wired keyboard */
++    0x00, 0x01,     /* bcdDevice                       */
++    0x00, 0x00, 0x00,
++    0x01
++};
++
++/* The boot keyboard report descriptor (HID 1.11, appendix B.1). */
++static const uint8_t s_report_desc[63] = {
++    0x05, 0x01, 0x09, 0x06, 0xA1, 0x01,             /* Generic Desktop, Keyboard   */
++    0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, /* modifiers: 8 bits           */
++    0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
++    0x95, 0x01, 0x75, 0x08, 0x81, 0x01,             /* reserved byte               */
++    0x95, 0x05, 0x75, 0x01, 0x05, 0x08, 0x19, 0x01, /* LEDs out: 5 bits            */
++    0x29, 0x05, 0x91, 0x02,
++    0x95, 0x01, 0x75, 0x03, 0x91, 0x01,             /* LED padding                 */
++    0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x25, 0x65, /* six key usages              */
++    0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00,
++    0xC0
++};
++
++/* Configuration, interface (HID, boot, keyboard), HID descriptor, and one
++ * interrupt IN endpoint, 8 bytes every 10 ms. */
++static const uint8_t s_config_desc[34] = {
++    9, 0x02, 34, 0x00, 0x01, 0x01, 0x00, 0xA0, 50,
++    9, 0x04, 0x00, 0x00, 0x01, 0x03, 0x01, 0x01, 0x00,
++    9, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, sizeof s_report_desc, 0x00,
++    7, 0x05, 0x81, 0x03, 0x08, 0x00, 0x0A
++};
++
++static uint8_t s_address, s_configuration, s_protocol = 1, s_idle;
++
++uint8_t usb_keyboard_address(void) { return s_address; }
++int usb_keyboard_configured(void) { return s_configuration != 0; }
++
++static int copy_out(uint8_t *out, int max, const void *src, int len, uint16_t wLength)
++{
++    if (len > (int)wLength) len = (int)wLength;
++    if (len > max)          len = max;
++    if (len > 0)            memcpy(out, src, (size_t)len);
++    return len;
++}
++
++/* ---- the report queue -------------------------------------------------- */
++
++/* Each tap is one report, the key down, held for a time rather than for a
++ * poll: PSO takes every keystroke the driver makes from the reports once a
++ * frame (33 ms at 30 fps), and a key that goes down and up between two of
++ * those is never seen. The next tap's report lets the key go as it presses its
++ * own, so a tap costs one hold. Only the same key again needs a report with
++ * nothing down between, and a change of Shift its own report first, so the
++ * key is seen with it. When the queue runs out everything goes up, before
++ * PSO's key repeat starts. */
++#define QUEUE_REPORTS 512
++#define HOLD_MS       45u
++#define GAP_MS        40u
++static uint8_t s_queue[QUEUE_REPORTS][3];   /* modifiers, usage, hold in ms */
++static unsigned s_head, s_tail;             /* tail: next to send */
++static uint8_t s_current[2];
++static uint8_t s_last[2];                   /* the last report queued, or s_current */
++static uint64_t s_until;                    /* when the current report may end, ms */
++static SRWLOCK s_lock = SRWLOCK_INIT;
++
++static uint64_t now_ms(void)
++{
++    return xbox_HostNowNs() / 1000000u;
++}
++
++int usb_keyboard_report(uint8_t *out, int max)
++{
++    const uint64_t now = now_ms();
++
++    if (max < 8)
++        return 0;
++    AcquireSRWLockExclusive(&s_lock);
++    if (now >= s_until && (s_tail != s_head || s_current[0] || s_current[1])) {
++        if (s_tail != s_head) {
++            memcpy(s_current, s_queue[s_tail], 2);
++            s_until = now + s_queue[s_tail][2];
++            s_tail = (s_tail + 1) % QUEUE_REPORTS;
++        } else
++            memset(s_current, 0, sizeof s_current);
++        if (getenv("RECOMP_KEYBOARD_TRACE"))
++            fprintf(stderr, "  [KBD] report %02X %02X\n", s_current[0], s_current[1]);
++    }
++    ReleaseSRWLockExclusive(&s_lock);
++    memset(out, 0, 8);
++    out[0] = s_current[0];
++    out[2] = s_current[1];
++    return 8;
++}
++
++static void queue(uint8_t modifiers, uint8_t usage, uint8_t ms)
++{
++    s_queue[s_head][0] = modifiers;
++    s_queue[s_head][1] = usage;
++    s_queue[s_head][2] = ms;
++    s_head = (s_head + 1) % QUEUE_REPORTS;
++    s_last[0] = modifiers;
++    s_last[1] = usage;
++}
++
++void usb_keyboard_tap(uint8_t usage, uint8_t modifiers)
++{
++    AcquireSRWLockExclusive(&s_lock);
++    if (s_tail == s_head)
++        memcpy(s_last, s_current, sizeof s_last);
++    if ((s_head + QUEUE_REPORTS - s_tail) % QUEUE_REPORTS + 3 < QUEUE_REPORTS) {
++        if (s_last[1] == usage || s_last[0] != modifiers)
++            queue(modifiers, 0, GAP_MS);
++        queue(modifiers, usage, HOLD_MS);
++    }
++    ReleaseSRWLockExclusive(&s_lock);
++}
++
++int usb_keyboard_type_char(unsigned ch)
++{
++    /* Usages for the US keys, unshifted then shifted, from 0x20 to 0x7E. */
++    static const char unshifted[] = "\x2C" "\x34" "\x36\x2D\x37\x38"
++        "\x27\x1E\x1F\x20\x21\x22\x23\x24\x25\x26" "\x33" "\x2E";
++    static const char *const plain = " ',-./0123456789;=";
++    static const char *const shifted = "!\"#$%&()*+:<>?@^_{|}~";
++    static const uint8_t shifted_usage[] = {
++        0x1E, 0x34, 0x20, 0x21, 0x22, 0x24, 0x26, 0x27, 0x25, 0x2E,
++        0x33, 0x36, 0x37, 0x38, 0x1F, 0x23, 0x2D, 0x2F, 0x31, 0x30, 0x35
++    };
++    const char *p;
++
++    if (ch >= 'a' && ch <= 'z') { usb_keyboard_tap((uint8_t)(0x04 + ch - 'a'), 0); return 1; }
++    if (ch >= 'A' && ch <= 'Z') { usb_keyboard_tap((uint8_t)(0x04 + ch - 'A'), USB_KB_LSHIFT); return 1; }
++    if (ch == '[')  { usb_keyboard_tap(0x2F, 0); return 1; }
++    if (ch == ']')  { usb_keyboard_tap(0x30, 0); return 1; }
++    if (ch == '\\') { usb_keyboard_tap(0x31, 0); return 1; }
++    if (ch == '`')  { usb_keyboard_tap(0x35, 0); return 1; }
++    if (ch && ch < 0x80 && (p = strchr(plain, (int)ch)) != NULL) {
++        usb_keyboard_tap((uint8_t)unshifted[p - plain], 0);
++        return 1;
++    }
++    if (ch && ch < 0x80 && (p = strchr(shifted, (int)ch)) != NULL) {
++        usb_keyboard_tap(shifted_usage[p - shifted], USB_KB_LSHIFT);
++        return 1;
++    }
++    return 0;
++}
++
++/* ---- control transfers ------------------------------------------------- */
++
++int usb_keyboard_control(const UsbSetup *setup, uint8_t *out, int max)
++{
++    const int is_in = (setup->bmRequestType & 0x80) != 0;
++    const int type  = (setup->bmRequestType >> 5) & 3;
++
++    if (type == 0) {                                /* standard */
++        switch (setup->bRequest) {
++        case 0x06:                                  /* GET_DESCRIPTOR */
++            switch (setup->wValue >> 8) {
++            case 0x01: return copy_out(out, max, s_device_desc, sizeof s_device_desc, setup->wLength);
++            case 0x02: return copy_out(out, max, s_config_desc, sizeof s_config_desc, setup->wLength);
++            case 0x21: return copy_out(out, max, s_config_desc + 18, 9, setup->wLength);
++            case 0x22: return copy_out(out, max, s_report_desc, sizeof s_report_desc, setup->wLength);
++            default:   return -1;                   /* no strings */
++            }
++        case 0x05: s_address = (uint8_t)(setup->wValue & 0x7F); return 0;
++        case 0x09: s_configuration = (uint8_t)setup->wValue; return 0;
++        case 0x08:
++            if (!is_in || max < 1) return -1;
++            out[0] = s_configuration;
++            return 1;
++        case 0x00:
++            if (!is_in || max < 2) return -1;
++            out[0] = out[1] = 0;
++            return 2;
++        case 0x01: case 0x03: case 0x0B:
++            return 0;
++        default:
++            return -1;
++        }
++    }
++
++    if (type == 1) {                                /* HID class */
++        switch (setup->bRequest) {
++        case 0x01: {                                /* GET_REPORT */
++            uint8_t report[8] = { 0 };
++            report[0] = s_current[0];
++            report[2] = s_current[1];
++            return copy_out(out, max, report, 8, setup->wLength);
++        }
++        case 0x02:                                  /* GET_IDLE */
++            return copy_out(out, max, &s_idle, 1, setup->wLength);
++        case 0x03:                                  /* GET_PROTOCOL */
++            return copy_out(out, max, &s_protocol, 1, setup->wLength);
++        case 0x09: return 0;                        /* SET_REPORT: the LEDs */
++        case 0x0A: s_idle = (uint8_t)(setup->wValue >> 8); return 0;
++        case 0x0B: s_protocol = (uint8_t)setup->wValue; return 0;
++        default:   return -1;
++        }
++    }
++    return -1;
++}
+diff --git a/src/usb/usb_keyboard.h b/src/usb/usb_keyboard.h
+new file mode 100644
+index 0000000..6e572c1
+--- /dev/null
++++ b/src/usb/usb_keyboard.h
+@@ -0,0 +1,41 @@
++/*
++ * usb_keyboard.h -- a USB keyboard on the emulated bus.
++ *
++ * A standard HID boot keyboard (interface class 3, subclass 1, protocol 1),
++ * the kind the Xbox keyboard adapter carried. XAPI's XID driver also claims
++ * HID devices, so a title that reads keystrokes (PSO's chat and name entry)
++ * finds this one through its own driver.
++ *
++ * Input is a queue of key taps rather than a mirror of the host's keys: the
++ * host pushes the key that makes a character on a US keyboard, which is the
++ * layout the console's driver assumes, so any host layout types correctly.
++ */
++#ifndef XBOX_USB_KEYBOARD_H
++#define XBOX_USB_KEYBOARD_H
++
++#include <stdint.h>
++#include "usb_gamepad.h"    /* UsbSetup */
++
++/* Answer a control request: bytes written to `out`, or -1 to stall. */
++int usb_keyboard_control(const UsbSetup *setup, uint8_t *out, int max);
++
++/* The 8-byte boot report for the interrupt endpoint. */
++int usb_keyboard_report(uint8_t *out, int max);
++
++uint8_t usb_keyboard_address(void);
++int usb_keyboard_configured(void);
++
++/* Modifier bits of the boot report's first byte. */
++#define USB_KB_LCTRL  0x01
++#define USB_KB_LSHIFT 0x02
++#define USB_KB_LALT   0x04
++
++/* Queue one press and release of HID usage `usage` with `modifiers` held.
++ * Safe from any thread. Taps beyond the queue's room are dropped. */
++void usb_keyboard_tap(uint8_t usage, uint8_t modifiers);
++
++/* Queue the taps that type `ch` on a US keyboard. Returns 0 for a character
++ * a US keyboard has no key for. */
++int usb_keyboard_type_char(unsigned ch);
++
++#endif /* XBOX_USB_KEYBOARD_H */
 diff --git a/src/video/CMakeLists.txt b/src/video/CMakeLists.txt
 index 3fafbe7..024e20e 100644
 --- a/src/video/CMakeLists.txt

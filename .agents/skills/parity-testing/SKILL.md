@@ -64,6 +64,8 @@ $env:RECOMP_CHEAT_LIVE = "$PWD\cheat.txt"
 Add-Content cheat.txt "warp 11"
 ```
 
+- `RECOMP_TYPE_LIVE=<path-to-type.txt>` (headless): Text appended to the file is typed as if on the window's keyboard (chat and on-screen keyboards, pass 36). `{enter} {esc} {bs} {left} {right}` name keys; line breaks are ignored. In chat, `{enter}` first opens the chat bar.
+
 ## Headless Scripted Verification (`private/parity/sweep_lib.py`)
 
 For fast Phorever-only scripted checks (no `xemu` needed), use `private\parity\sweep_lib.py` via `private\parity\venv\Scripts\python.exe`:

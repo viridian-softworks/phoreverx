@@ -279,7 +279,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
                 toggle_fullscreen();
             return 0;
         }
-        if (w == VK_ESCAPE && s_playing && !frontend_visible()) {
+        if (w == VK_ESCAPE && s_playing && !frontend_visible()
+            && !(s_game->typing && s_game->typing())) {
             if (!(l & (1 << 30)))
                 frontend_open_settings();
             return 0;

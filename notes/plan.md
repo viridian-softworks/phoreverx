@@ -150,9 +150,11 @@ Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; 
 - [x] Renderer overhead: specialized combiner shaders, state caching, zero-copy present, FPS counter (pass 31)
 - High frame rate by interpolation: the renderer draws in-between frames and the game keeps
   running at 30 fps, because changing the flip interval changes game speed (pass 9)
-- Keyboard typing in every text input field, including chat. PSO has it built in: the XBE has
-  `TWindowKeyBoardHard` beside `TWindowKeyBoardSoft`, and `TKeyBoardControl`. The SDK emulates only the USB
-  pad, so PSO needs a keyboard to see: emulate a USB keyboard, or replace its keyboard read in `recomp_manual.c`.
+- Keyboard typing (pass 36). Chat goes through an emulated USB keyboard (Enter opens it; Esc empties, then
+  closes). The on-screen keyboards (names etc.) get the typed text from `src/text_input.c`. Verified in lobby,
+  Pioneer 2 and character name. Still to check: team name/password, Guild Card text, a windowed session. Tab is
+  a second default Start key, for where Enter opens chat. Pass 38: 45 ms per key instead of ~110 ms, and a
+  "Say:" label over the chat text while typing.
 - Gamertags (decided 2026-12-15, built on branch `gamertags`): Play asks for one when there are none;
   Settings > Gamertags creates and deletes them (not in the game: PSO reads them as it runs). At most 4, as
   PSO's system file keeps 4 accounts. Each gets a random XUID (`0x0009` + 48 random bits), never changed:

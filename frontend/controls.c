@@ -57,7 +57,7 @@ static const char *const s_key_names[KEY_CODES] = {
 /* As the SDK's own keyboard pad (keyboard.c). */
 static const Layout s_default_keys = { {
     [CTL_UP] = { 0x26 }, [CTL_DOWN] = { 0x28 }, [CTL_LEFT] = { 0x25 }, [CTL_RIGHT] = { 0x27 },
-    [CTL_START] = { 0x0D }, [CTL_BACK] = { 0x08 }, [CTL_LEFT_THUMB] = { 0x10 }, [CTL_RIGHT_THUMB] = { 0x11 },
+    [CTL_START] = { 0x0D, 0x09 }, [CTL_BACK] = { 0x08 }, [CTL_LEFT_THUMB] = { 0x10 }, [CTL_RIGHT_THUMB] = { 0x11 },
     [CTL_A] = { 'Z' }, [CTL_B] = { 'X' }, [CTL_X] = { 'C' }, [CTL_Y] = { 'V' },
     [CTL_BLACK] = { 'E' }, [CTL_WHITE] = { 'Q' }, [CTL_LEFT_TRIGGER] = { '1' }, [CTL_RIGHT_TRIGGER] = { '3' },
     [CTL_LS_UP] = { 'W', 0x68 }, [CTL_LS_DOWN] = { 'S', 0x62 },

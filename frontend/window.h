@@ -37,6 +37,8 @@ typedef struct WindowGame {
     void (*set_interp)(int enabled);        /* optional: toggle >30fps frame interpolation */
     int  (*render_interp)(uintptr_t *handle, uint32_t *w, uint32_t *h, uint64_t *generation);
                                             /* optional: render/acquire interpolated shared frame */
+    int  (*typing)(void);                   /* optional: 1 while the keys type into the game,
+                                               which then has Esc too */
 } WindowGame;
 
 typedef struct WindowOptions {

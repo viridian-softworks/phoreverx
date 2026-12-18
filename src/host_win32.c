@@ -17,6 +17,7 @@
 #include "input/keyboard.h"
 #include "input/mkb_input.h"
 #include "usb/usb_gamepad.h"
+#include "usb/usb_keyboard.h"
 #include "platform/recomp_exit_hook.h"
 #include "controls.h"
 #include "settings.h"
@@ -24,6 +25,7 @@
 
 #include "guest_frame.h"
 #include "host.h"
+#include "text_input.h"
 
 /* Request discrete high-performance GPU on Optimus / PowerXpress laptops. */
 __declspec(dllexport) DWORD NvOptimusEnablement = 0x00000001;
@@ -213,12 +215,183 @@ static LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep)
 
 /* ── The window's game ─────────────────────────────────────── */
 
+/* ── Typing ────────────────────────────────────────────────── */
+
+/* Chat: Enter opens PSO's chat window, and the keys type into it through the
+ * USB keyboard PSO reads (usb_keyboard.c) until PSO closes it.
+ * With the keyboard not playing as a controller, typing a character opens it
+ * too, as on the Xbox. An on-screen keyboard (names and the like): while one
+ * is up, the keys type into it (text_input.c). Either way the keyboard plays
+ * no pad while it types. */
+#define CHAT_OPEN_MS 1000       /* give up on a chat window that doesn't open */
+static volatile LONG s_chat, s_chat_opened;
+static DWORD s_chat_since;
+
+static void chat_start(void)
+{
+    s_chat_since = GetTickCount();
+    InterlockedExchange(&s_chat_opened, 0);
+    InterlockedExchange(&s_chat, 1);
+    text_input_chat_typing(1);
+}
+
+/* Whether the keys are typing. Ends chat typing when the chat window has gone,
+ * whoever closed it. */
+static int typing(void)
+{
+    const TextTarget target = text_input_target();
+
+    if (target == TEXT_SOFT)
+        return 1;
+    if (!s_chat)
+        return 0;
+    if (target == TEXT_CHAT_OPEN)
+        InterlockedExchange(&s_chat_opened, 1);
+    else if (target == TEXT_NONE || s_chat_opened
+             || GetTickCount() - s_chat_since > CHAT_OPEN_MS) {
+        InterlockedExchange(&s_chat, 0);
+        text_input_chat_typing(0);
+    }
+    return s_chat != 0;
+}
+
+static int window_typing(void)
+{
+    return typing();
+}
+
+/* The keys PSO's chat window knows, as USB keyboard usages. */
+static uint8_t chat_usage(WPARAM vk)
+{
+    switch (vk) {
+    case VK_RETURN: return 0x28;
+    case VK_ESCAPE: return 0x29;
+    case VK_BACK:   return 0x2A;
+    case VK_DELETE: return 0x4C;
+    case VK_RIGHT:  return 0x4F;
+    case VK_LEFT:   return 0x50;
+    case VK_DOWN:   return 0x51;
+    case VK_UP:     return 0x52;
+    }
+    return 0;
+}
+
+/* 1: the message was typing. */
+static int typing_input(UINT m, WPARAM w, LPARAM l)
+{
+    const int was_typing = typing();
+    const TextTarget target = text_input_target();
+    const int pad_keys = *setting_value(SET_KEYBOARD) != '0';
+    const int repeat = m == WM_KEYDOWN && (l & (1 << 30))
+                       && (w == VK_RETURN || w == VK_ESCAPE);  /* one send, one close */
+
+    if (target == TEXT_SOFT) {
+        static const struct { WPARAM vk; TextKey key; } keys[] = {
+            { VK_RETURN, TEXT_KEY_ENTER }, { VK_ESCAPE, TEXT_KEY_ESC },
+            { VK_BACK, TEXT_KEY_BACKSPACE }, { VK_DELETE, TEXT_KEY_DELETE },
+            { VK_LEFT, TEXT_KEY_LEFT }, { VK_RIGHT, TEXT_KEY_RIGHT },
+        };
+        size_t i;
+        if (m == WM_CHAR) {
+            text_input_soft_char((unsigned)w);
+            return 1;
+        }
+        if (m != WM_KEYDOWN)
+            return 0;
+        for (i = 0; !repeat && i < sizeof keys / sizeof keys[0]; i++)
+            if (keys[i].vk == w)
+                text_input_soft_key(keys[i].key);
+        return 1;
+    }
+
+    if (!was_typing) {
+        if (target != TEXT_CHAT_READY && target != TEXT_CHAT_OPEN)
+            return 0;
+        if (m == WM_KEYDOWN && w == VK_RETURN && !repeat) {
+            chat_start();
+            text_input_open_chat();
+            xbox_InputKeysClear();          /* a held key stops walking */
+            return 1;
+        }
+        if (m == WM_CHAR && !pad_keys && usb_keyboard_type_char((unsigned)w)) {
+            chat_start();
+            return 1;
+        }
+        return 0;
+    }
+
+    if (m == WM_CHAR) {
+        usb_keyboard_type_char((unsigned)w);
+        return 1;
+    }
+    if (m != WM_KEYDOWN)
+        return 0;
+    if (chat_usage(w) && !repeat)
+        usb_keyboard_tap(chat_usage(w), 0);
+    return 1;           /* typing ends when PSO closes the window: Enter sends,
+                           Esc empties it and Esc again closes it */
+}
+
+/* RECOMP_TYPE_LIVE=<file>: in a run without a window, whatever is appended to
+ * the file is typed as if on the window's keyboard, through typing_input.
+ * {enter} {esc} {bs} {left} {right} name keys; line breaks are ignored. */
+static DWORD WINAPI headless_type_thread(LPVOID param)
+{
+    static const struct { const char *name; WPARAM vk; } keys[] = {
+        { "enter", VK_RETURN }, { "esc", VK_ESCAPE }, { "bs", VK_BACK },
+        { "left", VK_LEFT }, { "right", VK_RIGHT },
+    };
+    const char *path = (const char *)param;
+    long consumed = -1;
+    char name[16];
+    int naming = -1, c;
+
+    for (;; Sleep(100)) {
+        FILE *f = fopen(path, "rb");
+        if (!f)
+            continue;
+        fseek(f, 0, SEEK_END);
+        if (consumed < 0 || ftell(f) < consumed)    /* skip an earlier run's */
+            consumed = ftell(f);
+        if (fseek(f, consumed, SEEK_SET) == 0)
+            while ((c = fgetc(f)) != EOF) {
+                consumed++;
+                if (c == '\n' || c == '\r')
+                    continue;
+                if (naming < 0 && c == '{') {
+                    naming = 0;
+                    continue;
+                }
+                if (naming >= 0 && c != '}') {
+                    if (naming < (int)sizeof name - 1)
+                        name[naming++] = (char)c;
+                    continue;
+                }
+                if (naming >= 0) {
+                    size_t i;
+                    name[naming] = 0;
+                    naming = -1;
+                    for (i = 0; i < sizeof keys / sizeof keys[0]; i++)
+                        if (!strcmp(name, keys[i].name))
+                            typing_input(WM_KEYDOWN, keys[i].vk, 0);
+                } else {
+                    typing_input(WM_CHAR, (WPARAM)c, 0);
+                }
+                Sleep(60);              /* a quick typist */
+            }
+        fclose(f);
+    }
+    return 0;
+}
+
 /* Keys and mouse buttons go in the SDK's key table, which its keyboard pad
  * reads, the way its own window (fb_present.c) puts them there. */
 static int game_input(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *result)
 {
     int side, vk, down = 0;
 
+    if (typing_input(m, w, l))
+        return 1;
     switch (m) {
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
@@ -283,6 +456,7 @@ static SHORT stick(int v)
 static DWORD read_pad(DWORD port, XBOX_INPUT_STATE *state)
 {
     const int keyboard = port == 0 && *setting_value(SET_KEYBOARD) != '0';
+    const int keys = keyboard && !typing();
     static DWORD packet;
     XINPUT_STATE xi;
     XBOX_GAMEPAD *g = &state->Gamepad;
@@ -299,7 +473,7 @@ static DWORD read_pad(DWORD port, XBOX_INPUT_STATE *state)
                     p->sThumbLX, p->sThumbLY, p->sThumbRX, p->sThumbRY);
         layout_resolve(LAYOUT_PAD, pressed, in);
     }
-    if (keyboard) {
+    if (keys) {
         int pressed[KEY_CODES];
 
         for (c = 0; c < KEY_CODES; c++)
@@ -388,7 +562,7 @@ static int run_window(int skip_launch)
     static const WindowGame game = { pso_boot, guest_frame_copy, game_input, block_input, guest_frame_title, game_closing,
                                      game_saving, guest_frame_set_target_size, guest_frame_set_aspect,
                                      acquire_shared_cb, guest_frame_disable_shared, guest_frame_stats,
-                                     guest_frame_set_interp, render_interp_cb };
+                                     guest_frame_set_interp, render_interp_cb, window_typing };
     WindowOptions o = { 0 };
 
     o.skip_launch = skip_launch;
@@ -475,6 +649,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
             CreateThread(NULL, 0, headless_interp_thread,
                          (LPVOID)(intptr_t)(hz > 30 ? hz : 60), 0, NULL);
         }
+        if (getenv("RECOMP_TYPE_LIVE"))
+            CreateThread(NULL, 0, headless_type_thread, getenv("RECOMP_TYPE_LIVE"), 0, NULL);
         return pso_boot();
     }
     return run_window(strstr(lpCmdLine, "--play") != NULL);

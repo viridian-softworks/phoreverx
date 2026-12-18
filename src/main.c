@@ -135,6 +135,8 @@ void pso_set_defaults(void)
      *                           (0x003B18FA) faults on the zeroed aperture without it
      *   RECOMP_USB=1            emulated USB host controllers, so XAPI finds a pad
      *   RECOMP_KEYBOARD=1       keyboard drives pad 1 (Enter = Start, Z/X = A/B)
+     *   RECOMP_USB_KEYBOARD=1   a USB keyboard on the port after the pads, for PSO's own
+     *                           keyboard typing (chat, names); host_win32.c types into it
      *   RECOMP_CONTIG_AVOID_IMAGE=1  keep contiguous memory out of the image's
      *                           physical range; XPP's OHCI descriptors land at
      *                           0x004BD000 otherwise, which the controller
@@ -166,6 +168,7 @@ void pso_set_defaults(void)
             { "RECOMP_AC97_READY", "1" },
             { "RECOMP_USB", "1" },
             { "RECOMP_KEYBOARD", "1" },
+            { "RECOMP_USB_KEYBOARD", "1" },
             { "RECOMP_CONTIG_AVOID_IMAGE", "1" },
             { "RECOMP_HEAP_RECLAIM", "1" },
             { "RECOMP_GUEST_CPUS", "0" },

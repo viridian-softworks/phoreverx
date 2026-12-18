@@ -56,7 +56,7 @@ A USB/XInput controller works as the Xbox pad. The keyboard plays as controller 
 | A / B / X / Y            | Z / X / C / V               |
 | Black / White            | E / Q                       |
 | Left / Right trigger     | 1 / 3                       |
-| Start / Back             | Enter / Backspace           |
+| Start / Back             | Enter or Tab / Backspace    |
 | Left / Right stick click | Shift / Ctrl                |
 
 Both can be rebound in Settings > Controls.

@@ -29,6 +29,7 @@
 #include "platform/host_time.h"     /* xbox_HostNowNs */
 #include "gen/recomp_types.h"
 #include "guest_frame.h"
+#include "text_input.h"
 
 /* ── ICALL trace ring buffer ───────────────────────────────── */
 
@@ -799,6 +800,9 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
     case 0x002A87C0: return hit_attack2;
     case 0x002002E0: return hit_poison;
     case 0x001F8990: return player_update;
+    case 0x00268230:                    /* the chat and on-screen keyboards */
+    case 0x002682B0:
+    case 0x00268EC0: return text_input_lookup(xbox_va);
     }
     return (recomp_func_t)0;
 }
