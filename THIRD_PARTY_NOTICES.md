@@ -5,6 +5,7 @@
 | `sdk/` (submodule) | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) v0.19.0 | MIT. Its audio code (`src/apu/`) and `src/nv2a/nv2a_regs.h` come from xemu and are LGPL-2.1-or-later; see `sdk/NOTICE` and `sdk/LICENSES/`. |
 | `src/nv2a_d3d11_backend.c` | Direct3D 11 renderer from [Nightfire-Recomp](https://github.com/stefredcore/Nightfire-Recomp) at `ca8b34ac`, changed as its header says | MIT, (c) 2026 stefredcore |
 | `patches/sdk-local.patch` | The renderer interface changes in `src/kernel/nv2a_*`, from [stefredcore/xboxrecomp](https://github.com/stefredcore/xboxrecomp) at `ae477a43` | MIT, (c) 2026 sp00nz |
+| `patches/sdk-local.patch` | Its changes to xemu's audio files (`src/apu/apu_state.h`, `src/apu/apu_vp.c`) | LGPL-2.1-or-later, like the files they change |
 | `src/guest_frame.c`, `frontend/window_win32.cpp` | Parts of xboxrecomp's window (`src/video/fb_present.c`, `gpu_present.c`), rewritten for our own | MIT, (c) 2026 sp00nz |
 | `cmake/zig-windows.cmake` | Zig toolchain file from Nightfire-Recomp at `ca8b34ac`, with C++ added | MIT, (c) 2026 stefredcore |
 | `tools/package_setup.ps1` | The list of bundled build tools and how they are packed, from Nightfire-Recomp's `installer/build.ps1` at `52843959` | MIT, (c) 2026 stefredcore |

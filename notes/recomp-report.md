@@ -1418,3 +1418,46 @@ not wait for the reset trigger. Mouselook was approved too.
   leads the player.
 
 Mouselook can't run headless (there is no window or mouse there). The user tested it on hardware (2026-12-18): it works after halving the speeds, in a window too, and Alt+Tab lets the mouse go and takes it back cleanly. The keyboard typing changes and analog movement were also confirmed working.
+
+## Pass 40: room-code co-op prototype: PSO's TCP over WebRTC (2026-12-18)
+
+**Goal.** First test of the P2P plan (Further out, "P2P online with room codes"): can a joiner's PSO reach a host's
+server through WebRTC, with serverless signaling, so nobody has to run public infrastructure? Decided with the user
+2026-12-18 over ZeroTier's libzt (BSL 1.1 license, IPv6-only ad-hoc networks, unclear maintenance) and platform SDKs
+(EOS, Discord, Photon: developer terms likely forbid a fan recompilation).
+
+**What was built.** `tools/p2p-bridge/`, standalone and outside the `pso_recomp` build; the game and `src/xnet_shim.c`
+are unchanged.
+- `p2p_bridge host <ROOM> [--target 127.0.0.1:9500]` / `p2p_bridge join <ROOM> [--listen 127.0.0.1:9600]`. The joiner
+  points `PSO_SERVER` at `--listen`. Each TCP connection the joiner's game opens becomes a reliable data channel
+  (`tcp`) on one PeerConnection, and the host opens a matching TCP connection to its server. A `ctl` channel keeps
+  the link up. `--turn`, `--relay-only`, `--stun`, `--tracker` and `--verbose` are there for the NAT tests.
+- libdatachannel v0.25.0 (MPL 2.0) with Mbed TLS 3.6.8 (OpenSSL isn't available for MSVC here), `NO_MEDIA`, static.
+  `fetch_deps.ps1` clones both into `private\p2p-deps\src`; `mbedtls_user_config.h` turns on `MBEDTLS_SSL_DTLS_SRTP`,
+  which libdatachannel's DTLS code needs even without media. Build: `cmake -S tools/p2p-bridge -B
+  private/p2p-deps/build -G "Visual Studio 18 2026" -A x64`, then `cmake --build private/p2p-deps/build --config
+  Release --target p2p_bridge`.
+- Signaling: the WebTorrent tracker protocol over libdatachannel's own WebSocket, default
+  `wss://tracker.openwebtorrent.com`. The room code (upper-cased) hashes to the 20-byte `info_hash`. The host announces
+  and re-announces every 60 s; the joiner announces with one non-trickle offer (sent once ICE gathering completes) every
+  10 s until the tracker forwards the host's answer, then leaves. STUN: `stun.l.google.com:19302`.
+
+**Verification (one PC, 2026-12-18).** newserv on 127.0.0.1:9500, host and joiner bridges on room `PHTEST2`. Signaling
+through the public tracker took about 1.5 s from the joiner's start. Both sides gathered 6 host and 2 srflx candidates
+(STUN works); the route chosen was host to host, as expected on one machine. A raw TCP probe through
+127.0.0.1:9600 got newserv's 256-byte `17` banner. Then headless and muted, isolated copy of `testsave`,
+`PSO_SERVER=127.0.0.1:9600`: GAME DATA 1 -> ONLINE GAME -> `Nort` -> Agree. The log shows
+`connect(1, 127.0.0.1:9600) = 0`; newserv logged `Login: Account:2FFCBE05 via XB user ID 0000000100090000`, Ship
+Select showed, and Go to lobby gave `Joined lobby 00000001` with Nort in `phorever-dev:01-01` (checked on the
+screenshot). The whole session used one data channel (no reconnects), about 2.4 KB up and 2.2 KB down. The only log
+line besides the usual `[XO] task 0x3CBEAA: not supported` was the connect. No `[ICALL]` failures.
+
+**Not tested yet:** two machines on different networks (the real question: how often hole punching fails and a TURN
+relay is needed), and a team/Forest session over the bridge.
+
+**Known prototype gaps.**
+- libdatachannel never verifies TLS certificates on Windows (`websocket.cpp` logs a warning and skips it), and the SDP
+  goes to the public tracker in plaintext: a hostile tracker could read IPs or swap SDPs. Fix: encrypt and
+  authenticate the offer/answer with a key derived from the room code (as Trystero does).
+- If two joiners announce at once, the tracker may hand one's offer to the other joiner; the 10 s re-announce
+  recovers. Windows-only sockets. Callbacks and pipes are never freed (fine for a test tool).

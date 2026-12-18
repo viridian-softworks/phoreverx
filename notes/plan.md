@@ -223,7 +223,15 @@ Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; 
   that recompiles the game from the user's own ISO (notes below)
 
 ### Further out
-- P2P online with room codes, for easy co-op with friends
+- P2P online with room codes, for easy co-op with friends. Prototype `tools/p2p-bridge/` (pass 40): the host runs a
+  server, and PSO's TCP connections cross WebRTC data channels (libdatachannel), with signaling through a public
+  WebTorrent tracker and Google STUN, so there is nothing to administer. Worked on one PC up to the lobby. Next: a
+  test across two real networks to find how often a TURN relay is needed (Cloudflare Realtime TURN's free tier is the
+  candidate; Metered's Open Relay may be gone).
+  Two-PC test: both run `fetch_deps.ps1` and build (pass 40). Host: newserv with its xb port on 127.0.0.1:9500, then
+  `p2p_bridge host <ROOM>`. Friend: `p2p_bridge join <ROOM> --listen 127.0.0.1:9500`, then Phorever with the default
+  server. Listening on 9500 means any newserv reconnect to its address (127.0.0.1:9500) also goes through the bridge;
+  on one PC that port is newserv's, hence 9600 there. The logs print the gathered candidates and the chosen route (`typ host` / `srflx` / `relay`).
 - Linux and Android (notes below)
 
 ### Furthest out

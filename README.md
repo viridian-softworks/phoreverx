@@ -211,5 +211,19 @@ Makes `out\Phorever-Setup.zip`: the repository at HEAD (committed files only, so
 
 Licences for all of these are in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
+## License
+
+Copyright (C) 2026 Viridian Softworks
+
+Phorever is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version. It is distributed in the hope that it will be
+useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See [`LICENSE`](LICENSE) for the full text.
+
+This covers Phorever's own code only. Third-party code keeps its own licence (see
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)). It does not cover Phantasy Star Online
+itself, or the code the setup generates from your disc, which remain SEGA's.
+
 Phantasy Star Online is a trademark of SEGA. Phorever is a fan project, not affiliated with or
 endorsed by SEGA. It contains no game code or data.
