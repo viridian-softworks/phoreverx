@@ -1237,6 +1237,64 @@ Pioneer 2/field), Enter opens chat, so a keyboard-only player needs another key 
 to Enter and Tab, using the second key slot. The README controls table says so. A `pso.ini` with a saved `[Keyboard]`
 section keeps its own Start binding. Built; not run, since headless runs don't read the keyboard layout.
 
+## Pass 37: analog movement option and settings presets (2026-12-18)
+
+**Goal.** An optional enhancement (default off) for movement direction. Players report the Xbox as "8 directions
+against GameCube's 16". Also Pure / Enhanced presets on the settings screen.
+
+**Findings.**
+- Neither version quantizes direction. Xbox `update_controllers` (`0x2D9800`, GC `update_controllers`) zeroes each
+  axis inside ±31 (`0x4921BC`/`0x4921B8`). The strength is `sqrt(x²+y²) × 1/128` (`0x491F18`), clamped to 1. The
+  stick angle is `atan2(x, y) × 65536 × 1/2π` (`0x491E58`, `0x491E50`). With a camera (`[0x7251E4]`) it is the
+  player's yaw (camera +0x94, +4 per player unless `[0x53C5F8]` = 1) − `atan2 × 65536 × −1/2π` (`0x491E60`).
+  Each result is truncated, kept to 16 bits, and stored in the port's `ControllerInputContext` (`0x6371C4`, stride
+  0x50: angle +0x1C, strength +0x24). The player follows it unrounded (GC `select_run_request` /
+  `select_walk_request`: no movement under 0.1, walk under 0.5, run after 24 frames above 0.5).
+- The snapping is the Xbox-only pad read `0x308D70`. It stores each XInput axis as `sThumb / 256` and zeroes it
+  under 64 of 127, a 50% dead zone per axis. So a full tilt within ±30° of up, down, left or right moves straight
+  that way, a diagonal under ~70% tilt doesn't move, and the strength is never under ~0.5, so the stick can't walk.
+  Its raw `XINPUT_STATE` is only on the stack, read by `XInputGetState` (`0x3FCB0A`, called only from there).
+- A context is filled only on a frame when its port is ready (`[0x63719C + 4i]` = 1) and not held
+  (`[0x6371B0 + 4i]` = 0), and when `[0x53C53C]` ≠ 0. Its slot is `[0x637188 + 4i]`, one of the pad read's slots
+  (`[0x596A90]`, stride 0x34). Each slot's XInput handle is at `0x59690C`, stride 0x68. The fifth context
+  (`0x637304`) merges the pads' axes and buttons, but not angle or strength.
+- Online: each client is the authority for its own position (walk/run/stop subcommands carry the position, and the
+  stop carries the heading). Every heading and strength this produces is one a stock Xbox or GC client can send.
+
+**Fix.**
+- `src/analog_move.c`/`.h`, through two `_gen` wrappers in `recomp_manual.c` (both are called directly, so this
+  needed a recompile):
+  - `sub_003FCB0A` (XInputGetState) records each port's raw left stick (state +0x0E/+0x10), matched by handle.
+  - `sub_002D9800` notes which contexts this call fills. Afterwards, if the option is on, it rewrites only their
+    angle and strength from the raw stick, with one round dead zone (7849/32767, XInput's left-stick value)
+    rescaled to 0..1. The angle uses the game's own formula and constants. The axes and the stick's button bits
+    stay as the game makes them, so menus and the palette behave as before.
+- Setting `[Input] AnalogMovement` (`RECOMP_ANALOG_MOVEMENT`, default 0). The host passes it at startup and on every
+  pad read, so it changes live.
+- Presets: `SET_PRESET` is the first row of the settings screen, in an "Enhancements" section. It isn't stored. Its
+  value is the preset that every one of its settings matches, or "Custom". Choosing a preset sets them:
+  - Pure: 4:3, internal 1x, 30 FPS, anisotropic off, analog movement off.
+  - Enhanced: aspect "window", internal "window", FPS "monitor", 16x, analog movement on.
+  - More presets are columns of `s_preset_values` in `frontend/settings.c`.
+- SDK test tool: `RECOMP_PAD_LIVE` / `RECOMP_PAD_SCRIPT` accept `l<degrees>@<percent>` and `r…`: a stick at any
+  angle (clockwise from up) and throw.
+
+**Verification.** Headless and muted, isolated `testsave` copy, `Nort` in offline Pioneer 2. The angle was read
+against the camera yaw at the same moment (straight up is 180):
+- Off: full tilt at 15° gives 180 (snapped); 40° gives 141.1; 90° gives 91.2. At 40% tilt (15° and 40°) and at 30%,
+  the strength is 0 and Nort doesn't move.
+- On: 15° gives 165.9, 40° gives 141.1, 90° gives 91.3, all at strength 1.0. 40% tilt gives strength 0.211 and
+  Nort walks; 30% gives 0.08, under the 0.1 threshold, and Nort stays still. Over 2.5 s holds, 40% and 60% tilt
+  moved 57 and 66 units and full tilt 84. Walls make these distances noisy, but walk and run are distinct.
+- Preset logic (scratch program on `pso_frontend.lib` with a copy of `pso.ini`): the user's values read as
+  Custom. Enhanced sets all five and reads as `enhanced`; changing anisotropy alone makes it Custom; Pure restores
+  all five. `pso.ini` gets no Preset key.
+- No `[ICALL] Failed` lines or crashes in the runs.
+
+**Not yet verified.** The settings screen with the two new rows has not been seen in a window (by estimate it fits
+in the 960 dp layout, just). Not yet seen in a window: a real controller, keyboard WASD (always full throw, so
+nothing changes but the strength of 1.0), split screen, or online movement against newserv.
+
 ## Pass 38: chat typing delay, and a "Say:" label (2026-12-18)
 
 **Reported.** Typed characters show up in chat after a long delay, and nothing shows that chat is open until the first
@@ -1273,3 +1331,90 @@ character.
 
 **Not yet verified.** Typing faster than the test hook's 60 ms per character, and the label in the online lobby and in
 split screen.
+
+## Pass 39: right-stick camera, Off / Hybrid / Manual (2026-12-18)
+
+**Goal.** Analog camera control from the right stick, as an option (default off). Decided with the user:
+- Off, Hybrid and Manual modes.
+- Yaw only for now (no tilt).
+- Mouselook later, on the same hook.
+
+**Findings.**
+- The stock Xbox game reads nothing from the right stick in the field. Holding it in Pioneer 2 changed neither the
+  camera nor the player.
+- The field camera is `TCameraFollow`. Its `run_task` is `0xB9BC0` (ecx = camera), reached through the vtable and
+  directly from the camera that extends it (`0xB5040`). Layout:
+
+  | Offset | Field |
+  |---|---|
+  | +0x1C | actor (`TObjPlayer`) |
+  | +0x24 | state (1 = following) |
+  | +0x30 | yaw (s32; only the low 16 bits count, and the game stores e.g. 81920) |
+  | +0x58 | eye rate |
+  | +0xF4 | idle frames |
+  | +0xF8 | motion state |
+  | +0xFC | follow flags |
+  | +0x100, +0x104 | reset/recenter requests |
+  | +0x10C | target yaw |
+
+- In the following state, `run_task`:
+  - snaps the yaw to the actor's facing (+0x60) + 0x8000 on the camera-reset button;
+  - leaves the yaw alone while a target is near or the actor is frozen (actor +0x30 bits 0x100000 / 0x20);
+  - otherwise calls `update_follow_motion_state` (`0xBA7B0`, esi = camera), which eases the yaw toward the target
+    yaw (behind the actor) while it moves, through `approach_camera_angle` `0xB8F20` at rate 5, or 2 when far;
+  - then places the eye (`0xBA750`) and the target (`0xB9F10`).
+- The player's pad context index is at player +0x3D4, and controls are locked while player +0x338 bit 0x100 is set.
+- The 250-frame idle swing-back (motion state 2) is dead code. Nothing counts the idle frames up: it stayed 0
+  throughout a run, and the GC decomp only ever sets it to 0.
+
+**Fix.** `src/analog_camera.c`/`.h`, with `_gen` wrappers for both functions in `recomp_manual.c` (recompile).
+- Before `run_task`, in the following state and with the player's controls not locked, the yaw turns by the right
+  stick's x. It uses the same round dead zone as analog movement (`analog_move_right_x`; the pad read wrapper now
+  also records the right stick), at up to 4° a frame (120°/s). Right looks right, the opposite of the GC debug
+  camera's sign.
+- After `update_follow_motion_state`, under manual control, the yaw it eased is put back:
+  - Manual: always.
+  - Hybrid: once the stick has turned the camera. A yaw change inside `run_task` other than the stick's (the reset
+    button) hands it back to PSO's follow; so would the swing-back, were it live.
+- Setting `[Input] RightStickCamera` = off / hybrid / manual (`RECOMP_RIGHT_STICK_CAMERA`), followed live. The
+  Enhanced preset sets hybrid; Pure sets off.
+
+**Verification.** Headless and muted, isolated `testsave` copy, `Nort` in offline Pioneer 2. The view's yaw and
+Nort's position were read around each input:
+
+| Step | Off | Hybrid | Manual |
+|---|---|---|---|
+| Right stick held 1 s | no change | turns ~110° | turns ~113° |
+| Then run forward | — | follows the new view | follows the new view |
+| Run right after the reset button | camera follows | camera follows (PSO has it back) | camera stays |
+| Run right after turning again | — | camera stays | — |
+
+- "Up" after turning right ran toward the old camera-right (right looks right).
+- No `[ICALL] Failed` lines or crashes.
+
+**Not yet verified.** A real controller, the controls-locked gate with a menu open, split screen (each view's camera
+turns from its own player's pad), Lab/Ep II areas, and boss arenas with their own cameras (other camera modes don't
+go through this hook).
+
+**Hybrid revised, and mouselook (2026-12-18).** User request: Hybrid should follow again once the player moves,
+not wait for the reset trigger. Mouselook was approved too.
+- Hybrid now undoes the follow's change only on a frame the stick (or mouse) turned the camera (`s_turned`). The
+  follow only eases while the player moves, so a turned camera stays put while they stand and swings back behind
+  them once they move. The per-camera table and the reset detection are gone, and so is the `run_task` after-hook.
+- Mouselook, `[Input] MouseCamera` = off / slow / medium / fast (0.04 / 0.08 / 0.15° per mouse count, halved after the user found the first speeds too fast;
+  `RECOMP_MOUSE_CAMERA`). It is not in the presets: it is a choice of control, like the keyboard.
+  - `host_win32.c` registers raw mouse input. While the window is in front and no screen is up, it holds the cursor
+    hidden at the window's centre (`ClipCursor`, `WM_SETCURSOR`). Esc (the settings screen, through
+    `block_input`) or losing focus lets it go; moving the mouse over the window takes it back.
+  - `WM_INPUT` x movement becomes yaw units, keeping the fraction, and goes to `analog_camera_mouse`.
+  - `analog_camera.c` takes it in `run_task` for the camera of the player on pad context 0. It is dropped while
+    controls are locked, so a menu doesn't save up a turn. It follows the stick setting's mode; with the stick off
+    it acts as Hybrid.
+
+**Verification (headless, the view's yaw).** Turned about 80° right, stood 3 s, then ran right 1.5 s:
+- Off: no turn; the camera swung 130° as Nort ran.
+- Hybrid: it held while standing, then swung 71° as Nort ran.
+- Manual: it held while standing, and moved only 13° while running. The view yaw includes the look point, which
+  leads the player.
+
+Mouselook can't run headless (there is no window or mouse there). The user tested it on hardware (2026-12-18): it works after halving the speeds, in a window too, and Alt+Tab lets the mouse go and takes it back cleanly. The keyboard typing changes and analog movement were also confirmed working.

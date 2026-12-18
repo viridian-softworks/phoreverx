@@ -69,7 +69,9 @@ Both can be rebound in Settings > Controls.
 Settings are kept in `pso.ini` in the game folder (the working directory), written on the first run. Delete it to get
 the defaults back. Each setting is described in the file. They include fullscreen, window scale
 (640 x 480 up to 5120 x 3840), VSync, smooth or sharp scaling, anisotropic filtering, keyboard
-input and rumble.
+input, rumble, analog movement (any direction, and walking at a light tilt, as on the GameCube) and a
+right-stick camera (Hybrid holds where you turn it until you move; Manual never follows), and mouselook. The Preset row at
+the top switches the enhancements together: Pure is as on the Xbox, Enhanced turns them all on.
 `[Online] Server` is the server ONLINE GAME connects to (`host` or `host:port`).
 
 Saves go to `%LOCALAPPDATA%\xboxrecomp`.

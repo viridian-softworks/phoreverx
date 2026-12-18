@@ -155,6 +155,12 @@ Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; 
   Pioneer 2 and character name. Still to check: team name/password, Guild Card text, a windowed session. Tab is
   a second default Start key, for where Enter opens chat. Pass 38: 45 ms per key instead of ~110 ms, and a
   "Say:" label over the chat text while typing.
+- Analog movement (pass 37), optional and off by default: the angle and strength come from the raw stick
+  with a round dead zone, instead of the Xbox's 50% dead zone per axis (which snaps near up, down, left and right
+  and can't walk). Settings presets Pure / Enhanced; more can be added, such as graphics only, gameplay only or
+  newserv-safe.
+- Right-stick camera (pass 39), optional: Off / Hybrid / Manual, yaw only. Mouselook (MouseCamera) confirmed by the user;
+  tilt later if wanted.
 - Gamertags (decided 2026-12-15, built on branch `gamertags`): Play asks for one when there are none;
   Settings > Gamertags creates and deletes them (not in the game: PSO reads them as it runs). At most 4, as
   PSO's system file keeps 4 accounts. Each gets a random XUID (`0x0009` + 48 random bits), never changed:

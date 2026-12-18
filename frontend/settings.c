@@ -49,7 +49,32 @@ static const SettingChoice s_aniso[] = {
     { "1", "Off" }, { "2", "2x" }, { "4", "4x" }, { "8", "8x" }, { "16", "16x" }, { 0 }
 };
 
+/* Each preset is a choice of SET_PRESET, and a column of s_preset_values. */
+static const SettingChoice s_cameras[] = { { "off", "Off" }, { "hybrid", "Hybrid" }, { "manual", "Manual" }, { 0 } };
+
+static const SettingChoice s_mouse_speeds[] = {
+    { "off", "Off" }, { "slow", "Slow" }, { "medium", "Medium" }, { "fast", "Fast" }, { 0 }
+};
+
+static const SettingChoice s_presets[] = { { "pure", "Pure (Original)" }, { "enhanced", "Enhanced" }, { 0 } };
+#define PRESET_COUNT 2
+static const struct {
+    int setting;
+    const char *value[PRESET_COUNT];
+} s_preset_values[] = {
+    { SET_ASPECT_RATIO,   { "4:3", "window" } },
+    { SET_INTERNAL_SCALE, { "1", "window" } },
+    { SET_FRAME_RATE,     { "30", "monitor" } },
+    { SET_ANISOTROPY,     { "1", "16" } },
+    { SET_ANALOG_MOVE,    { "0", "1" } },
+    { SET_ANALOG_CAMERA,  { "off", "hybrid" } },
+};
+#define PRESET_VALUES (int)(sizeof s_preset_values / sizeof s_preset_values[0])
+
 const Setting g_settings[SETTING_COUNT] = {
+    [SET_PRESET] = { "Enhancements", NULL, NULL, "custom", "Preset",
+        "Pure is exactly as on the Xbox. Enhanced turns on widescreen, a sharper picture, smooth motion "
+        "analog movement and the right stick camera. Changing one of those makes it Custom.", 0, s_presets },
     [SET_FULLSCREEN] = { "Display", "Fullscreen", "RECOMP_FULLSCREEN", "0", "Fullscreen",
         "F11 and Alt+Enter switch too.", 0, s_off_on },
     [SET_WINDOW_SCALE] = { "Display", "WindowScale", "RECOMP_WINDOW_SCALE", "2", "Window size",
@@ -72,6 +97,15 @@ const Setting g_settings[SETTING_COUNT] = {
         "Lets the keyboard play as controller 1.", 0, s_off_on },
     [SET_RUMBLE] = { "Input", "Rumble", "RECOMP_RUMBLE", "1", "Rumble",
         "Lets the game shake the controller.", 1, s_off_on },
+    [SET_ANALOG_MOVE] = { "Input", "AnalogMovement", "RECOMP_ANALOG_MOVEMENT", "0", "Analog movement",
+        "Moves the way the stick points and walks at a light tilt, as on the GameCube. "
+        "Off is as on the Xbox, which keeps to up, down, left or right near them.", 0, s_off_on },
+    [SET_ANALOG_CAMERA] = { "Input", "RightStickCamera", "RECOMP_RIGHT_STICK_CAMERA", "off", "Right stick camera",
+        "Turns the camera. Hybrid: it stays where you turn it until you move, then follows you again. "
+        "Manual: it never follows; it moves only when you turn or reset it. Off is as on the Xbox.", 0, s_cameras },
+    [SET_MOUSE_CAMERA] = { "Input", "MouseCamera", "RECOMP_MOUSE_CAMERA", "off", "Mouse camera",
+        "Turns the camera with the mouse, which the game keeps hidden in its window until Esc or another "
+        "window. Follows the right stick camera's Manual; otherwise as Hybrid.", 0, s_mouse_speeds },
 };
 
 static char s_value[SETTING_COUNT][32];     /* empty: the default */
@@ -90,8 +124,26 @@ static int server_read(const char *section, const char *key, const char *value)
     s_server_read = 1;
     return 1;
 }
+
+/* The preset every one of its settings matches, or "Custom". */
+static const char *preset_now(void)
+{
+    int p, i;
+
+    for (p = 0; p < PRESET_COUNT; p++) {
+        for (i = 0; i < PRESET_VALUES; i++)
+            if (!ini_same(setting_value(s_preset_values[i].setting), s_preset_values[i].value[p]))
+                break;
+        if (i == PRESET_VALUES)
+            return s_presets[p].value;
+    }
+    return "Custom";
+}
+
 const char *setting_value(int i)
 {
+    if (i == SET_PRESET)
+        return preset_now();
     return *s_value[i] ? s_value[i] : g_settings[i].def;
 }
 
@@ -99,8 +151,11 @@ static int save(int i)
 {
     const SettingChoice *c;
     char comment[400];
-    int n = snprintf(comment, sizeof comment, "%s\n", g_settings[i].help);
+    int n;
 
+    if (!g_settings[i].key)
+        return 1;
+    n = snprintf(comment, sizeof comment, "%s\n", g_settings[i].help);
     for (c = g_settings[i].choices; c->value; c++)
         n += snprintf(comment + n, sizeof comment - n, "%s%s = %s",
                       c == g_settings[i].choices ? "" : ", ", c->value, c->name);
@@ -115,7 +170,7 @@ static void read_entry(const char *section, const char *key, const char *value)
         server_read(section, key, value))
         return;
     for (i = 0; i < SETTING_COUNT; i++)
-        if (ini_same(section, g_settings[i].section) && ini_same(key, g_settings[i].key)) {
+        if (g_settings[i].key && ini_same(section, g_settings[i].section) && ini_same(key, g_settings[i].key)) {
             if (!getenv(g_settings[i].env))
                 snprintf(s_value[i], sizeof s_value[i], "%s", value);
             return;
@@ -139,7 +194,7 @@ void settings_load(void)
                   "The PSO server ONLINE GAME connects to: host or host:port (port 9500 if left out).");
     }
     for (i = 0; i < SETTING_COUNT; i++) {
-        const char *e = getenv(g_settings[i].env);
+        const char *e = g_settings[i].env ? getenv(g_settings[i].env) : NULL;
         if (e)
             snprintf(s_value[i], sizeof s_value[i], "%s", e);
     }
@@ -150,7 +205,8 @@ void settings_export(void)
 {
     int i;
     for (i = 0; i < SETTING_COUNT; i++)
-        _putenv_s(g_settings[i].env, setting_value(i));
+        if (g_settings[i].env)
+            _putenv_s(g_settings[i].env, setting_value(i));
     if (!s_server_given && *s_server)
         _putenv_s(SERVER_ENV, s_server);
     gamertags_export();
@@ -158,6 +214,14 @@ void settings_export(void)
 
 int setting_change(int setting, const char *value)
 {
+    if (setting == SET_PRESET) {
+        int p, i, saved = 1;
+        for (p = 0; p < PRESET_COUNT; p++)
+            if (ini_same(value, s_presets[p].value))
+                for (i = 0; i < PRESET_VALUES; i++)
+                    saved &= setting_change(s_preset_values[i].setting, s_preset_values[i].value[p]);
+        return saved;
+    }
     snprintf(s_value[setting], sizeof s_value[setting], "%s", value);
     return save(setting);
 }

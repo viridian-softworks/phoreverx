@@ -55,6 +55,8 @@ set(GAME_SOURCES
     src/guest_frame.c
     src/recomp_manual.c
     src/text_input.c
+    src/analog_move.c
+    src/analog_camera.c
     src/xonline_shim.c
     src/xnet_shim.c
     src/host_net_win32.c     # host sockets; a POSIX host_net goes beside it

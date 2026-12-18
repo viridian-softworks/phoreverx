@@ -30,6 +30,8 @@
 #include "gen/recomp_types.h"
 #include "guest_frame.h"
 #include "text_input.h"
+#include "analog_move.h"
+#include "analog_camera.h"
 
 /* ── ICALL trace ring buffer ───────────────────────────────── */
 
@@ -209,6 +211,49 @@ void sub_00341A70(void) { cri_acquire("ADXF_GetStat"); sub_00341A70_gen(); cri_r
  * read first, the status is "done", which the caller takes for the whole index:
  * it stops asking, the loader stays busy, and every later archive fails to open. */
 void sub_00341E30(void) { cri_acquire("ADXF_GetPtStat"); sub_00341E30_gen(); cri_release(); }
+
+/* ── Analog movement (analog_move.c) ───────────────────────── */
+
+extern void sub_003FCB0A_gen(void);
+extern void sub_002D9800_gen(void);
+
+/* XInputGetState(handle, state), called only by the pad read 0x00308D70, which
+ * keeps the sticks only after zeroing each axis under half tilt. */
+void sub_003FCB0A(void)
+{
+    const uint32_t handle = MEM32(g_esp + 4), state = MEM32(g_esp + 8);
+    sub_003FCB0A_gen();
+    analog_move_read(handle, state, g_eax);
+}
+
+/* update_controllers: each port's sticks to its angle and strength. */
+void sub_002D9800(void)
+{
+    analog_move_before_update();
+    sub_002D9800_gen();
+    analog_move_after_update();
+}
+
+/* ── Right-stick camera (analog_camera.c) ──────────────────── */
+
+extern void sub_000B9BC0_gen(void);
+extern void sub_000BA7B0_gen(void);
+
+/* TCameraFollow::run_task (ecx = camera): through the vtable, and directly from
+ * the camera that extends it (0x000B5040). */
+void sub_000B9BC0(void)
+{
+    analog_camera_before_run(g_ecx);
+    sub_000B9BC0_gen();
+}
+
+/* TCameraFollow::update_follow_motion_state (esi = camera). */
+void sub_000BA7B0(void)
+{
+    const uint32_t camera = g_esi, yaw = MEM32(camera + 0x30);
+    sub_000BA7B0_gen();
+    analog_camera_after_follow(camera, yaw);
+}
 
 /* ── USB pad transfer wait ─────────────────────────────────── */
 

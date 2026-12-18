@@ -26,6 +26,8 @@
 #include "guest_frame.h"
 #include "host.h"
 #include "text_input.h"
+#include "analog_move.h"
+#include "analog_camera.h"
 
 /* Request discrete high-performance GPU on Optimus / PowerXpress laptops. */
 __declspec(dllexport) DWORD NvOptimusEnablement = 0x00000001;
@@ -384,6 +386,80 @@ static DWORD WINAPI headless_type_thread(LPVOID param)
     return 0;
 }
 
+/* A screen has the input: the game sees pads nobody touches. */
+static volatile LONG s_blocked;
+
+/* Mouselook ([Input] MouseCamera): while the game window is in front and no
+ * screen is up, the cursor is hidden and held in the middle of the window, and
+ * the mouse's raw movement turns the camera (analog_camera.c). Esc (the
+ * settings screen) or another window lets the mouse go; moving it over the
+ * window takes it back. */
+static int s_mouse_held;
+static double s_mouse_rest;             /* the turn not yet passed on, under a yaw unit */
+
+static double mouse_speed(void)         /* yaw units a count, 0: off */
+{
+    const char *v = setting_value(SET_MOUSE_CAMERA);
+    const double degrees = (*v | 32) == 's' ? 0.04 : (*v | 32) == 'm' ? 0.08 : (*v | 32) == 'f' ? 0.15 : 0.0;
+    return degrees * 65536.0 / 360.0;
+}
+
+static void mouse_clip(HWND h)
+{
+    RECT r;
+    POINT c;
+
+    GetClientRect(h, &r);
+    c.x = (r.left + r.right) / 2;
+    c.y = (r.top + r.bottom) / 2;
+    ClientToScreen(h, &c);
+    r.left = c.x; r.top = c.y; r.right = c.x + 1; r.bottom = c.y + 1;
+    ClipCursor(&r);
+}
+
+static void mouse_release(void)
+{
+    if (s_mouse_held) {
+        s_mouse_held = 0;
+        ClipCursor(NULL);
+    }
+}
+
+/* Hold the mouse if mouselook is on and the game has the window. */
+static void mouse_take(HWND h)
+{
+    static int registered;
+
+    if (s_mouse_held || s_blocked || mouse_speed() == 0.0 || GetForegroundWindow() != h)
+        return;
+    if (!registered) {
+        RAWINPUTDEVICE mouse = { 0x01, 0x02, 0, h };     /* generic desktop, mouse */
+        registered = RegisterRawInputDevices(&mouse, 1, sizeof mouse);
+        if (!registered)
+            return;
+    }
+    s_mouse_held = 1;
+    s_mouse_rest = 0.0;
+    mouse_clip(h);
+}
+
+static void mouse_moved(HRAWINPUT input)
+{
+    RAWINPUT raw;
+    UINT size = sizeof raw;
+    double turn;
+    int32_t whole;
+
+    if (!s_mouse_held || GetRawInputData(input, RID_INPUT, &raw, &size, sizeof raw.header) == (UINT)-1
+            || raw.header.dwType != RIM_TYPEMOUSE || (raw.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE))
+        return;
+    turn = raw.data.mouse.lLastX * mouse_speed() + s_mouse_rest;
+    whole = (int32_t)turn;
+    s_mouse_rest = turn - whole;
+    if (whole)
+        analog_camera_mouse(whole);
+}
+
 /* Keys and mouse buttons go in the SDK's key table, which its keyboard pad
  * reads, the way its own window (fb_present.c) puts them there. */
 static int game_input(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *result)
@@ -393,6 +469,30 @@ static int game_input(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *result)
     if (typing_input(m, w, l))
         return 1;
     switch (m) {
+    case WM_INPUT:
+        mouse_moved((HRAWINPUT)l);
+        return 0;                       /* DefWindowProc cleans up after it */
+
+    case WM_MOUSEMOVE:
+        mouse_take(h);
+        if (s_mouse_held && mouse_speed() == 0.0)
+            mouse_release();            /* turned off in the settings */
+        return 0;
+
+    case WM_SETCURSOR:
+        if (s_mouse_held && LOWORD(l) == HTCLIENT) {
+            SetCursor(NULL);
+            *result = TRUE;
+            return 1;
+        }
+        return 0;
+
+    case WM_SIZE:
+    case WM_MOVE:
+        if (s_mouse_held)
+            mouse_clip(h);
+        return 0;
+
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
         /* Down already: either in the table, or pressed in the settings
@@ -437,13 +537,17 @@ static int game_input(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *result)
 
     case WM_KILLFOCUS:                  /* or a held key stays held for ever */
         xbox_InputKeysClear();
+        mouse_release();
         return 1;
     }
     return 0;
 }
 
-/* A screen has the input: the game sees pads nobody touches. */
-static volatile LONG s_blocked;
+static int camera_mode(void)
+{
+    const char *v = setting_value(SET_ANALOG_CAMERA);
+    return (*v | 32) == 'h' ? ANALOG_CAMERA_HYBRID : (*v | 32) == 'm' ? ANALOG_CAMERA_MANUAL : ANALOG_CAMERA_OFF;
+}
 
 static SHORT stick(int v)
 {
@@ -463,6 +567,8 @@ static DWORD read_pad(DWORD port, XBOX_INPUT_STATE *state)
     int in[CONTROL_COUNT] = { 0 }, c;
     const DWORD result = XInputGetState(port, &xi);
 
+    analog_move_enable(*setting_value(SET_ANALOG_MOVE) != '0');     /* as the settings change */
+    analog_camera_mode(camera_mode());
     memset(state, 0, sizeof *state);
     state->dwPacketNumber = ++packet;
     if (result == ERROR_SUCCESS) {
@@ -501,6 +607,8 @@ static void block_input(int on)
 {
     InterlockedExchange(&s_blocked, on);
     xbox_InputKeysClear();
+    if (on)
+        mouse_release();
     ReleaseCapture();
 }
 
@@ -626,6 +734,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
     settings_load();
     settings_export();
+    analog_move_enable(*setting_value(SET_ANALOG_MOVE) != '0');     /* read_pad follows changes */
+    analog_camera_mode(camera_mode());
     pso_set_defaults();
     {
         extern void (*g_xbox_path_hook)(const char *xbox_path);

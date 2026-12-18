@@ -2837,10 +2837,91 @@ index 94c6b17..21578c4 100644
          const char *hcspec = getenv("RECOMP_USB_HC");
          const char *ndpspec = getenv("RECOMP_USB_NDP");
 diff --git a/src/usb/usb_gamepad.c b/src/usb/usb_gamepad.c
-index 1374888..f4aa4ef 100644
+index 1374888..4571c39 100644
 --- a/src/usb/usb_gamepad.c
 +++ b/src/usb/usb_gamepad.c
-@@ -803,6 +803,13 @@ static void pad_movie_apply(int pad, uint8_t *out)
+@@ -18,6 +18,7 @@
+ 
+ #include <string.h>
+ #include <ctype.h>
++#include <math.h>
+ 
+ /* ---- descriptors ------------------------------------------------------- */
+ 
+@@ -294,7 +295,9 @@ static uint8_t synthetic_buttons(void)
+  *
+  * Buttons: up down left right start back lthumb rthumb (the digital byte),
+  * a b x y black white lt rt (the analog bytes, reported fully pressed), and
+- * lleft lright lup ldown / rleft rright rup rdown (a stick at full throw).
++ * lleft lright lup ldown / rleft rright rup rdown (a stick at full throw), and
++ * l<degrees>@<percent> / r<degrees>@<percent> (a stick at any angle, clockwise
++ * from up, and throw: l40@100, r270@50).
+  * Every entry is printed as it fires, so a run log says what was pressed when.
+  *
+  * RECOMP_PAD_LIVE=<file> is the same thing driven while the title runs: each
+@@ -315,6 +318,8 @@ typedef struct {
+     uint8_t pad;             /* which controller: "p2-a" is pad 1 */
+     uint8_t stick;           /* full deflection: 1 L-left 2 L-right 4 L-up
+                                 8 L-down, then the same four for the right */
++    uint8_t axes;            /* bit n: axis[n] is set, LX LY RX RY */
++    int16_t axis[4];
+     int announced;
+ } PadStep;
+ 
+@@ -331,7 +336,7 @@ static int same_word(const char *a, const char *b, size_t n)
+ }
+ 
+ static int pad_button_bits(const char *name, size_t n, uint8_t *dig,
+-                           uint8_t *ana, uint8_t *stick)
++                           uint8_t *ana, uint8_t *stick, PadStep *st)
+ {
+     /* Stick directions, for screens and games that read the stick and
+      * ignore the d-pad: Burnout 3 steers and picks map locations with it. */
+@@ -347,6 +352,19 @@ static int pad_button_bits(const char *name, size_t n, uint8_t *dig,
+         {"black", 0, 0x10}, {"white", 0, 0x20}, {"lt", 0, 0x40}, {"rt", 0, 0x80},
+     };
+     size_t i;
++    if (n > 1 && (name[0] == 'l' || name[0] == 'r') && isdigit((unsigned char)name[1])) {
++        char *end;
++        const double deg = strtod(name + 1, &end);
++        const double pct = *end == '@' ? strtod(end + 1, &end) : 100.0;
++        const double rad = deg * 3.14159265358979323846 / 180.0;
++        const int first = name[0] == 'l' ? 0 : 2;
++        if ((size_t)(end - name) != n)
++            return 0;
++        st->axis[first] = (int16_t)lrint(32767.0 * pct / 100.0 * sin(rad));
++        st->axis[first + 1] = (int16_t)lrint(32767.0 * pct / 100.0 * cos(rad));
++        st->axes |= (uint8_t)(3u << first);
++        return 1;
++    }
+     for (i = 0; i < sizeof sk / sizeof sk[0]; i++) {
+         if (strlen(sk[i].name) == n && same_word(sk[i].name, name, n)) {
+             *stick |= sk[i].bit;
+@@ -392,7 +410,7 @@ static void pad_script_parse(const char *text)
+         }
+         for (;;) {
+             size_t n = strcspn(b, "+:,\r\n ");
+-            if (!pad_button_bits(b, n, &st.digital, &st.analog, &st.stick))
++            if (!pad_button_bits(b, n, &st.digital, &st.analog, &st.stick, &st))
+                 fprintf(stderr, "  PAD: unknown button \"%.*s\"\n", (int)n, b);
+             b += n;
+             if (*b != '+')
+@@ -553,6 +571,14 @@ static void pad_script_apply(int pad, uint8_t *out)
+             if (st->stick & 0x80) ax[3] = (int16_t)-full;
+             memcpy(&out[12], ax, sizeof ax);
+         }
++        if (st->axes) {
++            int16_t ax[4];
++            memcpy(ax, &out[12], sizeof ax);
++            for (j = 0; j < 4; j++)
++                if (st->axes & (1u << j))
++                    ax[j] = st->axis[j];
++            memcpy(&out[12], ax, sizeof ax);
++        }
+     }
+ }
+ 
+@@ -803,6 +829,13 @@ static void pad_movie_apply(int pad, uint8_t *out)
      }
  }
  
@@ -2854,7 +2935,7 @@ index 1374888..f4aa4ef 100644
  int usb_gamepad_report(int pad, uint8_t *out, int max)
  {
      XBOX_INPUT_STATE state;
-@@ -855,7 +862,7 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
+@@ -855,7 +888,7 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
      /* The synthetic press and the host pad drive pad n from host pad n. */
      if (pad != 0)
          synth = 0;
