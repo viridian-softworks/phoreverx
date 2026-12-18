@@ -142,7 +142,9 @@ Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; 
 - [ ] Offline split-screen multiplayer, up to 4 players
 
 ### Near
-- Online play through newserv (notes below)
+- Online play through newserv (notes below). Logon, Ship Select and the lobby work against a local newserv
+  (pass 35), including two clients in one team in the Forest. The server is `[Online] Server` in `pso.ini`
+  (`PSO_SERVER` overrides it); not on the settings screen yet.
 - [x] High resolution (pass 29)
 - [x] Widescreen (pass 30)
 - [x] Renderer overhead: specialized combiner shaders, state caching, zero-copy present, FPS counter (pass 31)
@@ -385,10 +387,194 @@ functions (`socket`/`connect`/`send`/`recv`, `XNetGetTitleXnAddr`, …) and forw
 real Winsock. Fake the `XOnline*` sign-in with a made-up gamertag, user ID and XNADDR (the
 Xbox network address). Don't emulate the NIC: XNet's encrypted secure sockets only work with
 Insignia.
+Local dev server (set up 2026-12-17): newserv's prebuilt Windows release `v2026-12-10` (build `8de7553e`), from
+`release.zip` on its GitHub releases page, unpacked to `private\newserv\` (gitignored; the macOS binary and the
+`__MACOSX` folder are left out). `system\config.default.json` is the stock config. `system\config.json` changes:
+`ServerName` `phorever-dev`, `LocalAddress` and `ExternalAddress` `127.0.0.1`, `DNSServerPort` 0, the
+`PortConfiguration` entries trimmed to `"xb": [["127.0.0.1", 9500], "xb", "game_server"]`, and `IPStackListen`,
+`PPPStackListen` and `PPPRawListen` set to `[]`. With only loopback listeners, Windows Firewall never prompts and nothing
+is reachable from the LAN. Run it from `private\newserv\` (`.\newserv-windows.exe`): in a terminal it opens its
+interactive shell (`help` lists the commands). On Windows, a NUL stdin counts as a terminal, so the shell starts, reads
+EOF and shuts the server down. For a headless run, give it a pipe (`sleep N | ./newserv-windows.exe` in Git Bash). The
+shell doesn't run, and the server keeps running after the pipe closes, so stop it by its PID. Checked: it logs
+`Listening on 127.0.0.1:9500 as TG-9500-XB_V3-xb-game_server`, and a TCP connect gets the 256-byte `17` server init
+(the "DreamCast Port Map. Copyright SEGA" banner, then the encryption keys). PSO connects to `[Online] Server` in
+`pso.ini` (default `127.0.0.1:9500`, written on first run; `PSO_SERVER` in the environment wins).
+How PSO finds its server (found 2026-12-17, static analysis of `default.xbe`): through the Xbox Live logon's service
+list, not DNS or matchmaking.
+1. `0x29E410` fills the service ID array at `0x633CD4` with `{9, 6, 8, 0x4D53004A}`. The last ID is PSO's title ID:
+   Sega's game server, run as a Live title service.
+2. `0x29EB6F` calls `XOnlineLogon(users 0x633ADC, services 0x633CD4, 4, event, &task 0x633C5C)` (thunk `0x3CBDA1`).
+3. `0x29EDB9` (one ID at a time) and `0x29F1BC` call `XOnlineGetServiceInfo(id, out)` (thunk `0x3CBDC6`). Its results
+   are 12-byte records at `0x633C94` (`XONLINE_SERVICE_INFO`: `+0` ID, `+4` IN_ADDR, `+8` WORD port). The title
+   service is entry 3: IP at `0x633CBC`, port at `0x633CC0`. The error codes it checks are `0x80151100`-`0x80151102`
+   and `0x80150007`.
+4. `0x2BCDC9` formats that IP with `"%d.%d.%d.%d"` into `0x735AA8` and passes it and the port to `0x2DCA70` ->
+   `0x2AD270`. A name that starts with a digit is parsed as a dotted IP into the connection's `+0x1C`; any other name
+   goes to `XNetDnsLookup` (via `0x302280`). Then PSO's socket wrapper (`0x301E10`) runs `socket(2,1,0)` + `connect`.
+   The server connection has no `XNetXnAddrToInAddr` step, because a Live service's IN_ADDR is used directly.
+   The `.rdata` names `game01.st-pso.games.sega.net` (`0x43302C`) and `sg107634.sonicteam.com` (`0x433014`) have no
+   code references by address; they're likely dev leftovers.
+So for newserv, an `XOnlineGetServiceInfo` replacement that returns newserv's IP and port for `0x4D53004A`, plus XNet
+sockets forwarded to Winsock, should be enough to reach its login.
+The other XNet/XOnline state PSO keeps: it loops on `XNetGetTitleXnAddr(0x633C18)` (`0x29EEAA`) until the address is
+ready, then copies the 0x24-byte XNADDR to `0x633BA8`. It registers a fixed key with `XNetRegisterKey(0x633B68,
+0x633BF8)` (`0x2A0230`): XNKID and XNKEY are copied from `.data` `0x547B68` (24 bytes), with `0x80` OR'd into the
+XNKID's first byte. `XNetUnregisterKey` is at `0x29F2AE`. `XNetXnAddrToInAddr(xnaddr, 0x633B68, out)` (`0x29F5F0`,
+which logs `"XnAddrToInaddr (...)"`) appears only on the per-player path (`0x2C23E9`/`0x2C2536`, player slots at
+`0x726980` + 0x4C each). That path also opens UDP `socket(2,2,0xFE)`, IPPROTO_VDP, so it's probably peer-to-peer voice
+chat. It's out of scope for reaching newserv.
+
+XNet API in the XBE. Each export is a thunk in the `XNET` section (`0x3E4D20`): `mov ecx,[0x599FEC]` (the XNet socket
+object), then a jump into a method, which returns `0x276D` (`WSANOTINITIALISED`) if XNet isn't started. Names come
+from the arguments at PSO's call sites; every address is already a generated `sub_` function, so each can be
+replaced through `manual_functions.json`. PSO's socket wrapper is `0x3013A0`-`0x302450`, with a 16-entry socket
+table at `0x58A3A8` (0x30 bytes each).
+
+| Address | Function | PSO call sites / evidence |
+|---|---|---|
+| `0x3E5142` | `XNetStartup(params)` | `0x3013DD`, params size 0x0C |
+| `0x3E5159` | `WSAStartup(0x202, &wsa)` | `0x3013F0` |
+| `0x3E5247` | `XNetCleanup` | `0x30146E` |
+| `0x3E5254` | `WSACleanup` | `0x301469` |
+| `0x3E4E1C` | `socket(af, type, proto)` | TCP `(2,1,0)` `0x301DF2`; UDP `(2,2,0)` `0x301F2F`; VDP `(2,2,0xFE)` `0x302033` |
+| `0x3E4E27` | `closesocket(s)` | `0x301EAF`, `0x302103`, `0x30216B` |
+| `0x3E4E32` | `shutdown(s, how)` | how 1 then 2, `0x302151`/`0x30215C` |
+| `0x3E4E48` | `setsockopt(s, SOL_SOCKET, SO_SNDBUF, ...)` | `0x301DA2`; real thunk at `0x3E4E4C` |
+| `0x3E4E57` | `getsockopt(s, SOL_SOCKET, SO_RCVBUF, &v, &len)` | `0x301D33`; real thunk at `0x3E4E5B` |
+| `0x3E4E66` | `bind(s, addr, 16)` | `0x301F86`, `0x30208A` |
+| `0x3E4E71` | `connect(s, addr, 16)` | `0x301E54` |
+| `0x3E4E7C` | `select(n, read 0x58A2A0, write 0x58A198, except 0x58A090, timeout)` | `0x301942`, `0x301989`, `0x3019D9` |
+| `0x3E4EA5` | `recv(s, buf, len, 0)` | `0x301557`, after `__WSAFDIsSet` |
+| `0x3E4EBF` | `recvfrom(s, buf, len, 0, &from, &fromlen)` | `0x3016CF`, `0x30184F` |
+| `0x3E4ECE` | `send(s, buf, len, 0)` | `0x301AB8`, one call per buffer |
+| `0x3E4EE8` | `sendto(s, buf, len, 0, &to, 16)` | `0x301BFF`, `0x301CBF` |
+| `0x3E52E4` | `WSAGetLastError` | 9 sites after failed calls |
+| `0x3E52E9` | `__WSAFDIsSet(s, set)` | `0x301540`, `0x3016A4`, `0x301824` |
+| `0x3E4DEF` | `XNetDnsLookup(host, event, &xndns)` | `0x3022C1` |
+| `0x3E4E06` | `XNetDnsRelease(xndns)` | `0x3022DE` and 3 more |
+| `0x3E4E11` | `XNetGetTitleXnAddr(&xnaddr)` | `0x29EEAA` |
+| `0x3E4DC2` | `XNetRegisterKey(&kid, &key)` | `0x2A0287` |
+| `0x3E4DCD` | `XNetUnregisterKey(&kid)` | `0x29F2AE` |
+| `0x3E4DD8` | `XNetXnAddrToInAddr(&xna, &kid, &ina)` | `0x29F5F8` |
+| `0x3E4F31` | probably `XNetUnregisterInAddr(ina)` | `0x2AD225`, frees the per-player connection's `+0x86C` |
+
+XOnline's own code also calls these thunks to reach the Live servers, so any socket replacement serves XOnline as
+well as PSO.
+
+PSO's Live module (traced 2026-12-17). Everything sits in `0x29C000`-`0x2A1400`; state is in `0x633AC8`-`0x633CE4`.
+- Startup `0x29E350`: `0x29E410` (fills the service IDs), `0x3013A0` (`XNetStartup` + `WSAStartup`),
+  `XOnlineStartup(NULL)`, then a critical section at `0x633C3C`. Shutdown `0x29E3D0`: `XOnlineCleanup`, then
+  `0x301460` (`WSACleanup` + `XNetCleanup`). Networking starts only here, not at boot.
+- Logon `0x29EB00`, called from the connect flow at `0x2D52DD`. It returns 0 on success, 7 for success with a Live
+  message, or an error code that the caller stores in `[0x72573C]+0x24`.
+  1. `XNetGetEthernetLinkStatus` (`0x33BFA0`, in `.text`; it reads the kernel's `PhyGetLinkState`) returns 0 -> result 1.
+     `src/main.c` defaults `RECOMP_ETH_LINK=0`, so today the logon fails here.
+  2. `XOnlineLogon(users 0x633ADC (4 x 0x70; the chosen user is copied from 0x633AF8), services 0x633CD4, 4, NULL,
+     &0x633C5C)` must return `S_OK`. `0x80150008` gives NO MEMORY, `0x80150009` BUSY, `0x80151000` NO CONNECTION.
+  3. Spins (calling `0x16C0F0` once per frame) until `XOnlineTaskContinue(task)` is non-zero. Then
+     `XOnlineLogonTaskGetResults` must return `0x1510F0` (`XONLINE_S_LOGON_CONNECTION_ESTABLISHED`);
+     `0x80151001`-`0x80151006` map to CANNOT ACCESS SERVICE, CONNECTION LOST, KICKED, SERVERS TOO BUSY, UPDATE REQUIRED
+     and INVALID USER.
+  4. `XOnlineGetLogonUsers()`: the first user with a non-zero XUID. Its `+0x6C` HRESULT: 0 means "All Services SUCCESS",
+     `0x1512F0` "User has Message" (result 7), `0x80151200` Account Management (result 8). In its `+0x08` flags,
+     `0x10000` sets bit 1 of `0x633AE8`, and `0x40000` gives result 9.
+  5. `XOnlineGetServiceInfo` for all 4 IDs. `0x80151100` (NOT REQUESTED) and `0x80150007` (INTERNAL ERROR) fail, and so does
+     `0x80151102` (TEMPORARILY UNAVAILABLE). `0x80151101` (NOT AUTHORIZED) on the title service gives result 3, which is
+     probably the Hunter's License purchase path: Live authorized the title service only for subscribers. Any other
+     code passes.
+  6. `0x29FB90` (`XOnlineNotificationSetState`, presence), `0x29F650` (`XOnlineFriendsStartup` + `Enumerate`),
+     `XOnlineMutelistStartup(NULL, &0x633C64)`, `0x29F590` (`XOnlineMutelistGet`). It then spins until the per-frame pump
+     has finished the mute-list task (`0x633BD8` = 0) and closes the mute-list startup task.
+  7. Spins until `XNetGetTitleXnAddr(0x633C18)` is non-zero (not PENDING), copies the XNADDR to `0x633BA8`, then calls
+     `XNetRegisterKey` (`0x2A0230`).
+- After the logon, the connect flow verifies the character name (`0x2A0130`: two wide copies of `char+0x370` ->
+  `0x3CC019`, probably `XOnlineStringVerify`, waiting on the task); a failure gives result 9. Then
+  `0x2BCDC9`/`0x2BCE0A` connects to the title service's IP and port.
+- `0x29EF50` is a shorter logon (logon + title-service info + register key; no friends or mute list) used by the menu
+  module (`0x29C580`, called from the `0x293A30` jump table; probably the Hunter's License/account screens).
+- The per-frame pump `0x29E670` calls `XOnlineTaskContinue` on every open task. Each has a flag and a handle:
+  logon `0x633BCC`/`0x633C5C` (`LogonTaskGetResults` every frame: `0x1510F0` stays connected, `0x80151001`-`5` set
+  the lost/kicked states in `0x633AE4`); `0x633BD0`/`0x633C60` (started by `0x3CBFE9`); `0x633BF0`/`0x633C80` (started by
+  `0x3CBEAA` at `0x2DADB9`); mute list `0x633BD4`/`0x633BD8`; friends `0x633BDC`/`0x633BE0` (on `0x1500F1`,
+  `FriendsGetLatest(user, 100, 0x633C58)`); offering enumerate `0x633BE4`; offering details `0x633BE8`; purchase
+  `0x633BEC`. A task counts as finished when `XOnlineTaskContinue` returns non-zero (`0x1500F1` = `XONLINETASK_S_SUCCESS`
+  is checked explicitly), and PSO then calls `XOnlineTaskClose`. The current user index is `0x633C88`.
+
+XOnline API that PSO calls. Each is a thunk in the `XONLINE` section (`0x3CBD80`): `mov ecx,[0x599FDC]` (the XOnline
+object), then a jump into the method. Names come from the arguments and the debug strings; "Args" is the stdcall
+byte count a replacement must pop (plus 4 for the return address).
+
+| Address | Function | Args |
+|---|---|---|
+| `0x3CC1F9` / `0x3CC2DA` | `XOnlineStartup(NULL)` / `XOnlineCleanup()` | 4 / 0 |
+| `0x3CBD80` / `0x3CBD8B` | `XOnlineTaskContinue(h)` / `XOnlineTaskClose(h)` | 4 / 4 |
+| `0x3CBD96` | `XOnlineGetUsers` (already replaced at its method `0x3CD1C1`) | 8 |
+| `0x3CBDA1` / `0x3CBDB0` | `XOnlineLogon(users, ids, n, event, &task)` / `XOnlineLogonTaskGetResults(task)` | 0x14 / 4 |
+| `0x3CBDBB` | `XOnlineGetLogonUsers()` -> 4 x 0x70 `XONLINE_USER` | 0 |
+| `0x3CBDC6` | `XOnlineGetServiceInfo(id, &info)` | 8 |
+| `0x3CBE86` | `XOnlineNotificationSetState(user, flags, XNKID, cb, pb)` | 0x18 |
+| `0x3CBEB9` | probably `XOnlineNotificationIsPending(user, type)` (result unused) | 8 |
+| `0x3CBF9A` / `0x3CBF8B` | `XOnlineMutelistStartup(event, &task)` / `XOnlineMutelistGet(user, 250, event, &task, buf, &n)` | 8 / 0x18 |
+| `0x3CBFA5`, `0x3CBFC7` | `XOnlineMutelistAdd` / `Remove(user, XUID)` (which is which unchecked) | 0x10 |
+| `0x3CBEC4` / `0x3CBECF` | `XOnlineFriendsStartup(event, &task)` / `XOnlineFriendsEnumerate(user, event, &task)` | 8 / 0xC |
+| `0x3CBEE5` / `0x3CBEDA` | `XOnlineFriendsGetLatest(user, 100, buf)` / `XOnlineFriendsEnumerateFinish(task)` | 0xC / 4 |
+| `0x3CBF80` | `XOnlineFriendsGetAcceptedGameInvite(&inv)`, `S_FALSE` (1) = none | 4 |
+| `0x3CBE70`, `0x3CBE7B` | title ID -> BOOL (`XOnlineTitleIdIsSameTitle`-like) | 4 |
+| `0x3CBEF0` | probably `XOnlineFriendsGetTitleName(titleID, lang, 0x29, buf)` | 0x10 |
+| `0x3CBEFB`, `0x3CBF06`, `0x3CBF28`, `0x3CBF49`, `0x3CBF6A`, `0x3CBF75`, `0x3CBFE9` | friends actions from menus (remove, request, answer, invite, ...), not yet named | 8, 0x10, 0x14, 0x14, 0xC, 0xC, 0x20 |
+| `0x3CBE65` / `0x3CBE4B` / `0x3CBE5A` | `XOnlineOfferingEnumerateMaxSize` / `Enumerate` / `EnumerateGetResults` | 8 / 0x18 / 0x10 |
+| `0x3CBE35` / `0x3CBDFD` / `0x3CBE2A` | `XOnlineOfferingDetailsMaxSize` / `Details` / `DetailsGetResults` | 4 / 0x24 / 8 |
+| `0x3CBE40` / `0x3CBDDC` | `XOnlineOfferingPriceFormat` / `XOnlineOfferingPurchase(user, offerID, event, &task)` | 0x10 / 0x14 |
+| `0x3CC019` | probably `XOnlineStringVerify` (character name, `0x2A0130`) | 0xC |
+| `0x3CBEAA` | unknown; starts the `0x633C80` task from `0x2DADB9` (args `0, 4, &x, 0, &task`) | 0x14 |
+| `0x3CBDD1` | unknown; called with 0 from `0x1F0A1` | 4 |
+
+Peer channels and voice chat (traced 2026-12-17, static analysis; nothing implemented). GameCube PSO has no voice chat,
+so the decomp doesn't cover any of this.
+- When a player joins (`0x2C2380`, per player slot `0x726980` + 0x4C each), PSO makes two direct channels to that
+  player. Both use the address `XNetXnAddrToInAddr` gives for the player's XNADDR (`0x2AD1A0`, which logs
+  `"SetXnaddr error"` on failure), stored big-endian at the channel's `+0x1C`. Ports are `+0x20` local, `+0x22` remote:
+  - `TVdpPacket` (vtable `0x441990`, list `[0x723F60]`): a VDP socket `(2,2,0xFE)` (`0x301FE0`) on UDP port
+    5000 + client ID at each end. Voice only.
+  - Plain UDP (vtable `0x4419B8`, list `[0x723F5C]`): `(2,2,0)` (`0x301EE0`) on port 4000 + client ID. Peer-to-peer game
+    commands.
+- Game commands go through the server or peer-to-peer, by the `disable_udp` byte of the join-game command
+  (`0x2C0660` stores it in `[0x635C20]`). `0x2DD700`: 1 sends through the server, anything else appends to every
+  plain-UDP channel (`0x2D7CD0`). newserv always sends 1, so games go through it (as in the two-client test), and the
+  UDP channels stay unused.
+- Voice is always peer-to-peer. `0x29C3A0` packs the frames waiting in `0x633A7C` (frame size `[0x633A74]`, count
+  `[0x633A78]`) into a `6xB3` subcommand (`B3`, size/4, client ID, u32 byte count, frames). It sends one copy to each
+  voice user in the 12 slots at `0x633A40`, skipping those with `+0x20 & 3` (probably muted). `0x2DDC10` finds the
+  player's `TVdpPacket` (`0x2D7DC0` appends, at most 0x3F4 bytes), and the per-frame flush (`0x2DD8E0` -> `0x2D7E10`)
+  sends it over VDP. Voice never goes to the server, although newserv knows `6xB3` (10-byte frames).
+- Voice state goes through the server: `6xB4` (`B4 02`, client ID, u32), sent with `0x2DD700` from `0x29C347`. The
+  value is 0 when bit 0 of `[0x633AE8]` is set, else the voice user's `+0x28`.
+- Classes by name string: `TVoiceChatManager`, `TVoiceChatUser`, `TVoiceCreation`, `TVdpSocket`. The XBE links the
+  XDK's `XVOICE` library (1.0.4831), so the codec is in the generated code.
+What voice would need:
+- `XNetXnAddrToInAddr` that returns a reachable IP for a player's XNADDR. Our `XNetGetTitleXnAddr` reports 127.0.0.1,
+  which newserv passes on to the others in each player's lobby data. On one PC, answering 127.0.0.1 should be enough
+  (the ports differ by client ID); untested. Across machines each client would report its own LAN or public address, and over the internet UDP
+  5000-5003 must get through NAT (port forwarding, or both ends sending first so the NATs open).
+- VDP sockets as plain UDP, as now. VDP's header (per the XDK, a 2-byte game-data length, unencrypted voice after it) is
+  XNet's own framing; both ends are ours, so it doesn't matter.
+- The Xbox Communicator: the game must see a headset on a controller port, with PC microphone input and earpiece
+  output. That's the bulk of the work. How PSO finds and opens the headset (XPP, `XInputOpen` with the voice device
+  types, DSOUND/XVOICE media objects) isn't traced yet.
+Related risk: server command `B2` (handler `0x2DC980`, table `0x57C660` of command -> handler pairs) runs code the
+server sends and answers with `B3`. newserv uses it for its client patches ("Patches" in its menu). In our build that
+code isn't in the generated set, so it would fail as an `[ICALL]`. Don't use newserv patches until this is handled.
+
 Open questions:
-- Where are XNet's socket functions in the XBE?
-- Does PSO find its server through XOnline matchmaking or a hardcoded hostname?
+- ~~Where are XNet's socket functions in the XBE?~~ See the table above.
+- ~~Does PSO find its server through XOnline matchmaking or a hardcoded hostname?~~ Neither: `XOnlineGetServiceInfo` for
+  its title service, above.
+- ~~What does PSO need from the rest of the logon before it moves on to `XOnlineGetServiceInfo`?~~ See "PSO's Live
+  module" above.
 - ~~Which build is it?~~ US disc `4OED`: its memory allocator addresses match newserv's table.
+- ~~Does voice chat go through newserv?~~ No: voice is peer-to-peer over VDP; only its state (`6xB4`) uses the server.
+  See "Peer channels and voice chat" above.
 - Should the game catch up after a late frame? Today it slows down, as on the console (pass 32). Put off until two
   clients can play through newserv. newserv's source shows no frame-rate check, only a ping after 30 s of silence and
   a disconnect after 60 s, but some commands give durations in frames, so a slow client falls behind the others. If

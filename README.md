@@ -70,6 +70,7 @@ Settings are kept in `pso.ini` in the game folder (the working directory), writt
 the defaults back. Each setting is described in the file. They include fullscreen, window scale
 (640 x 480 up to 5120 x 3840), VSync, smooth or sharp scaling, anisotropic filtering, keyboard
 input and rumble.
+`[Online] Server` is the server ONLINE GAME connects to (`host` or `host:port`).
 
 Saves go to `%LOCALAPPDATA%\xboxrecomp`.
 

@@ -1110,3 +1110,62 @@ matched before it, and the draw must have the same shape and be in reach (`rec_m
   repeated frame whose 67 unpaired draws were all behind the camera.
 
 Not yet confirmed by eye in a visible window.
+
+## Pass 35: online through newserv: faked Xbox Live and XNet sockets (2026-12-17)
+
+**Goal.** Reach a local newserv (`private\newserv\`, loopback only; setup in `notes/plan.md`, "Notes: online via
+newserv") from ONLINE GAME, the first step of online play.
+
+**Cause of the block.** PSO's own Live module (`0x29C000`-`0x2A1400`, traced in plan.md) needs a cable, an Xbox Live logon,
+four authorized services and a title-service address. None of that exists here: `src/main.c` sets `RECOMP_ETH_LINK=0`,
+so `XNetGetEthernetLinkStatus` says "no cable" and the logon stops with NO CONNECTION; past that, the real XOnline would
+need Live's Kerberos servers and XNet's secure gateways.
+
+**Fix.** Replace the API PSO calls instead of PSO's own code (option A, decided with the user 2026-12-17). 67 addresses,
+listed in `config/manual_functions.json`:
+- `src/xonline_shim.c`: the XOnline thunks (`0x3CBD80`-`0x3CC2DA`). The logon succeeds at once
+  (`XONLINE_S_LOGON_CONNECTION_ESTABLISHED`), the logon users are a guest-heap copy of the users PSO passes in, every
+  service is authorized (which also passes the Hunter's License check), and `XOnlineGetServiceInfo` returns the server
+  for the title service `0x4D53004A`. Friends, mute list, offerings and invites are empty. Menu actions needing real Live
+  data (offering details/purchase, friends actions, two unknown tasks, the online-dashboard launch at `0x3CBDD1`) return
+  `E_FAIL` and log `[XO] ... not supported`.
+- `src/xnet_shim.c`: the XNet thunks PSO calls (`0x3E4DC2`-`0x3E5254`) and `XNetGetEthernetLinkStatus` (`0x33BFA0`,
+  now always "link up, 100 Mbps, full duplex"; `RECOMP_ETH_LINK=0` stays, for the real XNet). Startup/cleanup and key
+  registration succeed. `XNetGetTitleXnAddr` reports 127.0.0.1 with the XUID as the account ID (newserv refuses a zero
+  account ID or XUID). The Winsock-style calls go to host sockets; guest sockets are small numbers in a 64-entry table
+  (Xbox SOCKETs and `fd_set` entries are 32-bit), and `select` rewrites the guest sets. VDP sockets are opened as UDP;
+  `XNetXnAddrToInAddr` and `XNetDnsLookup` aren't supported yet (only peer voice and dev hostnames use them).
+- `src/host_net.h` + `src/host_net_win32.c`: the host socket layer, in Winsock numbering, so Linux/Android need only
+  their own implementation. Linked with `ws2_32`.
+- `PSO_SERVER` (`host` or `host:port`, default `127.0.0.1:9500`) picks the server. Now also `[Online] Server` in
+  `pso.ini`; see the end of this pass.
+
+**Verification.** Headless and muted, isolated copy of `private/parity/testsave`, newserv running on 127.0.0.1:9500:
+title -> GAME DATA 1 -> ONLINE GAME -> `Nort` -> Confirm -> agree to the Hunter's License/ESRB notice (it defaults to
+Disagree; Up needs about 5 s on the screen before it registers). The log shows `XOnlineLogon` for the `Test` XUID, the
+title service, `socket(2, 1, 0)` and `connect(127.0.0.1:9500) = 0`. newserv logged `17` -> `DB` -> `9A` -> `9E`, then
+`Login: Account:2FFCBE05 (new) via XB user ID 0000000100090000`, and sent its menu, which PSO showed as Ship Select. Go
+to lobby: newserv logged `Joined lobby 00000001` with Nort's inventory, and the dump shows Nort standing in lobby
+`phorever-dev:01-01`. Only other log line: `[XO] task 0x3CBEAA: not supported`, from `0x2DADB9` on the way in, with no
+visible effect. Offline play wasn't rerun; GAME DATA select and character select behaved as before. Scripting note:
+GAME DATA select takes about 15 s after it appears before it takes input.
+
+**Two clients (2026-12-17).** The user played on one Phorever client (`Test Tag`) and a second, headless client ran
+`Claude` from a copy of the test save on a separate core (`RECOMP_GUEST_CPUS=2`). Both clients saw each other in lobby
+`01-01`. The user made team "skynet" (Episode I, Normal). Claude's client found it in Join a TEAM and joined, then took
+the Forest 1 transporter and arrived next to `Test Tag`. Each client showed the other in its party HUD, and `Test Tag`'s
+level-up to Lv 2 in the Forest showed on Claude's HUD. No crashes or failed calls. Claude's log shows only
+`XNetXnAddrToInAddr: not supported` (twice, at lobby and team join), the VDP socket opened as UDP, and one extra plain
+UDP socket (`socket(2, 2, 0)`, purpose unknown). Peer voice is still not supported.
+
+**Server in `pso.ini` (2026-12-17).** `frontend/settings.c` reads `[Online] Server` and exports it as `PSO_SERVER`
+before the game starts. If the key is missing, the default `127.0.0.1:9500` is appended with a comment, so existing
+`pso.ini` files get it on their next run. A `PSO_SERVER` already in the environment wins, like the `RECOMP_*` settings.
+It's free text, so like the save folder it isn't in `g_settings` and isn't on the settings screen. Verified with two
+headless runs in scratch folders, each with its own copy of `pso.ini` (junctions to `build` and `private`):
+- No `[Online]` section: the section was appended, the rest of the file was byte-identical, and the client reached
+  Ship Select on 127.0.0.1:9500.
+- `Server = 127.0.0.2:9501`: the log showed `server 127.0.0.2:9501` and `connect ... = -1 (error 10061)`, and PSO showed
+  its own "(No.101) Attempt to connect to the server has failed" message, without crashing.
+
+The environment override wasn't run; it's the same `getenv` check as before.

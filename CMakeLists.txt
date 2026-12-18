@@ -55,6 +55,8 @@ set(GAME_SOURCES
     src/guest_frame.c
     src/recomp_manual.c
     src/xonline_shim.c
+    src/xnet_shim.c
+    src/host_net_win32.c     # host sockets; a POSIX host_net goes beside it
     src/nv2a_d3d11_backend.c
     # Add game-specific sources here, e.g.:
     # src/asset_loader.c
@@ -95,6 +97,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     dxguid
     $<IF:$<BOOL:${MINGW}>,xinput1_4,xinput>   # see src/input/CMakeLists.txt
     winmm
+    ws2_32                    # host_net_win32.c
     # Lets the fault handler resolve the host RIP back to the generated
     # function's symbol, i.e. to the guest function that faulted.
     dbghelp

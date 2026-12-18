@@ -76,6 +76,20 @@ const Setting g_settings[SETTING_COUNT] = {
 
 static char s_value[SETTING_COUNT][32];     /* empty: the default */
 
+/* [Online] Server: free text, so not one of the choices above. src/xnet_shim.c reads it. */
+#define SERVER_ENV "PSO_SERVER"
+#define SERVER_DEF "127.0.0.1:9500"
+static char s_server[256];
+static int s_server_read, s_server_given;
+
+static int server_read(const char *section, const char *key, const char *value)
+{
+    if (!ini_same(section, "Online") || !ini_same(key, "Server"))
+        return 0;
+    snprintf(s_server, sizeof s_server, "%s", value);
+    s_server_read = 1;
+    return 1;
+}
 const char *setting_value(int i)
 {
     return *s_value[i] ? s_value[i] : g_settings[i].def;
@@ -97,7 +111,8 @@ static void read_entry(const char *section, const char *key, const char *value)
 {
     int i;
 
-    if (layout_read(section, key, value) || save_folder_read(section, key, value))
+    if (layout_read(section, key, value) || save_folder_read(section, key, value) ||
+        server_read(section, key, value))
         return;
     for (i = 0; i < SETTING_COUNT; i++)
         if (ini_same(section, g_settings[i].section) && ini_same(key, g_settings[i].key)) {
@@ -114,9 +129,15 @@ void settings_load(void)
 
     for (i = 0; i < LAYOUT_COUNT; i++)
         layout_defaults(i);
+    s_server_given = getenv(SERVER_ENV) != NULL;
     if (!ini_read(read_entry))
         for (i = 0; i < SETTING_COUNT && save(i); i++)
             ;
+    if (!s_server_read) {
+        snprintf(s_server, sizeof s_server, "%s", SERVER_DEF);
+        ini_write("Online", "Server", SERVER_DEF,
+                  "The PSO server ONLINE GAME connects to: host or host:port (port 9500 if left out).");
+    }
     for (i = 0; i < SETTING_COUNT; i++) {
         const char *e = getenv(g_settings[i].env);
         if (e)
@@ -130,6 +151,8 @@ void settings_export(void)
     int i;
     for (i = 0; i < SETTING_COUNT; i++)
         _putenv_s(g_settings[i].env, setting_value(i));
+    if (!s_server_given && *s_server)
+        _putenv_s(SERVER_ENV, s_server);
     gamertags_export();
 }
 
