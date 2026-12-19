@@ -3,7 +3,7 @@
 | Where | What | Licence |
 |---|---|---|
 | `sdk/` (submodule) | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) v0.19.0 | MIT. Its audio code (`src/apu/`) and `src/nv2a/nv2a_regs.h` come from xemu and are LGPL-2.1-or-later; see `sdk/NOTICE` and `sdk/LICENSES/`. |
-| `src/nv2a_d3d11_backend.c` | Direct3D 11 renderer from [Nightfire-Recomp](https://github.com/stefredcore/Nightfire-Recomp) at `ca8b34ac`, changed as its header says | MIT, (c) 2026 stefredcore |
+| `src/nv2a_d3d11_backend.c`, and the parts of it moved to `src/nv2a_hlsl.c` and `src/nv2a_tex.c` | Direct3D 11 renderer from [Nightfire-Recomp](https://github.com/stefredcore/Nightfire-Recomp) at `ca8b34ac`, changed as its header says | MIT, (c) 2026 stefredcore |
 | `patches/sdk-local.patch` | The renderer interface changes in `src/kernel/nv2a_*`, from [stefredcore/xboxrecomp](https://github.com/stefredcore/xboxrecomp) at `ae477a43` | MIT, (c) 2026 sp00nz |
 | `patches/sdk-local.patch` | Its changes to xemu's audio files (`src/apu/apu_state.h`, `src/apu/apu_vp.c`) | LGPL-2.1-or-later, like the files they change |
 | `src/guest_frame.c`, `frontend/window_win32.cpp` | Parts of xboxrecomp's window (`src/video/fb_present.c`, `gpu_present.c`), rewritten for our own | MIT, (c) 2026 sp00nz |
@@ -12,6 +12,9 @@
 | `toolchain/` (only in the setup download) | Zig 0.16.0, Python 3.14.6, capstone 5.0.7, CMake 4.4.3 and Ninja 1.13.2, unmodified | Each one's licence is in `toolchain/licenses/` |
 | `extern/RmlUi/` (submodule) | [RmlUi](https://github.com/mikke89/RmlUi) 6.3, the frontend's UI library | MIT; see its `LICENSE.txt` and the third-party list in its `readme.md`. The frontend uses its Lato fonts, which are under the SIL Open Font License (`Samples/assets/LICENSE.txt`). |
 | `extern/freetype/` (submodule) | [FreeType](https://freetype.org) 2.14.3, font rendering for RmlUi | FreeType License (`docs/FTL.TXT`). Portions of this software are copyright (c) 2026 The FreeType Project (https://freetype.org). All rights reserved. |
+| `extern/Vulkan-Headers/` (submodule) | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) vulkan-sdk-1.4.370.0, for the Vulkan renderer | Apache-2.0 or MIT; see its `LICENSE.md` and `LICENSES/`. |
+| `extern/volk/` (submodule) | [volk](https://github.com/zeux/volk) vulkan-sdk-1.4.370.0, loads Vulkan at run time | MIT; see its `LICENSE.md`. |
+| `extern/glslang/` (submodule) | [glslang](https://github.com/KhronosGroup/glslang) 16.7.0, compiles the renderer's HLSL to SPIR-V at run time | Several licences for different parts (BSD-3-Clause, BSD-2-Clause, MIT, Apache-2.0, and GPL-3.0-or-later with the Bison exception for its generated parser); see its `LICENSE.txt` and `LICENSES/`. |
 
 ## Nightfire-Recomp
 

@@ -1540,3 +1540,188 @@ the game's console output doesn't reach the Proton log, which is why the trimmed
   with the camera in the Forest 1 laser fence, its beams cross the screen as wide cyan bands on every path,
   Microsoft's compiler included. Not looked into.
 - Not tested yet: on the Deck itself; Proton Stable, whose vkd3d is older than 1.19.
+
+## Pass 43: Vulkan renderer, steps 1-2: transformed batches (2026-12-19)
+
+**What.** A Vulkan renderer behind `Nv2aBackend`, selected with `RECOMP_GPU=vk` (D3D11 stays the default). Design
+agreed with the user: port our D3D11 renderer's logic rather than adopt burnout3-sw's; reuse the HLSL generators;
+present through the existing window by writing surfaces back to guest memory; dependencies as submodules.
+- `extern/Vulkan-Headers` and `extern/volk` (vulkan-sdk-1.4.370.0), `extern/glslang` (16.7.0, built without its
+  optimizer or tools). volk loads `vulkan-1` at run time, so no SDK is needed to build or run.
+- `src/nv2a_hlsl.c`/`.h`: the HLSL generators moved out of `nv2a_d3d11_backend.c` unchanged (with `Consts`,
+  `FullConsts`, `PshKey`). `src/nv2a_tex.c`/`.h`: texture sizes, mip levels, hashing and decoding, likewise. D3D11's
+  generated HLSL is byte-identical (no new `shader_cache` entries) and `RECOMP_GPUBE_TEXCHECK` found 0 mismatches
+  in 3,255 decodes after the move.
+- `src/nv2a_vk_backend.c`: Vulkan 1.3 (dynamic rendering, synchronization2), one command buffer submitted and
+  waited for when guest memory must hold the drawing (flip, sync, CPU read, a texture made from a dirty surface)
+  or when the 64 MB ring for vertices, constants and uploads fills. Simple batches use the fixed shaders, full ones
+  the combiner uber-shader (`ps`/`ps_w`); pipelines are keyed by blend, depth, stencil, depth bias and formats.
+  Ported from D3D11: blend/compare/stencil mappings, samplers (mip filters, LOD bias, anisotropy), alpha test,
+  polygon offset, W-buffer (`ps_*_w`), window-clip scissor, depth clamp instead of clipping, depth surfaces
+  (D24S8, or D32S8 where it is missing, as on AMD), clears, swizzled surfaces, and `tex_from_surface`: a texture
+  that reads a surface exactly samples its image, a swizzled target its copy from when it was bound (`rt_snap`).
+
+**Bugs found on the way.**
+- Device lost on the first textured draw: glslang's C API applies `shift_binding` only in
+  `glslang_program_map_io`, which the standalone compiler always calls and we did not. Textures and samplers landed
+  on binding 0, the constant buffer. Found by bisecting with a submit after every draw, before a validation
+  layer was available.
+- Found by the validation layer: glslang turns HLSL `discard` into `OpDemoteToHelperInvocation`, which needs
+  `shaderDemoteToHelperInvocation` (core in Vulkan 1.3, now enabled).
+- The city ran at 1 frame per 13 s: it samples a 1024x1024 swizzled surface (0x812C7000) while drawing into it,
+  and each such draw wrote every surface back and re-uploaded the texture. Fixed by the D3D11 behaviour above.
+
+**Verification (Windows, RTX 3080, headless and muted, testsave copy, title -> Pioneer 2 -> Forest 1).**
+- No device loss or Vulkan errors through boot, menus, Pioneer 2 and Forest 1, with Khronos's validation layer
+  (`RECOMP_VK_VALIDATION=1`, which now logs its messages as `[VK] error:`/`warning:`, each once) and again with
+  synchronization validation (`VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true`). The layer has to be built with MSVC: a
+  MinGW build (CMake picked GCC from PATH) crashed at instance creation. Built from vulkan-sdk-1.4.370.0 with
+  `-G "Visual Studio 18 2026" -DUPDATE_DEPS=ON`, loaded with `VK_ADD_LAYER_PATH=<build>\layers\Release`. Pioneer 2 and the Forest render as
+  on D3D11 (same scene; the pixel difference is the camera landing elsewhere from run to run). D3D11 still renders
+  both as before.
+- 28.4 fps in Pioneer 2 against D3D11's 30.0: 70 of 300 frames over 35 ms, from the full stall and CPU write-back
+  at every flip. The Zig build (the setup's toolchain) builds the new files without warnings.
+- Not done yet: specialized combiner shaders, GPU vertex programs and fixed-function (all of PSO's draws arrive
+  CPU-transformed here), lazy write-back, the shared-handle present, Linux and Deck testing.
+
+## Pass 44: Vulkan at D3D11's frame rate in Pioneer 2: lazy write-back and early submits (2026-12-19)
+
+**Cause.** `RECOMP_VK_PROFILE=1` (new: the renderer's time per frame, every 300 frames) in Pioneer 2 at 28 fps
+showed 13 submit-and-wait round trips a frame: 9.4 ms waiting for the GPU and 5.9 ms copying surfaces back into
+guest memory, on top of 6.8 ms recording draws. 12 of them were `sync`, which the executor calls before each of
+PSO's semaphore releases: each wrote every dirty surface back, including the 1024x1024 swizzled render target at
+0x812C7000. D3D11 does none of that by default (`RECOMP_GPUBE_LAZY_WB`): its sync only completes copies queued
+earlier, linear surfaces go back at the flip, and swizzled targets stay on the GPU (`rt_keep`) until the CPU reads
+their memory or writes over it (`rt_check`). The remaining waits were the CPU recording the whole frame before
+the GPU started on any of it.
+
+**Fix** (`src/nv2a_vk_backend.c`):
+- Lazy write-back as D3D11's, under the same switch: `write_back(va, bytes, force)` replaces the write-everything
+  flush. At the flip, linear surfaces go back and swizzled ones are kept (`surf_keep`, with a copy of guest memory);
+  a CPU read (`cpu_access`), a texture that overlaps a dirty surface without reading it exactly, or a surface
+  over the same bytes writes back only the surfaces in that range. `surf_check` drops a kept surface's drawing
+  when the CPU has written its memory since, once a frame, as `rt_check`. `sync` writes nothing back.
+- Early submits: 32 command buffers between waits. `sync` hands what is recorded to the GPU without waiting
+  (`cmd_flush`); the ring, descriptor sets and retired images are reused only after the wait (`cmd_finish`), and
+  the fence of the last submit covers the earlier ones.
+
+**Verification (Windows, RTX 3080, headless and muted, testsave copy, title -> Pioneer 2 -> Forest 1).**
+- Pioneer 2: 28.4 -> 30.0 fps; frames over 35 ms 70 -> 7 of 600. Per frame: 4 waits instead of 13, GPU wait
+  3.3 ms (was 9.4), write-back copy 1.6 ms (was 5.9). Forest 1 at 30.0 fps.
+- Pictures in Pioneer 2 and Forest 1 as before. Validation, with synchronization validation, reports nothing.
+- For comparison, D3D11's own profile in the same spot: 4.3 ms drawing, 2.3 ms CPU access, 1.4 ms at the flip per
+  frame, with its vertex work on the GPU (CAP_FFP/CAP_PROGRAM), which Vulkan still leaves to the CPU executor.
+- Left: surfaces are read back in every frame (1.2 ms; a memory compare could skip unchanged ones), and moving
+  vertex work to the GPU, which matters more on the Deck than here.
+
+## Pass 45: Vulkan renderer, step 3: vertex programs and fixed-function on the GPU (2026-12-19)
+
+**Why.** With Vulkan at caps 0, the executor transformed and lit every vertex on the CPU before handing batches
+over. D3D11 runs that work on the GPU (CAP_PROGRAM, CAP_FFP, passes 31-36). It matters more on the Steam Deck
+than on a desktop.
+
+**Change** (`src/nv2a_vk_backend.c`, `src/nv2a_hlsl.h`):
+- The back end claims CAP_PROGRAM and CAP_FFP when the device has `shaderClipDistance` (otherwise caps 0 and the
+  CPU path, as before). Vertex programs compile from `nv2a_hlsl_prog` into a vertex shader per program and input
+  mask (1024-entry cache, as D3D11's `prog_get`); fixed-function batches use the one `nv2a_hlsl_ffp` shader. Both
+  read cbuffer b2 (`ProgConsts`, `FfpConsts`, moved from the D3D11 file to `nv2a_hlsl.h` so both back ends share
+  one layout), through a new descriptor binding 2. Indices go in the ring, drawn with `vkCmdDrawIndexed`.
+- Every register-combiner draw, transformed or not, now uses a pixel shader compiled for its combiner setup
+  (`nv2a_hlsl_psh`, `PshKey` as D3D11's `psh_get`, `RECOMP_GPUBE_SPEC_PS=0` for the uber-shader); the back end also
+  compiles the uber-shader's `ps_wv` entry, its fallback for GPU-transformed batches with the W-buffer.
+- Pipelines are keyed by their shader modules, entry names and vertex layout; the lookup is now a hash table
+  (it was a linear search over up to 512 keys per draw). The pipeline is not bound again when it has not changed,
+  and constant blocks identical to the previous draw's reuse its copy in the ring (D3D11's `upload_cb_cached`).
+- `RECOMP_VK_PROFILE=1` also reports the GPU's busy time per frame (timestamps around each command buffer) and
+  pipeline binds, barriers and render passes per frame.
+
+**Bugs on the way.**
+- glslang's C API names a SPIR-V entry point after the HLSL function and cannot rename it
+  (`glslang_shader_set_source_entry_point` only applies to GLSL): every shader failed to compile with "no matching
+  overloaded function". The pipeline key now carries each stage's entry name.
+- `vkGetQueryPoolResults` with a 16-byte stride for 8-byte results overran its stack buffer and ended the process
+  silently a minute in; the validation layer named it.
+
+**Verification (Windows, RTX 3080, headless and muted, testsave copy, title -> Pioneer 2 -> Forest 1).**
+- Pictures as D3D11's and pass 44's in Pioneer 2 and Forest 1. 30.0 fps throughout.
+- CPU per thread over 20 s (Pioneer 2 / Forest 1, % of one core): the executor's thread 53 / 47 with CPU
+  transforms, 37 / 34 now. The whole process: Vulkan 100 / 101, Vulkan with CPU transforms 125 / 114, D3D11
+  145 / 140.
+- The validation layer (with synchronization validation) reports one warning, of no consequence: vertex shaders
+  write `wv` at location 8, which pixel shaders without the W-buffer do not read.
+- Measured and left alone: on this GPU the specialized pixel shaders show more GPU time per frame than the
+  uber-shader (8.8 against 5.0 ms). Per-draw timestamps put the draws themselves at about 2 us each with either
+  shader, and with a 1x1 scissor (almost no pixels) the uber-shader's frame took 9.1 ms too: the GPU clocks down
+  when a 30 fps frame gives it little work, and lighter shaders let it clock lower. Submitting every 200 draws,
+  and the ring in device-local memory, changed nothing useful (the latter made surface uploads slower) and were
+  taken out.
+- Open: under the validation layer (10-15 fps), Forest 1 shows smeared textures after the warp, with CPU
+  transforms too. Runs without the layer are correct. Not explained yet.
+
+## Pass 46: Vulkan shader and pipeline cache on disk (2026-12-19)
+
+**Why.** The Vulkan back end compiled every shader from HLSL with glslang, and the driver built every pipeline, on
+each run; D3D11 keeps its bytecode in `shader_cache\`.
+
+**Change** (`src/nv2a_vk_backend.c`): under the same `shader_cache/` and the same switch
+(`RECOMP_GPUBE_SHADER_CACHE=0` keeps nothing on disk):
+- Each shader's SPIR-V as `spv_<fnv64>.spv`, hashed over the HLSL with its preamble, the entry, the stage and
+  glslang's version; a file that is not SPIR-V (magic, size) is compiled again.
+- The driver's pipeline cache as `vk_pipelines.bin`, read at start when its header names this GPU and driver
+  (vendor, device, pipeline-cache UUID), saved every 300 frames when pipelines were built since. Files are
+  written beside and renamed over. `shader_cache/` stays out of git and out of packages, as before.
+- The 300-frame report gives shaders compiled and loaded, and pipelines built, with their time.
+
+**Verification (Windows, RTX 3080, Ryzen 9 5900X, title -> Pioneer 2 -> Forest 1).** Empty cache: 24 shaders
+compiled in 62 ms in all, 60 pipelines built in 42 ms. Second run: nothing compiled, 32 shaders loaded, the same
+pipelines built in 4 ms. Frames over 45 ms unchanged (59 and 65: loading, not shaders). Validation clean but for
+the known location-8 warning. On this PC the saving is about 0.1 s a session; it is for slower CPUs and drivers
+with slow pipeline builds (the Deck, Mali on Android).
+
+## Pass 47: native Linux x86-64 build boots to the title on Vulkan (2026-12-19)
+
+**What.** The first native Linux executable (no Wine), on the Vulkan renderer.
+- `src/host_posix.c`: entry point and SIGSEGV/SIGBUS handler (trapped MMIO through `xbox_PosixMmioFault`), the
+  SDK's SDL window, settings from the environment only. `src/host_net_posix.c`: a stub `host_net.h` whose
+  sockets all fail with `WSAENETDOWN` (offline needs none).
+- `CMakeLists.txt`: the Win32 host, `guest_frame.c`, Winsock host, D3D11 renderer, `frontend/` and Windows
+  libraries only under `WIN32`; Linux links `m` and `dl`. `src/main.c`: `RECOMP_GPU` defaults to `vk` off Windows.
+
+**Cause of the first hang.** The game stalled after D3D connected its vblank interrupt, before DirectSound started
+the APU (the log warned `AC97: could not arm the bus-master write trap`). `ac97_arm_write_trap` in
+`sdk/src/kernel/xbox_memory_layout.c` took its POSIX (`mprotect`) branch only on arm64; on x86-64 Linux it fell
+through to the Windows `AddVectoredExceptionHandler` path, which fails there, so DirectSound's AC'97 channel reset
+spun forever. The POSIX fault side (`xbox_Ac97PosixFault`, x86-64 decoder) was already built for x86-64 Linux.
+**Fix:** that branch is now `!defined(_WIN32)` (the earlier check already returned for hosts without a decoder).
+Exported to `patches/sdk-local.patch`.
+
+**Verification (WSL Ubuntu 22.04, gcc 11.4, CMake 3.22, SDL 2.30.11 built locally, libssl-dev; headless and
+muted, testsave copy, build in `~/pso-build` from `/mnt/d`).** Configures and builds (only `%lu` format warnings
+in the SDK). Boots through the intro to "PRESS START BUTTON" at 30.0 fps on llvmpipe (WSL has no GPU Vulkan);
+`RECOMP_FB_DUMP` frames match the Windows title screen.
+- Not done: the POSIX `RECOMP_PGRAPH_TRAP` (Windows-only; plan says PSO hangs on a black screen after Start
+  without it), input, sound out, a real GPU, the Deck.
+- Noticed: OHCI reported "operational after 59800 ms" against about 5600 ms on Windows. Not looked into.
+
+## Open: Pioneer 2 at 18-20 fps on the Steam Deck (2026-12-19)
+
+**Symptom (user, Deck, Proton).** The centre of Pioneer 2, and the area outside the teleporter from the Principal's office,
+run at 18-20 fps every visit, also with the Pure preset (1x internal resolution), so not shader compiles or GPU fill.
+
+**Measured on Windows (Ryzen 9 5900, headless, plaza centre, about 3,900 draws a frame): 30 fps with room to spare.**
+- Game thread: about 13% game logic (about 4 ms a frame), 52% spinning in D3D's kickoff loop (`0x0039E4E4`, the PFB flush
+  wait, mostly the intended flip-hold pacing), 34% blocked. Push-buffer thread (`nv2a_ack_thread`): about 30% busy
+  (about 10 ms a frame, no function over 2.5%; our D3D11 calls plus the driver 5-8%), the rest asleep.
+- Not the cause: `getenv` per draw (400 extra environment variables, no change); the ack thread's 250 us idle sleep
+  (forced to 1 and 2 ms, still 30 fps); DXVK's per-draw cost (DXVK 3.2.1 on Windows: +0.4 ms draw, +0.5 ms present a
+  frame, still 30 fps).
+- A Wine-specific cost found, too small alone: about 2,500 trapped APU/OHCI register writes a second (about 85 a frame),
+  each an access violation; under Wine each one is a signal plus Wine's exception dispatch.
+
+**Profiling note.** `private/parity/samp.py` names native frames wrongly in a Release build: functions without public
+symbols (the SDK's and the renderer's statics) take the nearest public name, often `sub_00368A80`, the last generated
+function. Linking with `/MAP` (the `LINK` environment variable) and resolving addresses through the map fixes it.
+
+**Next, on the Deck.** Launch options `RECOMP_GUEST_CPUS=3 %command%` (the guest threads are pinned to CPU 0, which the
+Deck's interrupts and Steam/gamescope also use), and `RECOMP_GPUBE_PROFILE=1 %command% 2>/home/deck/pso-err.txt` in the
+plaza for about 20 s. If neither settles it, `perf` on the Proton process: Wine (signals, synchronisation) or game code.

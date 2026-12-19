@@ -380,7 +380,7 @@ Android: the PC builds a game pack from the user's ISO and the app imports it. B
 come later. Before starting a native Linux build, try the Windows build under Proton. Status (2026-12-18):
 the setup can't build under Proton (zig.exe vs Wine's missing `NtLockFile`), so `setup-linux.sh` builds the Windows
 exe natively on Linux (pass 41, verified in WSL); playing it under Proton on a Deck is not yet confirmed. Native
-Linux is deferred until then: take the Android path below step by step.
+Linux, deferred then, was resumed on the Vulkan renderer (pass 47, 2026-12-19).
 
 Path to Android, in order (2026-12-14). Steps 2 and 3 are most of the work:
 0. Optional quick check: run the Windows build in Winlator (Wine, Box64 and DXVK on Android) to see whether it
@@ -397,6 +397,23 @@ Path to Android, in order (2026-12-14). Steps 2 and 3 are most of the work:
    descendant to borrow from. Their interface uses `draw_raw` instead of our program/FFP batches. Replace push
    descriptors (emulated on Mali-G57, the user's RG476H) with ordinary descriptor sets. Estimate: 8-12 sessions to
    D3D11 parity on Windows, then a bug tail.
+   Decided 2026-12-19, instead: port our own D3D11 renderer's logic to `src/nv2a_vk_backend.c` on the same
+   interface, with burnout3-sw and xboxrecomp-vulkan as references; the same HLSL generators (`src/nv2a_hlsl.c`)
+   compiled to SPIR-V by glslang's HLSL front end; the existing Win32/D3D11 window, fed by CPU write-back first and
+   a shared handle later; Vulkan-Headers, volk and glslang as submodules. `RECOMP_GPU=vk` selects it. Progress:
+   - Done (pass 43): transformed batches (caps 0): simple and full (uber-shader) batches, textures, depth and
+     stencil, blend, alpha test, polygon offset, W-buffer, window clip, render-to-texture sampled from the surface.
+   - Done (pass 44): lazy write-back and early submits; 30 fps in Pioneer 2 like D3D11.
+   - Done (pass 45): specialized combiner shaders; vertex programs and fixed-function on the GPU (CAP_PROGRAM,
+     CAP_FFP). Less CPU than D3D11 on Windows.
+   - Done (pass 46): SPIR-V and pipeline cache in `shader_cache/`.
+   - Done (pass 47): native Linux x86-64 build (WSL) boots to the title at 30 fps on Vulkan, shown through the
+     SDK's SDL window.
+   - Next: the POSIX PGRAPH trap to get past Start, then a real GPU and the Deck (decide there between a native
+     swapchain and other presents), then Android.
+     Windows keeps D3D11 as its proven renderer.
+   - Watch: glslang 16 marks its HLSL front end deprecated (removal in a future major version). Stay on 16.x, or
+     emit GLSL from the same generators, if it goes.
 4. Linux ARM64 (a Pi 5 or any ARM64 board): the `transform_span` barrier, memory ordering, and 16 KB host pages
    (more and more Android 15+ devices; the SDK already handles them for Apple ARM).
 5. Android app: NDK build with SDL2's Android project; pause and resume, rebuilding the Vulkan swapchain when

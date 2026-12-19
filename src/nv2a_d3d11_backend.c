@@ -58,6 +58,8 @@
 #include <d3dcompiler.h>
 #include <math.h>
 #include <stdarg.h>
+#include "nv2a_hlsl.h"
+#include "nv2a_tex.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -157,224 +159,7 @@ static double qpc_ms(void)
 
 /* ---- Shaders ------------------------------------------------------------ */
 
-static const char s_hlsl[] =
-"cbuffer C : register(b0) {\n"
-"  float4 vp;   /* 2/w, -2/h, 1/zscale, 0 */\n"
-"  float4 tx;   /* 1/tex_w, 1/tex_h, alpha_ref (0..255), alpha_func (0..7) */\n"
-"  float4 wd;   /* W-buffer: clip min, 1/(clip max - clip min) */\n"
-"};\n"
-"struct VI { float3 p : POSITION; float rhw : TEXCOORD1; float4 c : COLOR; float2 uv : TEXCOORD0; };\n"
-"struct VO { float4 p : SV_Position; float4 c : COLOR; float2 uv : TEXCOORD0;\n"
-"            noperspective float rw : TEXCOORD6; };\n"
-"Texture2D t0 : register(t0); SamplerState s0 : register(s0);\n"
-"VO vs(VI i) {\n"
-"  VO o; float w = 1.0 / max(i.rhw, 1e-20);\n"
-"  float x = i.p.x * vp.x - 1.0, y = 1.0 + i.p.y * vp.y, z = saturate(i.p.z * vp.z);\n"
-"  o.p = float4(x * w, y * w, z * w, w); o.c = i.c; o.uv = i.uv * tx.xy; o.rw = i.rhw; return o;\n"
-"}\n"
-/* 1/w is linear across the screen, so interpolated without perspective it
- * gives each pixel its own w (wbuf_on). */
-"float wdepth(float rw) { return saturate((1.0 / max(rw, 1e-30) - wd.x) * wd.y); }\n"
-"void atest(float a) {\n"
-"  int f = (int)tx.w; float v = round(saturate(a) * 255.0), r = tx.z; bool ok;\n"
-"  if (f == 0) ok = false; else if (f == 1) ok = v < r; else if (f == 2) ok = v == r;\n"
-"  else if (f == 3) ok = v <= r; else if (f == 4) ok = v > r; else if (f == 5) ok = v != r;\n"
-"  else if (f == 6) ok = v >= r; else ok = true;\n"
-"  if (!ok) discard;\n"
-"}\n"
-"float4 ps_tex(VO i) : SV_Target { float4 c = t0.Sample(s0, i.uv) * i.c; atest(c.a); return c; }\n"
-"float4 ps_col(VO i) : SV_Target { atest(i.c.a); return i.c; }\n"
-"float4 ps_tex_w(VO i, out float d : SV_Depth) : SV_Target { d = wdepth(i.rw); return ps_tex(i); }\n"
-"float4 ps_col_w(VO i, out float d : SV_Depth) : SV_Target { d = wdepth(i.rw); return ps_col(i); }\n";
-
-typedef struct { float vp[4]; float tx[4]; float wd[4]; } Consts;
-
-/* The full pixel pipeline: a line-for-line port of what the CPU rasteriser
- * does per pixel when the register combiners are in use -- xf_rows and
- * rc_stage_fetch in nv2a_pb_exec.c, nv2a_rc_eval in nv2a_combiner.c (which in
- * turn follow xemu's psh.c). Keep the two in step: when the C changes, this
- * changes the same way. */
-static const char s_hlsl_full[] =
-"cbuffer C : register(b0) { float4 vp; float4 tx; float4 wd; };\n"
-"cbuffer F : register(b1) {\n"
-"  uint4  cw[8];      /* color_icw, alpha_icw, color_ocw, alpha_ocw */\n"
-"  float4 fac0[8];\n"
-"  float4 fac1[8];\n"
-"  uint4  fin;        /* final0, final1, control, stage_program */\n"
-"  float4 fc0, fc1;   /* final_c0, final_c1 */\n"
-"  float4 fogc;       /* fog colour rgb */\n"
-"  uint4  stg;        /* clip_plane_mode, stage_valid, cube mask, alpha kill */\n"
-"  float4 tsc[4];     /* per stage: u, v scale to [0,1] */\n"
-"};\n"
-"struct VI { float3 p : POSITION; float rhw : TEXCOORD8; float4 d0 : COLOR0; float4 d1 : COLOR1;\n"
-"            float fog : TEXCOORD9; float4 t0 : TEXCOORD0; float4 t1 : TEXCOORD1;\n"
-"            float4 t2 : TEXCOORD2; float4 t3 : TEXCOORD3; };\n"
-"struct VO { float4 p : SV_Position; noperspective float4 d0 : COLOR0;\n"
-"            noperspective float4 d1 : COLOR1; noperspective float fog : TEXCOORD9;\n"
-"            float4 t0 : TEXCOORD0; float4 t1 : TEXCOORD1; float4 t2 : TEXCOORD2; float4 t3 : TEXCOORD3;\n"
-"            noperspective float rw : TEXCOORD6; };\n"
-"Texture2D tx2[4] : register(t0); TextureCube txc[4] : register(t4); SamplerState sm[4] : register(s0);\n"
-"VO vs(VI i) {\n"
-"  VO o; float w = 1.0 / max(i.rhw, 1e-20);\n"
-"  float x = i.p.x * vp.x - 1.0, y = 1.0 + i.p.y * vp.y, z = saturate(i.p.z * vp.z);\n"
-"  o.p = float4(x * w, y * w, z * w, w); o.d0 = i.d0; o.d1 = i.d1; o.fog = i.fog;\n"
-"  o.t0 = i.t0; o.t1 = i.t1; o.t2 = i.t2; o.t3 = i.t3; o.rw = i.rhw; return o;\n"
-"}\n"
-/* rc_texel: a stage with no usable texture reads 1. */
-"float4 texel2d(uint s, float2 uv) {\n"
-"  if (!((stg.y >> s) & 1)) return float4(1, 1, 1, 1);\n"
-"  return tx2[s].Sample(sm[s], uv * tsc[s].xy);\n"
-"}\n"
-/* rc_stage_fetch */
-"float4 fetch(uint s, float4 c) {\n"
-"  uint mode = (fin.w >> (s * 5)) & 0x1F;\n"
-"  if (mode == 0) return float4(0, 0, 0, 1);\n"
-"  if (mode == 1 || mode == 2) { float q = c.w != 0.0 ? c.w : 1.0; return texel2d(s, c.xy / q); }\n"
-"  if (mode == 3) {\n"
-"    if (!((stg.z >> s) & 1)) return texel2d(s, c.xy);\n"
-"    if (!((stg.y >> s) & 1)) return float4(1, 1, 1, 1);\n"
-"    return txc[s].Sample(sm[s], c.xyz);\n"
-"  }\n"
-"  if (mode == 4) return saturate(c);\n"
-"  if (mode == 5) {\n"
-"    [unroll] for (uint j = 0; j < 4; j++) {\n"
-"      bool ge = ((stg.x >> (s * 4 + j)) & 1) != 0;\n"
-"      if (ge ? c[j] >= 0.0 : c[j] < 0.0) discard;\n"
-"    }\n"
-"    return float4(0, 0, 0, 0);\n"
-"  }\n"
-"  return float4(0, 0, 0, 0);\n"
-"}\n"
-/* nv2a_rc_eval */
-"float map_in(float x, uint b) {\n"
-"  float p = max(x, 0.0); uint m = (b >> 5) & 7;\n"
-"  if (m == 0) return p; if (m == 1) return 1.0 - saturate(x); if (m == 2) return 2.0 * p - 1.0;\n"
-"  if (m == 3) return -2.0 * p + 1.0; if (m == 4) return p - 0.5; if (m == 5) return -p + 0.5;\n"
-"  if (m == 6) return x; return -x;\n"
-"}\n"
-"float map_out(float x, uint m) {\n"
-"  if (m == 0x08) return x - 0.5; if (m == 0x10) return x * 2.0; if (m == 0x18) return (x - 0.5) * 2.0;\n"
-"  if (m == 0x20) return x * 4.0; if (m == 0x30) return x * 0.5; return x;\n"
-"}\n"
-"static float4 R[16];\n"
-"float3 read_rgb(uint b) {\n"
-"  float4 r = R[b & 0xF]; float3 v = (b & 0x10) ? r.aaa : r.rgb;\n"
-"  return float3(map_in(v.x, b), map_in(v.y, b), map_in(v.z, b));\n"
-"}\n"
-"float read_alpha(uint b) { float4 r = R[b & 0xF]; return map_in((b & 0x10) ? r.a : r.b, b); }\n"
-"float4 ps(VO i) : SV_Target {\n"
-"  float4 t[4];\n"
-"  t[0] = fetch(0, i.t0); t[1] = fetch(1, i.t1); t[2] = fetch(2, i.t2); t[3] = fetch(3, i.t3);\n"
-"  [unroll] for (uint q = 0; q < 4; q++) if (((stg.w >> q) & 1) && t[q].a == 0.0) discard;\n"
-"  uint n = min(fin.z & 0xFF, 8), flags = fin.z >> 8;\n"
-"  [unroll] for (uint k = 0; k < 16; k++) R[k] = float4(0, 0, 0, 0);\n"
-"  R[3] = float4(fogc.rgb, i.fog); R[4] = i.d0; R[5] = i.d1;\n"
-"  R[8] = t[0]; R[9] = t[1]; R[10] = t[2]; R[11] = t[3];\n"
-"  R[12].a = (fin.w & 0x1F) ? t[0].a : 1.0;\n"
-"  for (uint s = 0; s < n; s++) {\n"
-"    uint icw = cw[s].x, aicw = cw[s].y, ocw = cw[s].z, aocw = cw[s].w;\n"
-"    uint fl = ocw >> 12, afl = aocw >> 12;\n"
-"    R[1] = fac0[(flags & 0x010) ? s : 0]; R[2] = fac1[(flags & 0x100) ? s : 0];\n"
-"    bool mux = (flags & 1) ? R[12].a >= 0.5 : (((int)(R[12].a * 255.0)) & 1) != 0;\n"
-"    float3 A = read_rgb(icw >> 24), B = read_rgb(icw >> 16), C = read_rgb(icw >> 8), D = read_rgb(icw);\n"
-"    float aA = read_alpha(aicw >> 24), aB = read_alpha(aicw >> 16), aC = read_alpha(aicw >> 8), aD = read_alpha(aicw);\n"
-"    float dab = dot(A, B), dcd = dot(C, D);\n"
-"    float3 pab = (fl & 2) ? dab.xxx : A * B, pcd = (fl & 1) ? dcd.xxx : C * D;\n"
-"    float3 sum = (fl & 4) ? (mux ? pcd : pab) : pab + pcd;\n"
-"    uint mo = fl & 0x38, amo = afl & 0x38;\n"
-"    float3 ab = clamp(float3(map_out(pab.x, mo), map_out(pab.y, mo), map_out(pab.z, mo)), -1.0, 1.0);\n"
-"    float3 cd = clamp(float3(map_out(pcd.x, mo), map_out(pcd.y, mo), map_out(pcd.z, mo)), -1.0, 1.0);\n"
-"    float3 ms = clamp(float3(map_out(sum.x, mo), map_out(sum.y, mo), map_out(sum.z, mo)), -1.0, 1.0);\n"
-"    float apab = aA * aB, apcd = aC * aD, asum = (afl & 4) ? (mux ? apcd : apab) : apab + apcd;\n"
-"    float aab = clamp(map_out(apab, amo), -1.0, 1.0), acd = clamp(map_out(apcd, amo), -1.0, 1.0);\n"
-"    float ams = clamp(map_out(asum, amo), -1.0, 1.0);\n"
-"    uint d;\n"
-"    d = (ocw >> 4) & 0xF; if (d) { R[d].rgb = ab; if (fl & 0x80) R[d].a = ab.z; }\n"
-"    d = ocw & 0xF;        if (d) { R[d].rgb = cd; if (fl & 0x40) R[d].a = cd.z; }\n"
-"    d = (ocw >> 8) & 0xF; if (d) R[d].rgb = ms;\n"
-"    d = (aocw >> 4) & 0xF; if (d) R[d].a = aab;\n"
-"    d = aocw & 0xF;        if (d) R[d].a = acd;\n"
-"    d = (aocw >> 8) & 0xF; if (d) R[d].a = ams;\n"
-"    R[0] = float4(0, 0, 0, 0);\n"
-"  }\n"
-"  float4 o;\n"
-"  if (fin.x || fin.y) {\n"
-"    uint f0 = fin.x, f1 = fin.y, ff = f1 & 0xFF;\n"
-"    R[1] = fc0; R[2] = fc1;\n"
-"    float3 a = (ff & 0x40) ? 1.0 - R[5].rgb : R[5].rgb;\n"
-"    float3 b = (ff & 0x20) ? 1.0 - R[12].rgb : R[12].rgb;\n"
-"    R[14] = float4((ff & 0x80) ? saturate(a + b) : a + b, 0.0);\n"
-"    float3 E = read_rgb(f1 >> 24), F = read_rgb(f1 >> 16);\n"
-"    R[15] = float4(E * F, 0.0);\n"
-"    float3 A = read_rgb(f0 >> 24), B = read_rgb(f0 >> 16), C = read_rgb(f0 >> 8), D = read_rgb(f0);\n"
-"    o = float4(D + C * (1.0 - A) + B * A, read_alpha(f1 >> 8));\n"
-"  } else {\n"
-"    o = R[12];\n"
-"  }\n"
-"  o = saturate(o);\n"
-"  int af = (int)tx.w; float v = round(o.a * 255.0), r = tx.z; bool ok;\n"
-"  if (af == 0) ok = false; else if (af == 1) ok = v < r; else if (af == 2) ok = v == r;\n"
-"  else if (af == 3) ok = v <= r; else if (af == 4) ok = v > r; else if (af == 5) ok = v != r;\n"
-"  else if (af == 6) ok = v >= r; else ok = true;\n"
-"  if (!ok) discard;\n"
-"  return o;\n"
-"}\n"
-"float4 ps_w(VO i, out float d : SV_Depth) : SV_Target {\n"
-"  d = saturate((1.0 / max(i.rw, 1e-30) - wd.x) * wd.y); return ps(i);\n"
-"}\n"
-/* The same for a vertex program run here (draw_program): w itself, through
- * perspective-correct interpolation, which is exact at the vertices the GPU's
- * clipper makes as well -- where the CPU path recomputes 1/w after its clip. */
-"float4 ps_wv(VO i, float wv : TEXCOORD7, out float d : SV_Depth) : SV_Target {\n"
-"  d = saturate((wv - wd.x) * wd.y); return ps(i);\n"
-"}\n";
-
-/* Colours and fog between a triangle's corners. Kept linear on the screen, a
- * corner at the eye (w near 0, x in the tens of thousands of pixels, three
- * times that on a large surface) leaves them to the GPU's clipper and the
- * road's nearest triangle shows fog colour for a frame. Interpolated with the
- * perspective, as texture coordinates are, they are exact at the clipped
- * corners. RECOMP_GPUBE_PERSP_COLOR=0 keeps them linear. The modifiers decide
- * which values share a register, so prog_hlsl's VO has to carry the same. */
-static int persp_color(void)
-{
-    static int on = -1;
-    if (on < 0) {
-        const char *e = getenv("RECOMP_GPUBE_PERSP_COLOR");
-        on = !(e && e[0] == '0');
-    }
-    return on;
-}
-
-static const char *hlsl_full(void)
-{
-    static char src[sizeof s_hlsl_full];
-    static const char *const f[] = { "noperspective float4 d0", "noperspective float4 d1",
-                                     "noperspective float fog" };
-    int i;
-
-    if (!persp_color())
-        return s_hlsl_full;
-    if (!src[0]) {
-        memcpy(src, s_hlsl_full, sizeof src);
-        for (i = 0; i < 3; i++) {
-            char *q = strstr(src, f[i]);
-            if (q)
-                memset(q, ' ', 13);
-        }
-    }
-    return src;
-}
-
-typedef struct {
-    uint32_t cw[8][4];
-    float    fac0[8][4], fac1[8][4];
-    uint32_t fin[4];
-    float    fc0[4], fc1[4];
-    float    fogc[4];
-    uint32_t stg[4];
-    float    tsc[4][4];
-} FullConsts;
+/* The HLSL itself is in nv2a_hlsl.c, shared with the Vulkan renderer. */
 
 static ID3D11VertexShader *s_vs_full;
 static ID3D11PixelShader  *s_ps_full;
@@ -417,7 +202,7 @@ static ID3DBlob *compile_src(const char *src, const char *entry, const char *tar
 
 static ID3DBlob *compile(const char *entry, const char *target)
 {
-    return compile_src(s_hlsl, entry, target);
+    return compile_src(nv2a_hlsl_fixed, entry, target);
 }
 
 static int device_up(void)
@@ -516,8 +301,8 @@ static int device_up(void)
             { "TEXCOORD", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 96,  D3D11_INPUT_PER_VERTEX_DATA, 0 },
             { "TEXCOORD", 3, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 112, D3D11_INPUT_PER_VERTEX_DATA, 0 },
         };
-        ID3DBlob *fvs = compile_src(hlsl_full(), "vs", "vs_5_0");
-        ID3DBlob *fps = compile_src(hlsl_full(), "ps", "ps_5_0");
+        ID3DBlob *fvs = compile_src(nv2a_hlsl_full(), "vs", "vs_5_0");
+        ID3DBlob *fps = compile_src(nv2a_hlsl_full(), "ps", "ps_5_0");
         if (!fvs || !fps)
             return 0;
         ID3D11Device_CreateVertexShader(s_dev, ID3D10Blob_GetBufferPointer(fvs),
@@ -533,8 +318,8 @@ static int device_up(void)
     {
         /* The W-buffer variants (wbuf_on); without them depth stays z. */
         struct { const char *src, *entry; ID3D11PixelShader **ps; } w[] = {
-            { s_hlsl, "ps_tex_w", &s_ps_tex_w }, { s_hlsl, "ps_col_w", &s_ps_col_w },
-            { hlsl_full(), "ps_w", &s_ps_full_w }, { hlsl_full(), "ps_wv", &s_ps_full_wv },
+            { nv2a_hlsl_fixed, "ps_tex_w", &s_ps_tex_w }, { nv2a_hlsl_fixed, "ps_col_w", &s_ps_col_w },
+            { nv2a_hlsl_full(), "ps_w", &s_ps_full_w }, { nv2a_hlsl_full(), "ps_wv", &s_ps_full_wv },
         };
         int j;
         for (j = 0; j < 4; j++) {
@@ -669,7 +454,6 @@ static void rec_record_simple(const Nv2aSurface *s, const Nv2aBatch *b, const Co
                               ID3D11DepthStencilState *dss, uint32_t sref);
 
 static void tex_invalidate_range(uint32_t va, uint32_t bytes);
-static int guest_range_ok(uint32_t va, uint32_t bytes);
 
 /* Shadow mode: after the first frame that differs, every clear and draw of the
  * next frame is logged with its inputs, so a difference can be traced to it. */
@@ -1455,7 +1239,7 @@ static Rt *rt_get(const Nv2aSurface *s)
     pitch = swz ? w * s->bytes_per_pixel : s->pitch;
     if (!w || w > 4096 || !h || h > 4096)
         return NULL;
-    if (!guest_range_ok(s->color_va, pitch * h))     /* see guest_range_ok */
+    if (!nv2a_tex_guest_range_ok(s->color_va, pitch * h))     /* see nv2a_tex_guest_range_ok */
         return NULL;
     for (i = 0; i < MAX_RT; i++) {
         r = &s_rt[i];
@@ -1678,15 +1462,12 @@ typedef struct {
 #define TEX_HT_SIZE 1024
 static TexE s_tex[MAX_TEX];
 static uint16_t s_tex_ht[TEX_HT_SIZE];
-static uint32_t *s_decode;
-static size_t s_decode_n;
 
 /* RECOMP_GPUBE_TEXSTATS=1: every 100 flips, which textures were decoded again
  * and why -- new to the cache, or changed in guest memory -- and what the
  * decoding cost. For finding what keeps the NV2A thread in the texture
  * decoder; changes nothing that is drawn. */
 typedef struct { uint32_t off, w, h, color, levels, fresh, changed; double ms; } TexStat;
-static uint32_t tex_levels(const Nv2aTexture *t);
 #define MAX_TEXSTAT 128
 static TexStat s_texstat[MAX_TEXSTAT];
 static int s_texstat_n, s_texstat_on = -1;
@@ -1723,7 +1504,7 @@ static void texstat_note(const Nv2aTexture *t, int fresh, double ms)
         memset(&s_texstat[i], 0, sizeof s_texstat[i]);
         s_texstat[i].off = t->offset; s_texstat[i].w = t->width;
         s_texstat[i].h = t->height; s_texstat[i].color = t->color;
-        s_texstat[i].levels = tex_levels(t);
+        s_texstat[i].levels = nv2a_tex_levels(t);
         s_texstat_n++;
     }
     if (fresh) s_texstat[i].fresh++; else s_texstat[i].changed++;
@@ -1773,316 +1554,6 @@ static void tex_invalidate_range(uint32_t va, uint32_t bytes)
             s_tex[i].hash = 0, s_tex[i].checked_frame = 0;
 }
 
-static uint32_t texel_bytes(uint32_t fmt)
-{
-    switch (fmt) {
-    case 0x00: case 0x01: case 0x0B: case 0x13: case 0x19: case 0x1F:
-        return 1;
-    case 0x02: case 0x03: case 0x04: case 0x05: case 0x10: case 0x11:
-    case 0x1C: case 0x1D:
-        return 2;
-    default:
-        return 4;
-    }
-}
-
-/* Swizzled and compressed textures take their size from the format and are
- * addressed in [0,1]; linear ones have a pitch and are addressed in texels.
- * Decided by the format, as the CPU rasteriser does (tex_size_from_format in
- * rc_texel), not by pitch: the pitch register keeps whatever the last linear
- * texture set, so a swizzled font page drawn after a 640-wide linear
- * background arrives with pitch 1280 -- and was scaled as if linear, every
- * glyph sampling a single texel. */
-static int tex_normalized(const Nv2aTexture *t)
-{
-    return d3d8_format_is_swizzled(t->color) || d3d8_format_dxt_block_bytes(t->color);
-}
-
-/* The pitch that means something: 0 for a swizzled or compressed texture. */
-static uint32_t tex_pitch(const Nv2aTexture *t)
-{
-    return tex_normalized(t) ? 0 : t->pitch;
-}
-
-/* Bytes of a w x h level of a swizzled or compressed texture. */
-static uint32_t level_bytes(uint32_t color, uint32_t w, uint32_t h)
-{
-    if (color == 0x0C)                                      /* DXT1 */
-        return ((w + 3) / 4) * ((h + 3) / 4) * 8;
-    if (color == 0x0E || color == 0x0F)                     /* DXT3/5 */
-        return ((w + 3) / 4) * ((h + 3) / 4) * 16;
-    return w * h * texel_bytes(color);
-}
-
-/* Bytes of level 0 in guest memory. */
-static uint32_t tex_bytes(const Nv2aTexture *t)
-{
-    if (tex_pitch(t))
-        return t->pitch * t->height;
-    return level_bytes(t->color, t->width, t->height);
-}
-
-/* RECOMP_GPUBE_MIPMAPS=0: level 0 only, sampled with one filter for
- * minifying and magnifying, as before the mip chain was uploaded. */
-static int mips_on(void)
-{
-    static int on = -1;
-    if (on < 0) {
-        const char *e = getenv("RECOMP_GPUBE_MIPMAPS");
-        on = !(e && e[0] == '0');
-    }
-    return on;
-}
-
-static uint32_t mip_dim(uint32_t d, uint32_t level)
-{
-    return (d >> level) ? (d >> level) : 1;
-}
-
-/* Levels to upload: the format's MIPMAP_LEVELS for a swizzled or compressed
- * texture (each level swizzled on its own, packed after the one before, as
- * the cube face stride counts them), capped at a full chain. A linear
- * texture has level 0 only. Without the chain every distant floor and wall
- * sampled its full-size level: grainy, and shimmering as the camera moved,
- * where the console filters the title's own smaller levels. */
-static uint32_t tex_levels(const Nv2aTexture *t)
-{
-    uint32_t n = 1, m = t->width > t->height ? t->width : t->height;
-    if (!mips_on() || !tex_normalized(t) || t->levels <= 1)
-        return 1;
-    while ((m >> n) && n < t->levels)
-        n++;
-    return n;
-}
-
-/* Bytes of every uploaded level, for the range and change checks. */
-static uint32_t tex_bytes_all(const Nv2aTexture *t)
-{
-    uint32_t l, n = tex_levels(t), bytes = 0;
-    if (n == 1)
-        return tex_bytes(t);
-    for (l = 0; l < n; l++)
-        bytes += level_bytes(t->color, mip_dim(t->width, l), mip_dim(t->height, l));
-    return bytes;
-}
-
-/* FNV-1a over the texture's bytes; past 256 KB, over 8192 evenly spaced
- * 8-byte words, which catches a re-upload without reading every byte. */
-static uint64_t hash_bytes(uint64_t h, uint32_t va, uint32_t bytes)
-{
-    const uint8_t *p = GUEST(va);
-    uint32_t n = bytes / 8, step = n > 32768 ? n / 8192 : 1, i;
-
-    for (i = 0; i < n; i += step) {
-        uint64_t v;
-        memcpy(&v, p + (size_t)i * 8, 8);
-        h = (h ^ v) * 1099511628211ull;
-    }
-    return h;
-}
-
-static uint64_t tex_hash(const Nv2aTexture *t, uint32_t face_stride)
-{
-    uint64_t h = 1469598103934665603ull;
-    uint32_t f, faces = t->cube ? 6 : 1;
-
-    for (f = 0; f < faces; f++)
-        h = hash_bytes(h, t->offset + f * face_stride, tex_bytes_all(t));
-    if (t->palette)
-        h = hash_bytes(h, t->palette, 1024);
-    return h ? h : 1;
-}
-
-/* Whole-texture decode for the common formats.
- *
- * nv2a_backend_decode_texture goes through the CPU rasteriser's sampler once
- * per texel -- border, wrap, format and a bit-by-bit swizzle deposit for each
- * one. In Driving, where a dozen textures are rewritten every frame (render
- * targets, the 2x-wide back buffer), that was 44 ms a frame on the NV2A
- * thread the title waits on.
- *
- * This produces the same texels from the same helpers (d3d8_swizzle.h, which
- * the sampler uses): the swizzle offset is deposit(x, mask_x) | deposit(y,
- * mask_y), so it is two small tables per texture instead of a loop per texel,
- * and the channel expansions are tables of d3d8_expand_channel. Formats not
- * listed here still go through the sampler. RECOMP_GPUBE_TEXCHECK=1 decodes
- * every texture both ways and reports any texel that differs.
- *
- * Returns 1 decoded, 0 not handled here, -1 the sampler would fail too (a
- * palette format without a palette). */
-static uint32_t s_xo[4096], s_yo[4096];
-static uint8_t s_e4[16], s_e5[32], s_e6[64];
-
-static int fast_decode(const Nv2aTexture *t, uint32_t *out)
-{
-    const uint8_t *base = GUEST(t->offset);
-    const uint32_t *pal = NULL;
-    uint32_t w = t->width, h = t->height, fmt = t->color, x, y;
-    int swz;
-
-    if (!s_e6[63]) {
-        for (x = 0; x < 16; x++) s_e4[x] = (uint8_t)d3d8_expand_channel(x, 4);
-        for (x = 0; x < 32; x++) s_e5[x] = (uint8_t)d3d8_expand_channel(x, 5);
-        for (x = 0; x < 64; x++) s_e6[x] = (uint8_t)d3d8_expand_channel(x, 6);
-    }
-    if (t->cube)
-        return 0;
-    if (d3d8_format_dxt_block_bytes(fmt)) {
-        for (y = 0; y < h; y++)
-            for (x = 0; x < w; x++)
-                d3d8_dxt_decode_texel(base, fmt, x, y, w, &out[(size_t)y * w + x]);
-        return 1;
-    }
-
-    /* The swizzled formats decode as their linear twins (the sampler's
-     * linear_twin); 0x0B, the palette format, is only ever swizzled. */
-    swz = d3d8_format_is_swizzled(fmt);
-    if (swz) {
-        switch (fmt) {
-        case 0x02: fmt = 0x10; break;
-        case 0x03: fmt = 0x1C; break;
-        case 0x04: fmt = 0x1D; break;
-        case 0x05: fmt = 0x11; break;
-        case 0x06: fmt = 0x12; break;
-        case 0x07: fmt = 0x1E; break;
-        case 0x0B: break;
-        default:   return 0;
-        }
-    } else if (fmt != 0x10 && fmt != 0x11 && fmt != 0x12 && fmt != 0x1C
-               && fmt != 0x1D && fmt != 0x1E) {
-        return 0;
-    }
-    if (fmt == 0x0B) {
-        if (!t->palette)
-            return -1;
-        pal = (const uint32_t *)GUEST(t->palette);
-    }
-    if (swz) {
-        uint32_t mx, my;
-        xbox_swizzle_masks(w, h, &mx, &my);
-        for (x = 0; x < w; x++) s_xo[x] = swizzle_deposit(x, mx);
-        for (y = 0; y < h; y++) s_yo[y] = swizzle_deposit(y, my);
-    }
-
-    for (y = 0; y < h; y++) {
-        const uint8_t *row = swz ? base : base + (size_t)y * t->pitch;
-        uint32_t *o = out + (size_t)y * w;
-        for (x = 0; x < w; x++) {
-            uint32_t i = swz ? (s_xo[x] | s_yo[y]) : x, v;
-            switch (fmt) {
-            case 0x12:                                      /* A8R8G8B8 */
-                o[x] = ((const uint32_t *)row)[i];
-                break;
-            case 0x1E:                                      /* X8R8G8B8 */
-                o[x] = ((const uint32_t *)row)[i] | 0xFF000000u;
-                break;
-            case 0x11:                                      /* R5G6B5 */
-                v = ((const uint16_t *)row)[i];
-                o[x] = 0xFF000000u | ((uint32_t)s_e5[(v >> 11) & 0x1F] << 16)
-                     | ((uint32_t)s_e6[(v >> 5) & 0x3F] << 8) | s_e5[v & 0x1F];
-                break;
-            case 0x10:                                      /* A1R5G5B5 */
-            case 0x1C:                                      /* X1R5G5B5 */
-                v = ((const uint16_t *)row)[i];
-                o[x] = (fmt == 0x1C || (v & 0x8000u) ? 0xFF000000u : 0u)
-                     | ((uint32_t)s_e5[(v >> 10) & 0x1F] << 16)
-                     | ((uint32_t)s_e5[(v >> 5) & 0x1F] << 8) | s_e5[v & 0x1F];
-                break;
-            case 0x1D:                                      /* A4R4G4B4 */
-                v = ((const uint16_t *)row)[i];
-                o[x] = ((uint32_t)s_e4[(v >> 12) & 0xF] << 24)
-                     | ((uint32_t)s_e4[(v >> 8) & 0xF] << 16)
-                     | ((uint32_t)s_e4[(v >> 4) & 0xF] << 8) | s_e4[v & 0xF];
-                break;
-            default:                                        /* 0x0B, P8 */
-                o[x] = pal[row[i]];
-                break;
-            }
-        }
-    }
-    return 1;
-}
-
-static uint32_t *s_check;
-static size_t s_check_n;
-static uint32_t s_check_tex, s_check_bad;
-
-static int decode_into(const Nv2aTexture *t)
-{
-    static int check = -1;
-    size_t n = (size_t)t->width * t->height;
-    int r;
-
-    if (s_decode_n < n) {
-        free(s_decode);
-        s_decode_n = n;
-        s_decode = (uint32_t *)malloc(s_decode_n * 4);
-        if (!s_decode) {
-            s_decode_n = 0;
-            return 0;
-        }
-    }
-    r = fast_decode(t, s_decode);
-    if (r < 0)
-        return 0;
-    if (!r)
-        return nv2a_backend_decode_texture(t, s_decode);
-
-    if (check < 0)
-        check = getenv("RECOMP_GPUBE_TEXCHECK") != NULL;
-    if (check) {
-        size_t i;
-        if (s_check_n < n) {
-            free(s_check);
-            s_check_n = n;
-            s_check = (uint32_t *)malloc(n * 4);
-            if (!s_check) {
-                s_check_n = 0;
-                return 1;
-            }
-        }
-        s_check_tex++;
-        if (nv2a_backend_decode_texture(t, s_check) && memcmp(s_check, s_decode, n * 4)) {
-            for (i = 0; i < n && s_check[i] == s_decode[i]; i++)
-                ;
-            if (s_check_bad++ < 32)
-                fprintf(stderr, "[GPUBE-TEXCHECK] MISMATCH %08X %ux%u fmt %02X pitch %u: "
-                                "texel (%u,%u) fast %08X sampler %08X\n",
-                        t->offset, t->width, t->height, t->color, t->pitch,
-                        (unsigned)(i % t->width), (unsigned)(i / t->width),
-                        s_decode[i], s_check[i]);
-            memcpy(s_decode, s_check, n * 4);     /* draw what the sampler gives */
-        }
-    }
-    return 1;
-}
-
-/* Whether [va, va + bytes) is guest memory: the 64 MB of RAM or its view in
- * the contiguous window at 0x80000000. A texture descriptor the executor
- * decoded from a desynchronised pushbuffer can name any address, and hashing
- * or decoding it then faulted the whole process (seen in the driving
- * missions); such a texture is skipped instead, as the executor's own reads
- * are bounds-checked. */
-static int guest_range_ok(uint32_t va, uint32_t bytes)
-{
-    const uint32_t ram = 64u * 1024u * 1024u;
-    uint32_t base = va >= 0x80000000u ? 0x80000000u : 0u;
-    uint32_t off = va - base;
-    return bytes <= ram && off <= ram - bytes;
-}
-
-static int tex_range_ok(const Nv2aTexture *t)
-{
-    uint32_t bytes = tex_bytes_all(t), faces = t->cube ? 6u : 1u;
-    if (t->cube) {
-        uint32_t stride = nv2a_backend_cube_face_stride(t);
-        if (!guest_range_ok(t->offset, stride * 5u + bytes))
-            return 0;
-    } else if (!guest_range_ok(t->offset, bytes * faces)) {
-        return 0;
-    }
-    return !t->palette || guest_range_ok(t->palette, 1024);
-}
 
 /* Whether texture t reads surface r exactly as it is: the same bytes, layout
  * and size, in A8R8G8B8, whose decode (fast_decode) copies texels unchanged
@@ -2116,7 +1587,7 @@ static ID3D11ShaderResourceView *tex_from_surface(const Nv2aTexture *t)
 {
     uint32_t i, lo = t->offset, hi;
 
-    hi = lo + (t->cube ? 6u * nv2a_backend_cube_face_stride(t) : tex_bytes_all(t));
+    hi = lo + (t->cube ? 6u * nv2a_backend_cube_face_stride(t) : nv2a_tex_bytes_all(t));
     for (i = 0; i < MAX_RT; i++) {
         Rt *r = &s_rt[i];
         if (!r->tex || r->va >= hi || r->va + rt_bytes(r) <= lo)
@@ -2171,7 +1642,7 @@ static void tex_ht_rebuild(void)
 static ID3D11ShaderResourceView *tex_get(const Nv2aTexture *t)
 {
     TexE *e = NULL, *victim = &s_tex[0];
-    uint32_t i, stride = 0, cube = t->cube ? 1 : 0, levels = tex_levels(t), pitch;
+    uint32_t i, stride = 0, cube = t->cube ? 1 : 0, levels = nv2a_tex_levels(t), pitch;
     uint32_t slot;
     uint64_t h;
     int fresh;
@@ -2179,7 +1650,7 @@ static ID3D11ShaderResourceView *tex_get(const Nv2aTexture *t)
 
     if (!t->width || !t->height || t->width > 4096 || t->height > 4096)
         return NULL;
-    if (!tex_range_ok(t))
+    if (!nv2a_tex_range_ok(t))
         return NULL;
     {
         ID3D11ShaderResourceView *v = tex_from_surface(t);
@@ -2192,7 +1663,7 @@ static ID3D11ShaderResourceView *tex_get(const Nv2aTexture *t)
         s_texstat_lookups++;
     if (cube && t->width != t->height)
         cube = 0;
-    pitch = tex_pitch(t);
+    pitch = nv2a_tex_pitch(t);
     slot = tex_ht_hash(t->offset, t->width, t->height, pitch, t->color, t->palette, cube, levels);
     while (s_tex_ht[slot]) {
         TexE *c = &s_tex[s_tex_ht[slot] - 1u];
@@ -2226,7 +1697,7 @@ static ID3D11ShaderResourceView *tex_get(const Nv2aTexture *t)
     {
         Nv2aTexture k = *t;
         k.cube = cube;
-        h = tex_hash(&k, stride);
+        h = nv2a_tex_hash(&k, stride);
     }
     if (texstat_on()) {
         s_texstat_hashes++;
@@ -2300,16 +1771,17 @@ static ID3D11ShaderResourceView *tex_get(const Nv2aTexture *t)
             lv.offset = t->offset + f * stride;
             lv.cube = 0;
             for (l = 0; l < levels; l++) {
-                lv.width = mip_dim(t->width, l);
-                lv.height = mip_dim(t->height, l);
-                if (!decode_into(&lv)) {
+                lv.width = nv2a_tex_mip_dim(t->width, l);
+                lv.height = nv2a_tex_mip_dim(t->height, l);
+                const uint32_t *px = nv2a_tex_decode(&lv);
+                if (!px) {
                     if (pt0) s_prof_tex_ms += qpc_ms() - pt0;
                     return NULL;
                 }
                 ID3D11DeviceContext_UpdateSubresource(s_ctx, (ID3D11Resource *)e->tex,
-                                                      l + f * levels, NULL, s_decode,
+                                                      l + f * levels, NULL, px,
                                                       lv.width * 4, 0);
-                lv.offset += level_bytes(t->color, lv.width, lv.height);
+                lv.offset += nv2a_tex_level_bytes(t->color, lv.width, lv.height);
             }
         }
     }
@@ -2506,7 +1978,7 @@ static ID3D11SamplerState *sampler(const Nv2aTexture *t)
     int i;
 
     memset(&d, 0, sizeof d);
-    if (mips_on()) {
+    if (nv2a_tex_mips_on()) {
         /* As the title set them. MIN: 1 box and 2 tent at LOD 0; 3/4 box/tent
          * from the nearest level, 5/6 between the two nearest; 7 convolution
          * at LOD 0, taken as tent. MAG: 1 box, 2 tent, 4 convolution (tent).
@@ -2951,9 +2423,9 @@ static void full_consts(const Nv2aBatch *b, FullConsts *pf, ID3D11ShaderResource
             srv2[st] = v;
         }
         /* rc_texel: a swizzled or compressed texture is addressed in [0,1],
-         * a linear one in texels (tex_normalized). */
-        f.tsc[st][0] = tex_normalized(t) ? 1.0f : 1.0f / (float)t->width;
-        f.tsc[st][1] = tex_normalized(t) ? 1.0f : 1.0f / (float)t->height;
+         * a linear one in texels (nv2a_tex_normalized). */
+        f.tsc[st][0] = nv2a_tex_normalized(t) ? 1.0f : 1.0f / (float)t->width;
+        f.tsc[st][1] = nv2a_tex_normalized(t) ? 1.0f : 1.0f / (float)t->height;
         smp[st] = sampler(t);
     }
     *pf = f;
@@ -3038,12 +2510,6 @@ static int vb_reserve(UINT bytes)
  * sum, as the C does neither. Programs compile once, synchronously -- a draw
  * is never skipped -- and are kept in shader_cache\ (RECOMP_GPUBE_SHADER_CACHE=0
  * keeps nothing on disk), so a program is compiled once per PC. */
-typedef struct {
-    float c[NV2A_VSH_CONSTANTS][4];
-    float pa[4];                /* aa_sx, aa_sy, near z, clip at near z */
-    float pf[4];                /* fog enable, mode, param 0, param 1 */
-    float cf[4];                /* oFog before the program writes it (carry_fog) */
-} ProgConsts;
 
 typedef struct {
     uint64_t key;
@@ -3062,269 +2528,6 @@ static ProgConsts s_prog_last;
 static UINT s_ib_bytes, s_ib_pos;
 static char s_vsrc[256 * 1024];
 
-static uint32_t vfld(const uint32_t *w, int dw, int lo, int n)
-{
-    return (w[dw] >> lo) & ((1u << n) - 1u);
-}
-
-typedef struct { char *p; size_t cap, len; } Txt;
-
-static void tx(Txt *t, const char *fmt, ...)
-{
-    va_list ap;
-    int n;
-    if (t->len >= t->cap)
-        return;
-    va_start(ap, fmt);
-    n = vsnprintf(t->p + t->len, t->cap - t->len, fmt, ap);
-    va_end(ap);
-    t->len = n < 0 || (size_t)n >= t->cap - t->len ? t->cap : t->len + (size_t)n;
-}
-
-/* One source operand, as dec_src and dec_read take it. */
-static void vsrc(Txt *t, const uint32_t *w, int which)
-{
-    static const char sw[] = "xyzw";
-    uint32_t neg, swz, mux, reg, ci = vfld(w, 1, 13, 8);
-
-    if (which == 0) {
-        neg = vfld(w, 1, 8, 1); swz = vfld(w, 1, 0, 8);
-        mux = vfld(w, 2, 26, 2); reg = vfld(w, 2, 28, 4);
-    } else if (which == 1) {
-        neg = vfld(w, 2, 25, 1); swz = vfld(w, 2, 17, 8);
-        mux = vfld(w, 2, 11, 2); reg = vfld(w, 2, 13, 4);
-    } else {
-        neg = vfld(w, 2, 10, 1); swz = vfld(w, 2, 2, 8);
-        mux = vfld(w, 3, 28, 2);
-        reg = (vfld(w, 2, 0, 2) << 2) | vfld(w, 3, 30, 2);
-    }
-    tx(t, neg ? "(-(" : "((");
-    if (mux == 1) {                             /* a temp; 12 is oPos, past it R0 */
-        if (reg == 12) tx(t, "op");
-        else           tx(t, "r%u", reg < 12 ? reg : 0u);
-    } else if (mux == 2) {
-        tx(t, "i.v%u", vfld(w, 1, 9, 4));
-    } else if (vfld(w, 3, 1, 1)) {              /* c[ci + a0.x], out of range c[0] */
-        tx(t, "cr(%u + a0)", ci);
-    } else {
-        tx(t, "c[%u]", ci < NV2A_VSH_CONSTANTS ? ci : 0u);
-    }
-    tx(t, ").%c%c%c%c)", sw[(swz >> 6) & 3], sw[(swz >> 4) & 3], sw[(swz >> 2) & 3], sw[swz & 3]);
-}
-
-static const char *vmask(uint32_t m, char out[6])
-{
-    int n = 0;
-    out[n++] = '.';
-    if (m & 8) out[n++] = 'x';
-    if (m & 4) out[n++] = 'y';
-    if (m & 2) out[n++] = 'z';
-    if (m & 1) out[n++] = 'w';
-    out[n] = 0;
-    return out;
-}
-
-/* A temp register by number, as the interpreter writes it: 12 is oPos, past
- * it nothing. */
-static const char *vtemp(uint32_t r, char out[8])
-{
-    if (r == 12) return "op";
-    if (r < 12) { snprintf(out, 8, "r%u", r); return out; }
-    return NULL;
-}
-
-/* The program as HLSL: prog() is vsh_run_dec, main the vertex shader, cs the
- * compute shader the check runs. 0 if it did not fit. */
-static size_t prog_hlsl(const Nv2aProgramBatch *pb, char *buf, size_t cap)
-{
-    Txt t = { buf, cap, 0 };
-    const char *np = persp_color() ? "" : "noperspective ";
-    uint32_t k, a;
-
-    { /* The NV2A's 1/16-pixel grid, as the CPU rasteriser applies it
-         * (nv2a_pb_exec.c, subpixel_snap_on); RECOMP_SUBPIXEL_SNAP=0 off. */
-        const char *e = getenv("RECOMP_SUBPIXEL_SNAP");
-        tx(&t, "#define SNAP %d\n", !(e && e[0] == '0'));
-    }
-    { /* A vertex's depth as it is, for the clipper to cut the triangle at the
-         near plane and interpolate it as the CPU rasteriser does
-         (raster_xf_clipped: z * w, clipped, then divided); the rasteriser
-         clamps each pixel's depth to the viewport's 0..1 (depth clip is off).
-         Clamped per vertex before clipping, a triangle reaching behind the
-         eye -- the river below the van in the driving missions' Paris --
-         took 0 or 1 at that corner and wrong depths across, lost the depth
-         test and vanished and came back as the view moved.
-         RECOMP_GPUBE_Z_SATURATE=1 clamps per vertex, as before. */
-        const char *e = getenv("RECOMP_GPUBE_Z_SATURATE");
-        tx(&t, "#define ZSAT %d\n", e && e[0] == '1');
-    }
-    tx(&t,
-       "cbuffer C : register(b0) { float4 vp; float4 tx; float4 wd; };\n"
-       "cbuffer P : register(b2) { float4 c[%u]; float4 pa; float4 pf; float4 cf; };\n"
-       "struct VI {\n", NV2A_VSH_CONSTANTS);
-    for (a = 0; a < NV2A_VSH_INPUTS; a++)
-        if ((pb->input_mask >> a) & 1)
-            tx(&t, "  float4 v%u : ATTR%u;\n", a, a);
-    if (!pb->input_mask)
-        tx(&t, "  uint pad_ : PADDING;\n"); /* never read; VI cannot be empty */
-    tx(&t,
-       "};\n"
-       "struct VX { float4 pos, d0, d1, fog, t0, t1, t2, t3; };\n"
-       "struct VO { float4 p : SV_Position; %sfloat4 d0 : COLOR0;\n"
-       "  %sfloat4 d1 : COLOR1; %sfloat fog : TEXCOORD9;\n"
-       "  float4 t0 : TEXCOORD0; float4 t1 : TEXCOORD1; float4 t2 : TEXCOORD2; float4 t3 : TEXCOORD3;\n"
-       "  noperspective float rw : TEXCOORD6; float wv : TEXCOORD7; float2 cd : CLIPDIST; };\n"
-       "float4 cr(int i) { return c[(i < 0 || i >= %u) ? 0 : i]; }\n"
-       "#define INF asfloat(0x7F800000u)\n"
-       /* run_ilu, case by case */
-       "float rcp_(float x) { precise float r = 1.0 / x; return x == 0.0 ? INF : r; }\n"
-       "float rcc_(float x) {\n"
-       "  precise float f = 1.0 / x;\n"
-       "  if (abs(f) < 5.42101e-20) f = f < 0.0 ? -5.42101e-20 : 5.42101e-20;\n"
-       "  if (abs(f) > 1.884467e19) f = f < 0.0 ? -1.884467e19 : 1.884467e19;\n"
-       "  return f;\n"
-       "}\n"
-       "float4 vexp(float x) { precise float fl = floor(x); return float4(exp2(fl), x - fl, exp2(x), 1.0); }\n"
-       "float4 vlog(float x) {\n"
-       "  precise float ax = abs(x);\n"
-       "  if (ax == 0.0) return float4(-INF, 1.0, -INF, 1.0);\n"
-       "  precise float e = floor(log2(ax));\n"
-       "  return float4(e, ax / exp2(e), log2(ax), 1.0);\n"
-       "}\n"
-       /* powf: x^0 is 1 for any x, 0^p is 0 above 0 and inf below; the
-        * GPU's exp2(p * log2(x)) gives NaN for 0^0. */
-       "float cpow(float x, float p) {\n"
-       "  if (p == 0.0) return 1.0;\n"
-       "  if (x == 0.0) return p < 0.0 ? INF : 0.0;\n"
-       "  return pow(x, p);\n"
-       "}\n"
-       "float4 vlit(float4 c) {\n"
-       "  float nl = c.x > 0.0 ? c.x : 0.0, nh = c.y > 0.0 ? c.y : 0.0;\n"
-       "  float p = c.w < -127.9961 ? -127.9961 : (c.w > 127.9961 ? 127.9961 : c.w);\n"
-       "  return float4(1.0, nl, c.x > 0.0 ? cpow(nh, p) : 0.0, 1.0);\n"
-       "}\n"
-       /* the colour clamp: NaN reads as 0 */
-       "float4 c01(float4 v) { return v > 1.0 ? 1.0 : (v >= 0.0 ? v : 0.0); }\n"
-       /* fog_factor */
-       "float fogf(float d) {\n"
-       "  if (pf.x == 0.0) return 1.0;\n"
-       "  uint m = (uint)pf.y; precise float f;\n"
-       "  if (m == 0x800 || m == 0x802) f = pf.z + exp2(d * pf.w * 16.0) - 1.5;\n"
-       "  else if (m == 0x801 || m == 0x803) f = pf.z + exp2(-d * d * pf.w * pf.w * 32.0) - 1.5;\n"
-       "  else f = pf.z + d * pf.w - 1.0;\n"
-       "  if (m == 0x802 || m == 0x803 || m == 0x804) f = abs(f);\n"
-       "  if ((asuint(f) & 0x7fffffffu) > 0x7f800000u) f = 1.0;   /* NaN */\n"
-       "  return f < 0.0 ? 0.0 : (f > 1.0 ? 1.0 : f);\n"
-       "}\n"
-       "VX prog(VI i) {\n"
-       "  precise float4 r0 = 0, r1 = 0, r2 = 0, r3 = 0, r4 = 0, r5 = 0;\n"
-       "  precise float4 r6 = 0, r7 = 0, r8 = 0, r9 = 0, r10 = 0, r11 = 0, op = 0;\n"
-       "  precise float4 o1 = 0, o2 = 0, o3 = float4(0, 0, 0, 1), o4 = float4(0, 0, 0, 1);\n"
-       "  precise float4 o5 = cf, o6 = 0, o7 = 0, o8 = 0, o9 = float4(0, 0, 0, 1);\n"
-       "  precise float4 o10 = float4(0, 0, 0, 1), o11 = float4(0, 0, 0, 1), o12 = float4(0, 0, 0, 1);\n"
-       "  int a0 = 0;\n", np, np, np, NV2A_VSH_CONSTANTS);
-
-    for (k = 0; k < pb->length; k++) {
-        const uint32_t *w = pb->program[k];
-        uint32_t mac = vfld(w, 1, 21, 4), ilu = vfld(w, 1, 25, 3);
-        uint32_t mac_mask = vfld(w, 3, 24, 4), ilu_mask = vfld(w, 3, 16, 4);
-        uint32_t tdst = vfld(w, 3, 20, 4), omask = vfld(w, 3, 12, 4);
-        uint32_t oaddr = vfld(w, 3, 3, 8);
-        char m[6], nb[8];
-        const char *d;
-
-        tx(&t, "  { /* %u: %08X %08X %08X */\n    precise float4 A = ", k, w[1], w[2], w[3]);
-        vsrc(&t, w, 0);
-        tx(&t, ", B = ");
-        vsrc(&t, w, 1);
-        tx(&t, ", C = ");
-        vsrc(&t, w, 2);
-        tx(&t, ";\n    precise float4 M = 0, I = 0;\n");
-        switch (mac) {                             /* run_mac */
-        case 0:  break;
-        case 2:  tx(&t, "    M = A * B;\n"); break;
-        case 3:  tx(&t, "    M = A + C;\n"); break;
-        case 4:  tx(&t, "    M = A * B; M = M + C;\n"); break;
-        case 5:  tx(&t, "    { precise float s = A.x * B.x + A.y * B.y + A.z * B.z; M = s.xxxx; }\n"); break;
-        case 6:  tx(&t, "    { precise float s = A.x * B.x + A.y * B.y + A.z * B.z + B.w; M = s.xxxx; }\n"); break;
-        case 7:  tx(&t, "    { precise float s = A.x * B.x + A.y * B.y + A.z * B.z + A.w * B.w; M = s.xxxx; }\n"); break;
-        case 8:  tx(&t, "    M = float4(1.0, A.y * B.y, A.z, B.w);\n"); break;
-        case 9:  tx(&t, "    M = A < B ? A : B;\n"); break;
-        case 10: tx(&t, "    M = A >= B ? A : B;\n"); break;
-        case 11: tx(&t, "    M = A < B ? 1.0 : 0.0;\n"); break;
-        case 12: tx(&t, "    M = A >= B ? 1.0 : 0.0;\n"); break;
-        case 13: tx(&t, "    M = A; a0 = (int)floor(A.x + 0.001);\n"); break;
-        default: tx(&t, "    M = A;\n"); break;   /* mov, and 14/15 as the C leaves them */
-        }
-        switch (ilu) {                             /* run_ilu */
-        case 0:  break;
-        case 2:  tx(&t, "    I = rcp_(C.x).xxxx;\n"); break;
-        case 3:  tx(&t, "    I = rcc_(C.x).xxxx;\n"); break;
-        case 4:  tx(&t, "    { precise float s = sqrt(abs(C.x)); s = 1.0 / s; I = s.xxxx; }\n"); break;
-        case 5:  tx(&t, "    I = vexp(C.x);\n"); break;
-        case 6:  tx(&t, "    I = vlog(C.x);\n"); break;
-        case 7:  tx(&t, "    I = vlit(C);\n"); break;
-        default: tx(&t, "    I = C;\n"); break;   /* mov */
-        }
-        /* The writes, in the interpreter's order: MAC temp, ILU temp (R1 when
-         * paired with any MAC op), then the output. */
-        if (mac && mac != 13 && mac_mask && (d = vtemp(tdst, nb)) != NULL)
-            tx(&t, "    %s%s = M%s;\n", d, vmask(mac_mask, m), m);
-        if (ilu && ilu_mask && (d = vtemp(mac ? 1u : tdst, nb)) != NULL)
-            tx(&t, "    %s%s = I%s;\n", d, vmask(ilu_mask, m), m);
-        if (omask && vfld(w, 3, 11, 1) && oaddr < 13) {   /* to c[]: never sent here */
-            const char *src = vfld(w, 3, 2, 1) ? "I" : "M";
-            if (oaddr == 0) tx(&t, "    op%s = %s%s;\n", vmask(omask, m), src, m);
-            else            tx(&t, "    o%u%s = %s%s;\n", oaddr, vmask(omask, m), src, m);
-        }
-        tx(&t, "  }\n");
-    }
-    tx(&t,
-       "  VX x;\n"
-       "  x.pos = op; x.d0 = c01(o3); x.d1 = c01(o4); x.fog = o5;\n"
-       "  x.t0 = o9; x.t1 = o10; x.t2 = o11; x.t3 = o12;\n"
-       "  return x;\n"
-       "}\n"
-       /* transform_vertex, backend_full_from_xf, the full vertex shader, and
-        * the two near planes as clip distances (xf_clip_dist: w = 1e-3, and
-        * screen z = near z). w > 0 takes the full shader's w exactly; a w at
-        * or behind the eye stays as it is for the clipper. */
-       "VO main(VI i) {\n"
-       "  VX x = prog(i);\n"
-       "  precise float4 pos = x.pos;\n"
-       "  if (asuint(pos.w) == 0u) pos.w = 1.0;\n"
-       "  pos.x = pos.x * pa.x; pos.y = pos.y * pa.y;\n"
-       "  precise float w = pos.w, rhw = 1.0 / w;\n"
-       "  precise float wc = w > 0.0 ? 1.0 / max(rhw, 1e-20) : w;\n"
-       "  if (SNAP) pos.xy = trunc(pos.xy * 16.0) / 16.0;\n"
-       "  precise float sx = pos.x * vp.x - 1.0, sy = 1.0 + pos.y * vp.y, sz = pos.z * vp.z;\n"
-       "  if (ZSAT) sz = saturate(sz);\n"
-       "  precise float zd = pos.z * w - pa.z * w;\n"
-       "  VO o;\n"
-       "  o.p = float4(sx * wc, sy * wc, sz * wc, wc);\n"
-       "  o.d0 = x.d0; o.d1 = x.d1; o.fog = fogf(x.fog.x);\n"
-       "  o.t0 = x.t0; o.t1 = x.t1; o.t2 = x.t2; o.t3 = x.t3;\n"
-       "  o.rw = rhw; o.wv = w;\n"
-       "  o.cd = float2(w - 1e-3, pa.w != 0.0 ? zd : 1.0);\n"
-       "  if ((asuint(o.cd.x) & 0x7f800000u) == 0x7f800000u\n"
-       "      || (asuint(zd) & 0x7f800000u) == 0x7f800000u) o.cd = -1.0;   /* no position at all */\n"
-       "  return o;\n"
-       "}\n"
-       /* Only when cs is compiled (compile_cached defines ENTRY_<entry>): vkd3d,
-        * Wine's compiler, gives up on the whole file at this buffer's store. */
-       "#ifdef ENTRY_cs\n"
-       "StructuredBuffer<float4> cin : register(t0);\n"
-       "RWStructuredBuffer<VX> cout : register(u0);\n"
-       "[numthreads(64, 1, 1)] void cs(uint3 id : SV_DispatchThreadID) {\n"
-       "  VI i;\n");
-    for (a = 0; a < NV2A_VSH_INPUTS; a++)
-        if ((pb->input_mask >> a) & 1)
-            tx(&t, "  i.v%u = cin[id.x * 16 + %u];\n", a, a);
-    if (!pb->input_mask)
-        tx(&t, "  i.pad_ = 0;\n");
-    tx(&t, "  cout[id.x] = prog(i);\n}\n#endif\n");
-    return t.len < t.cap ? t.len : 0;
-}
 
 static uint64_t fnv64(const void *p, size_t n, uint64_t h)
 {
@@ -3337,8 +2540,6 @@ static uint64_t fnv64(const void *p, size_t n, uint64_t h)
 /* Set once the shader compiler has refused SV_ClipDistance (compile_cached).
  * GPU-transformed draws then clip in their pixel shaders instead (PSH_CLIP). */
 static int s_no_clipdist;
-/* In psh_get's wbuf_mode: read the clip distances (TEXCOORD8) and discard. */
-#define PSH_CLIP 4u
 
 /* Compiled bytecode for one entry of src: from shader_cache\ if it is there,
  * else compiled and stored there. ENTRY_<entry> is defined, and CLIPDIST is
@@ -3452,13 +2653,6 @@ static ID3DBlob *prog_compile(const char *src, size_t len, const char *entry,
 
 /* ---- Specialized register-combiner pixel shaders ------------------------ */
 
-typedef struct {
-    uint32_t n_stages, flags;
-    uint32_t cw[8][4];
-    uint32_t final0, final1, stage_program;
-    uint32_t stage_valid, cube_mask, clip_plane_mode, alpha_kill;
-    uint32_t alpha_func, wbuf_mode;
-} PshKey;
 
 typedef struct {
     uint64_t           hash;
@@ -3471,222 +2665,6 @@ typedef struct {
 static PshE     s_psh[PSH_CACHE];
 static uint32_t s_psh_count;
 
-static void psh_emit_in(Txt *t, uint32_t b, int is_rgb)
-{
-    static const char *const z3[] = {
-        "float3(0,0,0)", "float3(1,1,1)", "float3(-1,-1,-1)", "float3(1,1,1)",
-        "float3(-0.5,-0.5,-0.5)", "float3(0.5,0.5,0.5)", "float3(0,0,0)", "float3(0,0,0)"
-    };
-    static const char *const z1[] = { "0.0", "1.0", "-1.0", "1.0", "-0.5", "0.5", "0.0", "0.0" };
-    uint32_t reg = b & 0xFu, is_a = (b >> 4) & 1u, m = (b >> 5) & 7u;
-    char src[16];
-
-    if (reg == 0) {
-        tx(t, "%s", is_rgb ? z3[m] : z1[m]);
-        return;
-    }
-    snprintf(src, sizeof src, "r%u.%s", reg, is_rgb ? (is_a ? "aaa" : "rgb") : (is_a ? "a" : "b"));
-    switch (m) {
-    case 0: tx(t, "max(%s,0.0)", src); break;
-    case 1: tx(t, "(1.0-saturate(%s))", src); break;
-    case 2: tx(t, "(2.0*max(%s,0.0)-1.0)", src); break;
-    case 3: tx(t, "(-2.0*max(%s,0.0)+1.0)", src); break;
-    case 4: tx(t, "(max(%s,0.0)-0.5)", src); break;
-    case 5: tx(t, "(-max(%s,0.0)+0.5)", src); break;
-    case 6: tx(t, "%s", src); break;
-    default: tx(t, "(-%s)", src); break;
-    }
-}
-
-static void psh_emit_out(Txt *t, const char *expr, uint32_t mo)
-{
-    switch (mo) {
-    case 0x08: tx(t, "clamp((%s)-0.5,-1.0,1.0)", expr); break;
-    case 0x10: tx(t, "clamp((%s)*2.0,-1.0,1.0)", expr); break;
-    case 0x18: tx(t, "clamp(((%s)-0.5)*2.0,-1.0,1.0)", expr); break;
-    case 0x20: tx(t, "clamp((%s)*4.0,-1.0,1.0)", expr); break;
-    case 0x30: tx(t, "clamp((%s)*0.5,-1.0,1.0)", expr); break;
-    default:   tx(t, "clamp(%s,-1.0,1.0)", expr); break;
-    }
-}
-
-static size_t psh_hlsl(const PshKey *k, char *buf, size_t cap)
-{
-    static const char comp[] = "xyzw";
-    Txt t = { buf, cap, 0 };
-    const char *np = persp_color() ? "" : "noperspective ";
-    uint32_t s, q, j;
-
-    tx(&t,
-       "cbuffer C : register(b0) { float4 vp; float4 tx; float4 wd; };\n"
-       "cbuffer F : register(b1) {\n"
-       "  uint4 cw[8]; float4 fac0[8]; float4 fac1[8];\n"
-       "  uint4 fin; float4 fc0, fc1; float4 fogc; uint4 stg; float4 tsc[4];\n"
-       "};\n"
-       "struct VO { float4 p : SV_Position; %sfloat4 d0 : COLOR0;\n"
-       "  %sfloat4 d1 : COLOR1; %sfloat fog : TEXCOORD9;\n"
-       "  float4 t0 : TEXCOORD0; float4 t1 : TEXCOORD1; float4 t2 : TEXCOORD2; float4 t3 : TEXCOORD3;\n"
-       "  noperspective float rw : TEXCOORD6; };\n"
-       "Texture2D tx2[4] : register(t0); TextureCube txc[4] : register(t4); SamplerState sm[4] : register(s0);\n",
-       np, np, np);
-
-    tx(&t, "float4 ps(VO i%s%s%s) : SV_Target {\n",
-       (k->wbuf_mode & 3u) == 2 ? ", float wv : TEXCOORD7" : "",
-       (k->wbuf_mode & PSH_CLIP) ? ", float2 cd : TEXCOORD8" : "",
-       (k->wbuf_mode & 3u) ? ", out float d : SV_Depth" : "");
-    if ((k->wbuf_mode & PSH_CLIP))
-        tx(&t, "  clip(cd);\n");
-    if ((k->wbuf_mode & 3u) == 1)
-        tx(&t, "  d = saturate((1.0 / max(i.rw, 1e-30) - wd.x) * wd.y);\n");
-    else if ((k->wbuf_mode & 3u) == 2)
-        tx(&t, "  d = saturate((wv - wd.x) * wd.y);\n");
-
-    for (s = 0; s < 4; s++) {
-        uint32_t mode = (k->stage_program >> (s * 5)) & 0x1Fu;
-        int valid = ((k->stage_valid >> s) & 1u) != 0;
-        int is_cube = ((k->cube_mask >> s) & 1u) != 0;
-        if (mode == 0) {
-            tx(&t, "  float4 t%u = float4(0,0,0,1);\n", s);
-        } else if (mode == 1 || mode == 2) {
-            if (!valid)
-                tx(&t, "  float4 t%u = float4(1,1,1,1);\n", s);
-            else
-                tx(&t, "  float q%u = i.t%u.w != 0.0 ? i.t%u.w : 1.0;\n"
-                       "  float4 t%u = tx2[%u].Sample(sm[%u], (i.t%u.xy / q%u) * tsc[%u].xy);\n",
-                   s, s, s, s, s, s, s, s, s);
-        } else if (mode == 3) {
-            if (!valid)
-                tx(&t, "  float4 t%u = float4(1,1,1,1);\n", s);
-            else if (is_cube)
-                tx(&t, "  float4 t%u = txc[%u].Sample(sm[%u], i.t%u.xyz);\n", s, s, s, s);
-            else
-                tx(&t, "  float4 t%u = tx2[%u].Sample(sm[%u], i.t%u.xy * tsc[%u].xy);\n", s, s, s, s, s);
-        } else if (mode == 4) {
-            tx(&t, "  float4 t%u = saturate(i.t%u);\n", s, s);
-        } else if (mode == 5) {
-            for (j = 0; j < 4; j++) {
-                int ge = ((k->clip_plane_mode >> (s * 4 + j)) & 1u) != 0;
-                tx(&t, "  if (i.t%u.%c %s 0.0) discard;\n", s, comp[j], ge ? ">=" : "<");
-            }
-            tx(&t, "  float4 t%u = float4(0,0,0,0);\n", s);
-        } else {
-            tx(&t, "  float4 t%u = float4(0,0,0,0);\n", s);
-        }
-    }
-    for (q = 0; q < 4; q++)
-        if ((k->alpha_kill >> q) & 1u)
-            tx(&t, "  if (t%u.a == 0.0) discard;\n", q);
-
-    tx(&t,
-       "  float4 r1 = 0, r2 = 0, r3 = float4(fogc.rgb, i.fog), r4 = i.d0, r5 = i.d1;\n"
-       "  float4 r6 = 0, r7 = 0, r8 = t0, r9 = t1, r10 = t2, r11 = t3;\n"
-       "  float4 r12 = float4(0, 0, 0, %s);\n"
-       "  float4 r13 = 0, r14 = 0, r15 = 0;\n",
-       (k->stage_program & 0x1Fu) ? "t0.a" : "1.0");
-
-    for (s = 0; s < k->n_stages; s++) {
-        uint32_t icw = k->cw[s][0], aicw = k->cw[s][1], ocw = k->cw[s][2], aocw = k->cw[s][3];
-        uint32_t fl = ocw >> 12, afl = aocw >> 12;
-        uint32_t d_ab = (ocw >> 4) & 0xFu, d_cd = ocw & 0xFu, d_ms = (ocw >> 8) & 0xFu;
-        uint32_t d_aab = (aocw >> 4) & 0xFu, d_acd = aocw & 0xFu, d_ams = (aocw >> 8) & 0xFu;
-        int need_rgb = d_ab || d_cd || d_ms;
-        int need_alp = d_aab || d_acd || d_ams;
-        int need_mux = (d_ms && (fl & 4u)) || (d_ams && (afl & 4u));
-
-        tx(&t, "  {\n    r1 = fac0[%u]; r2 = fac1[%u];\n",
-           (k->flags & 0x010u) ? s : 0u, (k->flags & 0x100u) ? s : 0u);
-        if (need_mux) {
-            if (k->flags & 1u)
-                tx(&t, "    bool mux = r12.a >= 0.5;\n");
-            else
-                tx(&t, "    bool mux = (((int)(r12.a * 255.0)) & 1) != 0;\n");
-        }
-        if (need_rgb) {
-            uint32_t mo = fl & 0x38u;
-            if (d_ab || d_ms) {
-                tx(&t, "    float3 A = "); psh_emit_in(&t, icw >> 24, 1);
-                tx(&t, ", B = "); psh_emit_in(&t, icw >> 16, 1); tx(&t, ";\n");
-                tx(&t, "    float3 pab = %s;\n", (fl & 2u) ? "dot(A,B).xxx" : "(A*B)");
-            }
-            if (d_cd || d_ms) {
-                tx(&t, "    float3 C = "); psh_emit_in(&t, icw >> 8, 1);
-                tx(&t, ", D = "); psh_emit_in(&t, icw, 1); tx(&t, ";\n");
-                tx(&t, "    float3 pcd = %s;\n", (fl & 1u) ? "dot(C,D).xxx" : "(C*D)");
-            }
-            if (d_ab) { tx(&t, "    float3 ab = "); psh_emit_out(&t, "pab", mo); tx(&t, ";\n"); }
-            if (d_cd) { tx(&t, "    float3 cd = "); psh_emit_out(&t, "pcd", mo); tx(&t, ";\n"); }
-            if (d_ms) {
-                tx(&t, "    float3 ms = ");
-                psh_emit_out(&t, (fl & 4u) ? "(mux ? pcd : pab)" : "(pab + pcd)", mo);
-                tx(&t, ";\n");
-            }
-        }
-        if (need_alp) {
-            uint32_t amo = afl & 0x38u;
-            if (d_aab || d_ams) {
-                tx(&t, "    float aA = "); psh_emit_in(&t, aicw >> 24, 0);
-                tx(&t, ", aB = "); psh_emit_in(&t, aicw >> 16, 0); tx(&t, ";\n");
-                tx(&t, "    float apab = aA * aB;\n");
-            }
-            if (d_acd || d_ams) {
-                tx(&t, "    float aC = "); psh_emit_in(&t, aicw >> 8, 0);
-                tx(&t, ", aD = "); psh_emit_in(&t, aicw, 0); tx(&t, ";\n");
-                tx(&t, "    float apcd = aC * aD;\n");
-            }
-            if (d_aab) { tx(&t, "    float aab = "); psh_emit_out(&t, "apab", amo); tx(&t, ";\n"); }
-            if (d_acd) { tx(&t, "    float acd = "); psh_emit_out(&t, "apcd", amo); tx(&t, ";\n"); }
-            if (d_ams) {
-                tx(&t, "    float ams = ");
-                psh_emit_out(&t, (afl & 4u) ? "(mux ? apcd : apab)" : "(apab + apcd)", amo);
-                tx(&t, ";\n");
-            }
-        }
-        if (d_ab) {
-            tx(&t, "    r%u.rgb = ab;\n", d_ab);
-            if (fl & 0x80u) tx(&t, "    r%u.a = ab.z;\n", d_ab);
-        }
-        if (d_cd) {
-            tx(&t, "    r%u.rgb = cd;\n", d_cd);
-            if (fl & 0x40u) tx(&t, "    r%u.a = cd.z;\n", d_cd);
-        }
-        if (d_ms) tx(&t, "    r%u.rgb = ms;\n", d_ms);
-        if (d_aab) tx(&t, "    r%u.a = aab;\n", d_aab);
-        if (d_acd) tx(&t, "    r%u.a = acd;\n", d_acd);
-        if (d_ams) tx(&t, "    r%u.a = ams;\n", d_ams);
-        tx(&t, "  }\n");
-    }
-
-    if (k->final0 || k->final1) {
-        uint32_t f0 = k->final0, f1 = k->final1, ff = f1 & 0xFFu;
-        tx(&t, "  r1 = fc0; r2 = fc1;\n");
-        tx(&t, "  {\n    float3 fa = %s, fb = %s;\n",
-           (ff & 0x40u) ? "(1.0 - r5.rgb)" : "r5.rgb",
-           (ff & 0x20u) ? "(1.0 - r12.rgb)" : "r12.rgb");
-        tx(&t, "    r14 = float4(%s, 0.0);\n",
-           (ff & 0x80u) ? "saturate(fa + fb)" : "(fa + fb)");
-        tx(&t, "    float3 fE = "); psh_emit_in(&t, f1 >> 24, 1);
-        tx(&t, ", fF = "); psh_emit_in(&t, f1 >> 16, 1); tx(&t, ";\n");
-        tx(&t, "    r15 = float4(fE * fF, 0.0);\n");
-        tx(&t, "    float3 fA = "); psh_emit_in(&t, f0 >> 24, 1);
-        tx(&t, ", fB = "); psh_emit_in(&t, f0 >> 16, 1);
-        tx(&t, ", fC = "); psh_emit_in(&t, f0 >> 8, 1);
-        tx(&t, ", fD = "); psh_emit_in(&t, f0, 1); tx(&t, ";\n");
-        tx(&t, "    float fAl = "); psh_emit_in(&t, f1 >> 8, 0); tx(&t, ";\n");
-        tx(&t, "    float4 o = saturate(float4(fD + fC * (1.0 - fA) + fB * fA, fAl));\n");
-    } else {
-        tx(&t, "  {\n    float4 o = saturate(r12);\n");
-    }
-
-    if (k->alpha_func < 7u) {
-        static const char *const ops[] = { NULL, "<", "==", "<=", ">", "!=", ">=" };
-        if (k->alpha_func == 0u)
-            tx(&t, "    discard;\n");
-        else
-            tx(&t, "    if (!(round(o.a * 255.0) %s tx.z)) discard;\n", ops[k->alpha_func]);
-    }
-    tx(&t, "    return o;\n  }\n}\n");
-    return t.len < t.cap ? t.len : 0;
-}
 
 /* ponytail: no PSH_CLIP variants of these, so with RECOMP_GPUBE_SPEC_PS=0 or
  * a full cache a compiler without SV_ClipDistance draws unclipped. */
@@ -3747,7 +2725,7 @@ static ID3D11PixelShader *psh_get(const Nv2aRenderState *rs, const FullConsts *f
     for (i = 0; i < PSH_CACHE; i++) {
         PshE *e = &s_psh[(slot + i) & (PSH_CACHE - 1)];
         if (!e->hash) {
-            size_t len = psh_hlsl(&key, s_vsrc, sizeof s_vsrc);
+            size_t len = nv2a_hlsl_psh(&key, s_vsrc, sizeof s_vsrc);
             ID3DBlob *code = len ? compile_cached("psh", D3DCOMPILE_OPTIMIZATION_LEVEL3,
                                                   s_vsrc, len, "ps", "ps_5_0", &ms) : NULL;
             e->hash = h;
@@ -3804,7 +2782,7 @@ static Prog *prog_get(const Nv2aProgramBatch *pb)
         return NULL;                            /* full: a thousand programs */
     if (!p->key) {
         p->key = key;
-        len = prog_hlsl(pb, s_vsrc, sizeof s_vsrc);
+        len = nv2a_hlsl_prog(pb, s_vsrc, sizeof s_vsrc);
         code = len ? prog_compile(s_vsrc, len, "main", "vs_5_0", &ms) : NULL;
         if (code) {
             for (i = 0; i < NV2A_VSH_INPUTS; i++) {
@@ -3947,7 +2925,7 @@ static void prog_check(Prog *p, const Nv2aProgramBatch *pb)
         return;
     if (!p->cs) {
         uint64_t ms;
-        size_t len = prog_hlsl(pb, s_vsrc, sizeof s_vsrc);
+        size_t len = nv2a_hlsl_prog(pb, s_vsrc, sizeof s_vsrc);
         ID3DBlob *code = len ? prog_compile(s_vsrc, len, "cs", "cs_5_0", &ms) : NULL;
         if (!code)
             return;
@@ -4109,25 +3087,6 @@ static void draw_program(const Nv2aSurface *s, const Nv2aBatch *b)
 
 /* ---- Fixed-function T&L on the GPU (Nv2aFfpBatch) ---------------------- */
 
-typedef struct {
-    float    composite[4][4];
-    float    mv[4][4];
-    float    inv_mv[4][4];
-    float    tex_mat[16][4];
-    float    tg_plane[12][4];
-    float    vp_off[4];
-    float    pa[4];
-    float    pf[4];
-    float    fog_plane[4];
-    float    scene_amb[4];
-    float    mat_emiss[4];
-    uint32_t flags[4];
-    uint32_t tg_mode[4][4];
-    float    light_amb[8][4];
-    float    light_dif[8][4];
-    float    light_pos[8][4];
-    float    light_att[8][4];
-} FfpConsts;
 
 static ID3D11VertexShader *s_vs_ffp;
 static ID3D11InputLayout  *s_il_ffp;
@@ -4147,9 +3106,7 @@ static int ffp_ensure(void)
         { "ATTR", 6, DXGI_FORMAT_R32G32B32A32_FLOAT, 0,  96, D3D11_INPUT_PER_VERTEX_DATA, 0 },
         { "ATTR", 7, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 112, D3D11_INPUT_PER_VERTEX_DATA, 0 },
     };
-    Txt t = { s_vsrc, sizeof s_vsrc, 0 };
-    const char *np = persp_color() ? "" : "noperspective ";
-    const char *e_snap, *e_zsat;
+    size_t len;
     uint64_t ms = 0;
     ID3DBlob *code;
     D3D11_BUFFER_DESC bd;
@@ -4159,178 +3116,14 @@ static int ffp_ensure(void)
     if (s_ffp_failed)
         return 0;
 
-    /* Here, not above: this is called for every draw, and getenv is slow. */
-    e_snap = getenv("RECOMP_SUBPIXEL_SNAP");
-    e_zsat = getenv("RECOMP_GPUBE_Z_SATURATE");
-    tx(&t, "#define SNAP %d\n#define ZSAT %d\n",
-       !(e_snap && e_snap[0] == '0'), e_zsat && e_zsat[0] == '1');
-    tx(&t,
-       "cbuffer C : register(b0) { float4 vp; float4 tx; float4 wd; };\n"
-       "cbuffer FFP : register(b2) {\n"
-       "  float4 composite[4]; float4 mv[4]; float4 inv_mv[4];\n"
-       "  float4 tex_mat[16]; float4 tg_plane[12];\n"
-       "  float4 vp_off; float4 pa; float4 pf; float4 fog_plane;\n"
-       "  float4 scene_amb; float4 mat_emiss;\n"
-       "  uint4 flags; uint4 tg_mode[4];\n"
-       "  float4 light_amb[8]; float4 light_dif[8]; float4 light_pos[8]; float4 light_att[8];\n"
-       "};\n"
-       "struct VI {\n"
-       "  float4 pos : ATTR0; float4 nrm : ATTR1; float4 col : ATTR2; float4 spec : ATTR3;\n"
-       "  float4 t0 : ATTR4; float4 t1 : ATTR5; float4 t2 : ATTR6; float4 t3 : ATTR7;\n"
-       "};\n"
-       "struct VO { float4 p : SV_Position; %sfloat4 d0 : COLOR0;\n"
-       "  %sfloat4 d1 : COLOR1; %sfloat fog : TEXCOORD9;\n"
-       "  float4 t0 : TEXCOORD0; float4 t1 : TEXCOORD1; float4 t2 : TEXCOORD2; float4 t3 : TEXCOORD3;\n"
-       "  noperspective float rw : TEXCOORD6; float wv : TEXCOORD7; float2 cd : CLIPDIST; };\n"
-       "float rcc_(float x) {\n"
-       "  precise float f = 1.0 / x;\n"
-       "  if (abs(f) < 5.42101e-20) f = f < 0.0 ? -5.42101e-20 : 5.42101e-20;\n"
-       "  if (abs(f) > 1.884467e19) f = f < 0.0 ? -1.884467e19 : 1.884467e19;\n"
-       "  return f;\n"
-       "}\n"
-       "float4 c01(float4 v) { return v > 1.0 ? 1.0 : (v >= 0.0 ? v : 0.0); }\n"
-       "float fogf(float d) {\n"
-       "  if (pf.x == 0.0) return 1.0;\n"
-       "  uint m = (uint)pf.y;\n"
-       "  if ((asuint(d) & 0x7fffffffu) == 0x7f800000u) return (m == 0x801u || m == 0x802u || m == 0x803u) ? 0.0 : 1.0;\n"
-       "  precise float f;\n"
-       "  if (m == 0x800u || m == 0x802u) f = pf.z + exp2(d * pf.w * 16.0) - 1.5;\n"
-       "  else if (m == 0x801u || m == 0x803u) f = pf.z + exp2(-d * d * pf.w * pf.w * 32.0) - 1.5;\n"
-       "  else f = pf.z + d * pf.w - 1.0;\n"
-       "  if (m == 0x802u || m == 0x803u || m == 0x804u) f = abs(f);\n"
-       "  if ((asuint(f) & 0x7fffffffu) > 0x7f800000u) f = 1.0;   /* NaN */\n"
-       "  return f < 0.0 ? 0.0 : (f > 1.0 ? 1.0 : f);\n"
-       "}\n"
-       "void tg_axis(uint md, uint ax, float4 pl, float3 u_eye, float3 tn, float3 tr, float3 ts, inout float4 t) {\n"
-       "  float v;\n"
-       "  if (md == 0x2400u) v = pl.w + dot(pl.xyz, u_eye);\n"
-       "  else if (md == 0x8511u) v = (ax == 0u) ? tn.x : ((ax == 1u) ? tn.y : tn.z);\n"
-       "  else if (md == 0x8512u) v = (ax == 0u) ? tr.x : ((ax == 1u) ? tr.y : tr.z);\n"
-       "  else if (md == 0x2402u && ax < 2u) v = (ax == 0u) ? ts.x : ts.y;\n"
-       "  else return;\n"
-       "  if (ax == 0u) t.x = v; else if (ax == 1u) t.y = v; else t.z = v;\n"
-       "}\n",
-       np, np, np);
-    tx(&t,
-       "VO main(VI i) {\n"
-       "  precise float4 clip = float4(\n"
-       "    dot(composite[0], i.pos), dot(composite[1], i.pos),\n"
-       "    dot(composite[2], i.pos), dot(composite[3], i.pos));\n"
-       "  precise float w = clip.w;\n"
-       "  precise float rcw = rcc_(w);\n"
-       "  precise float3 pos = clip.xyz * rcw + vp_off.xyz;\n"
-       "  pos.x = pos.x * pa.x; pos.y = pos.y * pa.y;\n"
-       "  precise float rhw = 1.0 / w;\n"
-       "  precise float wc = w > 0.0 ? 1.0 / max(rhw, 1e-20) : w;\n"
-       "  if (SNAP) pos.xy = trunc(pos.xy * 16.0) / 16.0;\n"
-       "  precise float sx = pos.x * vp.x - 1.0, sy = 1.0 + pos.y * vp.y, sz = pos.z * vp.z;\n"
-       "  if (ZSAT) sz = saturate(sz);\n"
-       "  precise float zd = pos.z * w - pa.z * w;\n"
-       "  float4 d0 = c01(i.col);\n"
-       "  if ((flags.x & 3u) == 3u) {\n"
-       "    float3 e = float3(\n"
-       "      mv[0].x * i.pos.x + mv[0].y * i.pos.y + mv[0].z * i.pos.z + mv[0].w,\n"
-       "      mv[1].x * i.pos.x + mv[1].y * i.pos.y + mv[1].z * i.pos.z + mv[1].w,\n"
-       "      mv[2].x * i.pos.x + mv[2].y * i.pos.y + mv[2].z * i.pos.z + mv[2].w);\n"
-       "    float3 n = float3(dot(mv[0].xyz, i.nrm.xyz), dot(mv[1].xyz, i.nrm.xyz), dot(mv[2].xyz, i.nrm.xyz));\n"
-       "    float nlen = length(n);\n"
-       "    if (nlen > 1e-8) n /= nlen;\n"
-       "    if ((flags.x & 32u) != 0u && dot(n, e) > 0.0) n = -n;\n"
-       "    float3 rgb = scene_amb.rgb;\n"
-       "    uint cm = flags.z;\n"
-       "    uint from = ((cm >> 2) & 3u) != 0u ? ((cm >> 2) & 3u) : (cm & 3u);\n"
-       "    if (from == 1u) { if ((flags.x & 4u) != 0u) rgb += mat_emiss.rgb * i.col.rgb; }\n"
-       "    else if (from != 0u) { if ((flags.x & 8u) != 0u) rgb += mat_emiss.rgb * i.spec.rgb; }\n"
-       "    uint lm = flags.y;\n"
-       "    bool vc_a = ((flags.x & 4u) != 0u) && (((cm >> 2) & 3u) == 1u);\n"
-       "    bool vc_d = ((flags.x & 4u) != 0u) && (((cm >> 4) & 3u) == 1u);\n"
-       "    for (uint li = 0u; li < 8u; li++) {\n"
-       "      uint kind = (lm >> (2u * li)) & 3u;\n"
-       "      if (kind == 0u) continue;\n"
-       "      float3 l; float att = 1.0;\n"
-       "      if (kind == 1u) { l = light_pos[li].xyz; }\n"
-       "      else {\n"
-       "        l = light_pos[li].xyz - e;\n"
-       "        float d = length(l), rng = light_pos[li].w;\n"
-       "        if (d > rng && rng > 0.0) continue;\n"
-       "        if (d > 1e-8) l /= d;\n"
-       "        att = light_att[li].x + light_att[li].y * d + light_att[li].z * d * d;\n"
-       "        att = att > 1e-8 ? 1.0 / att : 1.0;\n"
-       "      }\n"
-       "      float ndl = max(dot(n, l), 0.0);\n"
-       "      float3 amb = light_amb[li].rgb, dif = light_dif[li].rgb;\n"
-       "      if (vc_a) amb *= i.col.rgb;\n"
-       "      if (vc_d) dif *= i.col.rgb;\n"
-       "      rgb += att * (amb + dif * ndl);\n"
-       "    }\n"
-       "    d0 = c01(float4(rgb, vc_d ? i.col.a : scene_amb.a));\n"
-       "  }\n");
-    tx(&t,
-       "  float4 t0 = i.t0, t1 = i.t1, t2 = i.t2, t3 = i.t3;\n"
-       "  if (flags.w != 0u) {\n"
-       "    bool known = false, tg_abort = false;\n"
-       "    float3 tn = 0, tr = 0, ts = 0;\n"
-       "    float3 u_eye = float3(dot(mv[0], i.pos), dot(mv[1], i.pos), dot(mv[2], i.pos));\n"
-       "    [unroll] for (uint st = 0u; st < 4u; st++) {\n"
-       "      if (tg_abort) break;\n"
-       "      uint m0 = tg_mode[st].x, m1 = tg_mode[st].y, m2 = tg_mode[st].z;\n"
-       "      [unroll] for (uint ax = 0u; ax < 3u; ax++) {\n"
-       "        uint md = (ax == 0u) ? m0 : ((ax == 1u) ? m1 : m2);\n"
-       "        bool need_n = (md == 0x8511u || md == 0x8512u || (md == 0x2402u && ax < 2u));\n"
-       "        if (need_n && !known) {\n"
-       "          if ((flags.x & 2u) == 0u) { tg_abort = true; break; }\n"
-       "          float3 u = u_eye; float ulen = length(u); if (ulen > 1e-8) u /= ulen;\n"
-       "          tn = float3(dot(inv_mv[0].xyz, i.nrm.xyz), dot(inv_mv[1].xyz, i.nrm.xyz), dot(inv_mv[2].xyz, i.nrm.xyz));\n"
-       "          float tnlen = length(tn); if ((flags.x & 16u) != 0u && tnlen > 1e-8) tn /= tnlen;\n"
-       "          tr = u - 2.0 * dot(tn, u) * tn;\n"
-       "          float rlen = 2.0 * sqrt(tr.x * tr.x + tr.y * tr.y + (tr.z + 1.0) * (tr.z + 1.0));\n"
-       "          ts = float3(rlen > 1e-8 ? tr.x / rlen + 0.5 : 0.5, rlen > 1e-8 ? tr.y / rlen + 0.5 : 0.5, 0.0);\n"
-       "          known = true;\n"
-       "        }\n"
-       "        float4 pl = tg_plane[st * 3u + ax];\n"
-       "        if (st == 0u) tg_axis(md, ax, pl, u_eye, tn, tr, ts, t0);\n"
-       "        else if (st == 1u) tg_axis(md, ax, pl, u_eye, tn, tr, ts, t1);\n"
-       "        else if (st == 2u) tg_axis(md, ax, pl, u_eye, tn, tr, ts, t2);\n"
-       "        else tg_axis(md, ax, pl, u_eye, tn, tr, ts, t3);\n"
-       "      }\n"
-       "    }\n"
-       "  }\n"
-       "  uint tmm = (flags.x >> 8) & 0xFu;\n"
-       "  if (tmm != 0u) {\n"
-       "    if (tmm & 1u) t0 = float4(dot(tex_mat[0], t0), dot(tex_mat[1], t0), dot(tex_mat[2], t0), dot(tex_mat[3], t0));\n"
-       "    if (tmm & 2u) t1 = float4(dot(tex_mat[4], t1), dot(tex_mat[5], t1), dot(tex_mat[6], t1), dot(tex_mat[7], t1));\n"
-       "    if (tmm & 4u) t2 = float4(dot(tex_mat[8], t2), dot(tex_mat[9], t2), dot(tex_mat[10], t2), dot(tex_mat[11], t2));\n"
-       "    if (tmm & 8u) t3 = float4(dot(tex_mat[12], t3), dot(tex_mat[13], t3), dot(tex_mat[14], t3), dot(tex_mat[15], t3));\n"
-       "  }\n"
-       "  float fog_v = 1.0;\n"
-       "  if (pf.x != 0.0) {\n"
-       "    uint fgm = tg_mode[0].w; float fd;\n"
-       "    if (fgm == 0u) fd = i.spec.a;\n"
-       "    else if (fgm == 6u) fd = i.nrm.w;\n"
-       "    else {\n"
-       "      float3 fe = float3(dot(mv[0], i.pos), dot(mv[1], i.pos), dot(mv[2], i.pos));\n"
-       "      if (fgm == 1u) fd = length(fe);\n"
-       "      else { fd = dot(fog_plane.xyz, fe) + fog_plane.w; if (fgm == 3u) fd = abs(fd); }\n"
-       "    }\n"
-       "    fog_v = fogf(fd);\n"
-       "  }\n"
-       "  VO o;\n"
-       "  o.p = float4(sx * wc, sy * wc, sz * wc, wc);\n"
-       "  o.d0 = d0; o.d1 = float4(0.0, 0.0, 0.0, 0.0); o.fog = fog_v;\n"
-       "  o.t0 = t0; o.t1 = t1; o.t2 = t2; o.t3 = t3;\n"
-       "  o.rw = rhw; o.wv = w;\n"
-       "  o.cd = float2(w - 1e-3, pa.w != 0.0 ? zd : 1.0);\n"
-       "  if (abs(w) <= 1e-6 || (asuint(o.cd.x) & 0x7f800000u) == 0x7f800000u\n"
-       "      || (asuint(zd) & 0x7f800000u) == 0x7f800000u) o.cd = -1.0;\n"
-       "  return o;\n"
-       "}\n");
+    len = nv2a_hlsl_ffp(s_vsrc, sizeof s_vsrc);
 
-    if (t.len >= t.cap) {
+    if (!len) {
         s_ffp_failed = 1;
         return 0;
     }
     code = compile_cached("ffp", D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_IEEE_STRICTNESS,
-                          s_vsrc, t.len, "main", "vs_5_0", &ms);
+                          s_vsrc, len, "main", "vs_5_0", &ms);
     if (!code || FAILED(ID3D11Device_CreateVertexShader(s_dev, ID3D10Blob_GetBufferPointer(code),
                                                         ID3D10Blob_GetBufferSize(code), NULL, &s_vs_ffp))
             || FAILED(ID3D11Device_CreateInputLayout(s_dev, il, (UINT)(sizeof il / sizeof il[0]),
@@ -7622,11 +6415,8 @@ static void be_after_flip_locked(void)
     }
     if (texstat_on())
         texstat_report();
-    if (s_check_tex && (s_frame % 100) == 0) {
-        fprintf(stderr, "[GPUBE-TEXCHECK] %u textures checked, %u mismatches\n",
-                s_check_tex, s_check_bad);
-        fflush(stderr);
-    }
+    if ((s_frame % 100) == 0)
+        nv2a_tex_check_report();
 
     if (nv2a_backend_shadow())
         return;

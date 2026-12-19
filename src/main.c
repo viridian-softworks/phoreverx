@@ -153,7 +153,8 @@ void pso_set_defaults(void)
      *                           two: 30 fps. Its game speed is tied to its frame
      *                           rate, so without this it runs at double speed
      *   RECOMP_GPU=d3d11        draw on the graphics card (nv2a_d3d11_backend.c);
-     *                           cpu uses the SDK's software rasteriser
+     *                           cpu uses the SDK's software rasteriser; vk the
+     *                           Vulkan renderer in progress (nv2a_vk_backend.c)
      *   RECOMP_FB_WINDOW=1      draw the game to a window. For a run without one, set
      *                           RECOMP_HEADLESS=1; RECOMP_FB_WINDOW=0 still opens it,
      *                           as the SDK's Windows code only checks that it is set */
@@ -175,6 +176,8 @@ void pso_set_defaults(void)
             { "RECOMP_FLIP_PACING", "1" },
 #if defined(_WIN32)
             { "RECOMP_GPU", "d3d11" },
+#else
+            { "RECOMP_GPU", "vk" },
 #endif
         };
         size_t i;
@@ -231,12 +234,16 @@ int pso_boot(void)
                 g_apu_state ? "up" : "FAILED to initialise");
     }
 
-#if defined(_WIN32)     /* the only GPU back end so far is Direct3D 11 */
+#if defined(_WIN32)
     if (strcmp(getenv("RECOMP_GPU"), "d3d11") == 0) {
         extern void pso_gpu_backend_register(void);
         pso_gpu_backend_register();
     }
 #endif
+    if (getenv("RECOMP_GPU") && strcmp(getenv("RECOMP_GPU"), "vk") == 0) {
+        extern void pso_vk_backend_register(void);  /* nv2a_vk_backend.c, in progress */
+        pso_vk_backend_register();
+    }
 
     /* Bring up the USB host controllers (the pad path). XAPI drives the OHCI
      * registers directly, and nothing in the runtime calls this for us: without

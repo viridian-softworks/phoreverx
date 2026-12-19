@@ -7,3 +7,12 @@
 [submodule "extern/freetype"]
 	path = extern/freetype
 	url = https://github.com/freetype/freetype
+[submodule "extern/Vulkan-Headers"]
+	path = extern/Vulkan-Headers
+	url = https://github.com/KhronosGroup/Vulkan-Headers
+[submodule "extern/volk"]
+	path = extern/volk
+	url = https://github.com/zeux/volk
+[submodule "extern/glslang"]
+	path = extern/glslang
+	url = https://github.com/KhronosGroup/glslang

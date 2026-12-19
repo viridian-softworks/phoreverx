@@ -51,20 +51,31 @@ file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "src/recomp/gen/*.c")
 # Core game sources
 set(GAME_SOURCES
     src/main.c
-    src/host_win32.c
-    src/guest_frame.c
     src/recomp_manual.c
     src/text_input.c
     src/analog_move.c
     src/analog_camera.c
     src/xonline_shim.c
     src/xnet_shim.c
-    src/host_net_win32.c     # host sockets; a POSIX host_net goes beside it
-    src/nv2a_d3d11_backend.c
+    src/nv2a_hlsl.c          # HLSL generators, shared by both renderers
+    src/nv2a_tex.c           # texture sizes, hashes and decoding, shared likewise
+    src/nv2a_vk_backend.c    # Vulkan renderer (RECOMP_GPU=vk)
     # Add game-specific sources here, e.g.:
     # src/asset_loader.c
     # src/custom_renderer.c
 )
+if(WIN32)
+    list(APPEND GAME_SOURCES
+        src/host_win32.c
+        src/guest_frame.c        # frames for our window (frontend/)
+        src/host_net_win32.c     # host sockets
+        src/nv2a_d3d11_backend.c)
+else()
+    # Linux: the SDK's SDL window, no launch screens yet, no sockets yet.
+    list(APPEND GAME_SOURCES
+        src/host_posix.c
+        src/host_net_posix.c)
+endif()
 
 # The recomp pipeline also generates a dispatch header and function declarations.
 # These are included by the generated .c files:
@@ -81,9 +92,26 @@ add_executable(${PROJECT_NAME} WIN32
 target_link_libraries(${PROJECT_NAME} PRIVATE xboxrecomp)
 
 # The window and its launch screen (RmlUi), with the screens beside the exe
-add_subdirectory(frontend)
-target_link_libraries(${PROJECT_NAME} PRIVATE pso_frontend)
-pso_stage_ui(${PROJECT_NAME})
+if(WIN32)
+    add_subdirectory(frontend)
+    target_link_libraries(${PROJECT_NAME} PRIVATE pso_frontend)
+    pso_stage_ui(${PROJECT_NAME})
+endif()
+
+# The Vulkan renderer's dependencies (RECOMP_GPU=vk), all submodules in extern/:
+# the Vulkan headers, volk (loads vulkan-1 at run time, so no Vulkan SDK is
+# needed to build or run) and glslang, which compiles the shared HLSL to SPIR-V.
+add_library(pso_volk STATIC extern/volk/volk.c)
+target_include_directories(pso_volk PUBLIC extern/volk extern/Vulkan-Headers/include)
+target_compile_definitions(pso_volk PUBLIC VK_NO_PROTOTYPES
+                           $<$<BOOL:${WIN32}>:VK_USE_PLATFORM_WIN32_KHR>)
+set(ENABLE_OPT OFF CACHE BOOL "glslang: no SPIRV-Tools optimizer" FORCE)
+set(ENABLE_GLSLANG_BINARIES OFF CACHE BOOL "glslang: library only" FORCE)
+set(GLSLANG_TESTS OFF CACHE BOOL "" FORCE)
+set(GLSLANG_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+add_subdirectory(extern/glslang EXCLUDE_FROM_ALL)
+target_link_libraries(${PROJECT_NAME} PRIVATE
+    pso_volk glslang glslang-default-resource-limits)
 
 # Include paths for generated recomp headers
 target_include_directories(${PROJECT_NAME} PRIVATE
@@ -94,6 +122,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 )
 
 # Windows SDK libraries needed at link time
+if(WIN32)
 target_link_libraries(${PROJECT_NAME} PRIVATE
     d3d11
     dxgi
@@ -105,6 +134,9 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     # function's symbol, i.e. to the guest function that faulted.
     dbghelp
 )
+else()
+    target_link_libraries(${PROJECT_NAME} PRIVATE m ${CMAKE_DL_LIBS})
+endif()
 
 # MSVC-specific: large address aware, increase section limit for big generated files
 if(MSVC)

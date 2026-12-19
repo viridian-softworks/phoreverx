@@ -76,7 +76,8 @@ New-Item -ItemType Directory -Force $downloads, $licenses | Out-Null
 
 # ── The repository ────────────────────────────────────────────────
 $source = Join-Path $out 'source.tar'
-foreach ($path in '', 'sdk', 'extern/RmlUi', 'extern/freetype') {
+foreach ($path in '', 'sdk', 'extern/RmlUi', 'extern/freetype', 'extern/Vulkan-Headers', 'extern/volk',
+                  'extern/glslang') {
     # The submodule commit HEAD names, whatever is checked out.
     $commit = git -C $root rev-parse "HEAD:$path"
     if (-not $path) { $commit = 'HEAD' }
