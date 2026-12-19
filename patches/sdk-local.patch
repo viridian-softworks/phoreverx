@@ -2594,7 +2594,7 @@ index bacf505..2050040 100644
 +
  #endif
 diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
-index 36739a1..4cfda76 100644
+index 36739a1..6527e5c 100644
 --- a/src/kernel/xbox_memory_layout.c
 +++ b/src/kernel/xbox_memory_layout.c
 @@ -747,7 +747,7 @@ static void ac97_arm_write_trap(void)
@@ -2606,7 +2606,166 @@ index 36739a1..4cfda76 100644
      (void)old;
      g_ac97_hsize = (size_t)sysconf(_SC_PAGESIZE);
      if (g_ac97_hsize < AC97_TRAP_BYTES)
-@@ -1727,6 +1727,7 @@ int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms) { (void)timeout_ms; return 1; }
+@@ -855,6 +855,8 @@ extern bool apu_hook_handle_mmio_posix(void *ucv, uintptr_t fault_addr,
+  * resumes after the emulated instruction. APU, then AC'97, then OHCI. Linux
+  * arm64 and Linux x86-64 have decoders; elsewhere nothing is trapped and this
+  * returns 0. */
++int xbox_PgraphPosixFault(void *ucv, uintptr_t fault);   /* below */
++
+ int xbox_PosixMmioFault(void *ucv, uintptr_t fault)
+ {
+ #if defined(__aarch64__) || (defined(__x86_64__) && defined(__linux__))
+@@ -868,6 +870,8 @@ int xbox_PosixMmioFault(void *ucv, uintptr_t fault)
+             && apu_hook_handle_mmio_posix(ucv, fault, va, 0);
+     if (xbox_Ac97PosixFault(ucv, fault))
+         return 1;
++    if (xbox_PgraphPosixFault(ucv, fault))
++        return 1;
+     if (xbox_OhciOwnsAddress(va))
+         return xbox_OhciHandleMmio(ucv, va);
+ #else
+@@ -1508,8 +1512,10 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
+ #define PGRAPH_NSOURCE_NOTIFY  (1u << 0)
+ #define PMC_INTR_PGRAPH        (1u << 12)
+ 
+-#if defined(_WIN32)
++#if defined(_WIN32) || defined(__aarch64__) \
++        || (defined(__x86_64__) && defined(__linux__))
+ static char *g_pgraph_page;
++static size_t g_pgraph_hsize = 0x1000;        /* protected bytes: a host page */
+ static CRITICAL_SECTION g_pgraph_cs;          /* the page's open window */
+ static HANDLE g_pgraph_acked;
+ static RECOMP_TLS int s_pg_stepping;
+@@ -1545,6 +1551,7 @@ static void pgraph_intr_settled(uint32_t v)
+         InterlockedAnd(pmc, (LONG)~PMC_INTR_PGRAPH);
+ }
+ 
++#if defined(_WIN32)
+ static LONG CALLBACK pgraph_write_veh(PEXCEPTION_POINTERS ep)
+ {
+     DWORD code = ep->ExceptionRecord->ExceptionCode;
+@@ -1560,7 +1567,7 @@ static LONG CALLBACK pgraph_write_veh(PEXCEPTION_POINTERS ep)
+         }
+         if (pgraph_trap_over())
+             SetEvent(g_pgraph_acked);
+-        VirtualProtect(g_pgraph_page, 0x1000, PAGE_READONLY, &old);
++        VirtualProtect(g_pgraph_page, g_pgraph_hsize, PAGE_READONLY, &old);
+         LeaveCriticalSection(&g_pgraph_cs);
+         ep->ContextRecord->EFlags &= ~0x100u;
+         return EXCEPTION_CONTINUE_EXECUTION;
+@@ -1575,7 +1582,7 @@ static LONG CALLBACK pgraph_write_veh(PEXCEPTION_POINTERS ep)
+         /* Held until the step: one write at a time, and none beside the
+          * GPU thread's raise. */
+         EnterCriticalSection(&g_pgraph_cs);
+-        if (!VirtualProtect(g_pgraph_page, 0x1000, PAGE_READWRITE, &old)) {
++        if (!VirtualProtect(g_pgraph_page, g_pgraph_hsize, PAGE_READWRITE, &old)) {
+             LeaveCriticalSection(&g_pgraph_cs);
+             return EXCEPTION_CONTINUE_SEARCH;
+         }
+@@ -1588,6 +1595,51 @@ static LONG CALLBACK pgraph_write_veh(PEXCEPTION_POINTERS ep)
+     }
+     return EXCEPTION_CONTINUE_SEARCH;
+ }
++#else
++/* POSIX: the write arrives as SIGSEGV/SIGBUS through xbox_PosixMmioFault.
++ * Nothing single-steps here, so the store is emulated onto the page, opened
++ * for the moment under the page's lock, as the AC'97 trap does; then the
++ * write-1-to-clear is applied as the Windows step does. The fault is
++ * synchronous and the faulting thread holds no lock of ours, so the lock and
++ * the event are safe to use from the handler. As for AC'97, a plain store by
++ * another thread landing while the page is open is not seen. */
++int xbox_PgraphPosixFault(void *ucv, uintptr_t fault)
++{
++    uintptr_t base = (uintptr_t)g_pgraph_page;
++    uint32_t before, v;
++    DWORD old;
++    int ok;
++
++    if (g_pgraph_trap_on <= 0 || !g_pgraph_page
++            || fault < base || fault >= base + g_pgraph_hsize)
++        return 0;
++    EnterCriticalSection(&g_pgraph_cs);
++    if (!VirtualProtect(g_pgraph_page, g_pgraph_hsize, PAGE_READWRITE, &old)) {
++        LeaveCriticalSection(&g_pgraph_cs);
++        return 0;
++    }
++    before = PG_REG(PGRAPH_INTR_OFF);
++#if defined(__aarch64__)
++    ok = mmio_emulate_a64((ucontext_t *)ucv, (uint32_t)(fault - base),
++                          g_pgraph_page, ac97_posix_rd, ac97_posix_wr);
++#else
++    ok = mmio_emulate_x86_64((ucontext_t *)ucv, (uint32_t)(fault - base),
++                             g_pgraph_page, ac97_posix_rd, ac97_posix_wr);
++#endif
++    if (ok && fault + 4 > base + PGRAPH_INTR_OFF
++            && fault < base + PGRAPH_INTR_OFF + 4) {
++        /* What the write left is what it wrote: those bits clear. */
++        v = before & ~PG_REG(PGRAPH_INTR_OFF);
++        PG_REG(PGRAPH_INTR_OFF) = v;
++        pgraph_intr_settled(v);
++    }
++    if (ok && pgraph_trap_over())
++        SetEvent(g_pgraph_acked);
++    VirtualProtect(g_pgraph_page, g_pgraph_hsize, PAGE_READONLY, &old);
++    LeaveCriticalSection(&g_pgraph_cs);
++    return ok;
++}
++#endif
+ 
+ static void pgraph_trap_init(void)
+ {
+@@ -1599,10 +1651,20 @@ static void pgraph_trap_init(void)
+         g_pgraph_page = (char *)g_nv2a_memory + PGRAPH_PAGE;
+         InitializeCriticalSection(&g_pgraph_cs);
+         g_pgraph_acked = CreateEventW(NULL, FALSE, FALSE, NULL);
++#if defined(_WIN32)
+         /* First, before the title's crash reporter, as for AC'97. */
+         if (g_pgraph_acked && AddVectoredExceptionHandler(1, pgraph_write_veh)
+-                && VirtualProtect(g_pgraph_page, 0x1000, PAGE_READONLY, &old))
++                && VirtualProtect(g_pgraph_page, g_pgraph_hsize, PAGE_READONLY, &old))
++            on = 1;
++#else
++        /* The title's SIGSEGV/SIGBUS handler reaches xbox_PgraphPosixFault
++         * through xbox_PosixMmioFault. */
++        if ((size_t)sysconf(_SC_PAGESIZE) > g_pgraph_hsize)
++            g_pgraph_hsize = (size_t)sysconf(_SC_PAGESIZE);
++        if (g_pgraph_acked
++                && VirtualProtect(g_pgraph_page, g_pgraph_hsize, PAGE_READONLY, &old))
+             on = 1;
++#endif
+         fprintf(stderr, "  [GPU] software-method traps %s\n",
+                 on ? "on (PGRAPH_INTR write-1-to-clear)" : "could not be armed");
+         fflush(stderr);
+@@ -1637,14 +1699,14 @@ int xbox_Nv2aPgraphRaise(uint32_t trapped_addr, uint32_t data)
+     if (!bit)
+         return 0;
+     EnterCriticalSection(&g_pgraph_cs);
+-    VirtualProtect(g_pgraph_page, 0x1000, PAGE_READWRITE, &old);
++    VirtualProtect(g_pgraph_page, g_pgraph_hsize, PAGE_READWRITE, &old);
+     PG_REG(PGRAPH_TRAPPED_ADDR) = trapped_addr;
+     PG_REG(PGRAPH_TRAPPED_DATA) = data;
+     PG_REG(PGRAPH_NSOURCE_OFF) = PGRAPH_NSOURCE_NOTIFY;
+     InterlockedExchange(&g_pgraph_fifo_gate, PG_REG(PGRAPH_FIFO_OFF) & 1);
+     PG_REG(PGRAPH_INTR_OFF) |= bit;
+     ResetEvent(g_pgraph_acked);
+-    VirtualProtect(g_pgraph_page, 0x1000, PAGE_READONLY, &old);
++    VirtualProtect(g_pgraph_page, g_pgraph_hsize, PAGE_READONLY, &old);
+     LeaveCriticalSection(&g_pgraph_cs);
+     InterlockedOr((volatile LONG *)((char *)g_nv2a_memory + NV2A_ACK_PMC_INTR_0),
+                   (LONG)PMC_INTR_PGRAPH);
+@@ -1702,9 +1764,9 @@ int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms)
+             return 1;
+     }
+     EnterCriticalSection(&g_pgraph_cs);
+-    VirtualProtect(g_pgraph_page, 0x1000, PAGE_READWRITE, &old);
++    VirtualProtect(g_pgraph_page, g_pgraph_hsize, PAGE_READWRITE, &old);
+     PG_REG(PGRAPH_INTR_OFF) = 0;
+-    VirtualProtect(g_pgraph_page, 0x1000, PAGE_READONLY, &old);
++    VirtualProtect(g_pgraph_page, g_pgraph_hsize, PAGE_READONLY, &old);
+     LeaveCriticalSection(&g_pgraph_cs);
+     pgraph_intr_settled(0);
+     if (InterlockedIncrement(&giveups) <= 3) {
+@@ -1727,6 +1789,7 @@ int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms) { (void)timeout_ms; return 1; }
  static DWORD WINAPI nv2a_ack_thread(LPVOID param)
  {
      volatile uint32_t *regs = (volatile uint32_t *)param;
@@ -2614,7 +2773,7 @@ index 36739a1..4cfda76 100644
      while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
          /* A flip held for its vblank (nv2a_flip_hold.h): this pass walks
           * nothing, leaves DMA_GET where it is and acknowledges no PFB flush,
-@@ -1877,6 +1878,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1877,6 +1940,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                      *get = put;
                      get_written = put;
                  }
@@ -2623,7 +2782,7 @@ index 36739a1..4cfda76 100644
                  last_put = put; last_put_ms = now_ms;
                  /* GET as well as PUT. A title that stops submitting has either
                   * finished or is spinning on the GPU catching up, and only GET
-@@ -1924,7 +1927,14 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1924,7 +1989,14 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          *(volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
                                 + g_memory_offset) = GetTickCount();
  
@@ -2639,6 +2798,20 @@ index 36739a1..4cfda76 100644
      }
      return 0;
  }
+diff --git a/src/kernel/xbox_memory_layout.h b/src/kernel/xbox_memory_layout.h
+index 60f52db..a5e04f4 100644
+--- a/src/kernel/xbox_memory_layout.h
++++ b/src/kernel/xbox_memory_layout.h
+@@ -182,7 +182,8 @@ void xbox_Nv2aFrameCounterFlip(void);
+ /* A word of the NV2A register file (offset from the register base); NULL until
+  * the aperture is mapped. */
+ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset);
+-/* Software-method traps (RECOMP_PGRAPH_TRAP=1, Windows only): the pushbuffer
++/* Software-method traps (RECOMP_PGRAPH_TRAP=1; Windows, and the POSIX hosts
++ * with a store decoder, arm64 and x86-64 Linux): the pushbuffer
+  * executor latches a NO_OPERATION with a value into PGRAPH's trap registers
+  * and raises the graphics interrupt, as the GPU does, and the title's own
+  * handler runs it. Raise returns 0 when traps are off or the title has not
 diff --git a/src/platform/win32_compat.c b/src/platform/win32_compat.c
 index deeb2c2..322ae76 100644
 --- a/src/platform/win32_compat.c

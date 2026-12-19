@@ -1703,6 +1703,29 @@ in the SDK). Boots through the intro to "PRESS START BUTTON" at 30.0 fps on llvm
   without it), input, sound out, a real GPU, the Deck.
 - Noticed: OHCI reported "operational after 59800 ms" against about 5600 ms on Windows. Not looked into.
 
+## Pass 48: software-method traps on POSIX; native Linux gets past Start (2026-12-19)
+
+**Cause.** `RECOMP_PGRAPH_TRAP` was an empty stub off Windows, so D3D's wait for its trap handler (`sub_0039E640`,
+`NO_OPERATION` 5, no timeout) never ended once the title locked a texture after Start (plan.md, 2026-12-12).
+
+**Fix** (`sdk/src/kernel/xbox_memory_layout.c`, exported to `patches/sdk-local.patch`). The trap code already ran
+on the SDK's Win32 compat layer (recursive critical sections, events, `VirtualProtect` as `mprotect`); only its
+vectored handler, which single-steps the title's write to the read-only PGRAPH page, was Windows-only. On the
+POSIX hosts with a store decoder (arm64, x86-64 Linux) the same block is now built, and `xbox_PgraphPosixFault`
+(called from `xbox_PosixMmioFault`) emulates the faulting store with the decoder the AC'97 trap uses, under the
+page's lock, then applies PGRAPH_INTR's write-1-to-clear and signals the waiting GPU thread as the Windows
+single-step does. The protected size is the host page (16 KB on arm64 Darwin). As for AC'97, a plain store by
+another thread while the page is open for an emulated one is not seen.
+
+**Verification (WSL, llvmpipe, headless and muted, testsave copy, `RECOMP_PAD_LIVE`).** `software-method traps on`;
+traps raised (`data 00000028`, `00000009`) and acknowledged, no "not serviced" give-ups. Start, then A three times:
+GAME DATA, its Confirm menu, SELECT GAME MODE and SELECT CHARACTER (Nort, Claude, BuddyBoy) render correctly. The
+MSVC build still compiles.
+- Frame rate in WSL is not a measure here: the title ran 10-16 fps on llvmpipe in this session with traps on and
+  with `RECOMP_PGRAPH_TRAP=0` alike (pass 47's 30 fps run was the same build path), its GPU busy time per frame
+  climbing to 20-30 ms. `RECOMP_TRAP_SPIN=0` made no difference.
+- Not done: into Pioneer 2 and the field; a real GPU; the Deck.
+
 ## Open: Pioneer 2 at 18-20 fps on the Steam Deck (2026-12-19)
 
 **Symptom (user, Deck, Proton).** The centre of Pioneer 2, and the area outside the teleporter from the Principal's office,
