@@ -1724,7 +1724,10 @@ MSVC build still compiles.
 - Frame rate in WSL is not a measure here: the title ran 10-16 fps on llvmpipe in this session with traps on and
   with `RECOMP_PGRAPH_TRAP=0` alike (pass 47's 30 fps run was the same build path), its GPU busy time per frame
   climbing to 20-30 ms. `RECOMP_TRAP_SPIN=0` made no difference.
-- Not done: into Pioneer 2 and the field; a real GPU; the Deck.
+- Then, same setup (2026-12-19): SELECT GAME MODE -> Offline -> Nort -> Episode I loads Pioneer 2 (Nort's room,
+  HUD and shadows as on Windows), no trap give-ups or faults. About 7 fps there on llvmpipe. The failed opens of
+  `map_lobby_10*`/`map_vs0*` are probes that fail on Windows too.
+- Not done: the field; a real GPU; the Deck.
 
 ## Open: Pioneer 2 at 18-20 fps on the Steam Deck (2026-12-19)
 
