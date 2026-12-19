@@ -798,7 +798,7 @@ Continued the headless, muted scripted MVP sweep on isolated saves (empty save d
 isolated copies of `private/parity/testsave` for the rest), visually inspecting every captured screenshot montage and checking
 `stderr` for `[ICALL] Failed`, crashes, and hangs. Zero `[ICALL] Failed` lines, crashes, or freezes occurred in any run.
 
-- **New, second, and deleted GAME DATA (verifying `68b8f03`):** Booted from a completely empty `RECOMP_SAVE_DIR`, created
+- **New, second, and deleted GAME DATA (verifying `9934bd4`):** Booted from a completely empty `RECOMP_SAVE_DIR`, created
   GAME DATA 1 (`NEW GAME DATA -> Confirm -> Gamertag Test -> YES`), verified `UDATA\4d53004a\B5B5EFB8A58F\` save files were
   created (`PSO_SYSTEM`, `PSO_CHARACTER_00..03`, `PSO_GUILDCARD_00..03`, metadata/image `.xbx`), created GAME DATA 2 in slot 1,
   and deleted GAME DATA 2 (`Delete -> YES`). Visually confirmed slot 1 returned to `NEW GAME DATA` while GAME DATA 1 remained
@@ -1463,7 +1463,7 @@ relay is needed), and a team/Forest session over the bridge.
   recovers. Windows-only sockets. Callbacks and pipes are never freed (fine for a test tool).
 
 **Setup build fix (2026-12-18).** `tools/package_setup.ps1` failed to link `phorever_setup.exe`: undefined
-`timeBeginPeriod`/`timeEndPeriod`. Cause: `frontend/window_win32.cpp` calls them since `01621f1` (frame interpolation),
+`timeBeginPeriod`/`timeEndPeriod`. Cause: `frontend/window_win32.cpp` calls them since `c050838` (frame interpolation),
 but only the game linked `winmm`, not `pso_frontend`, which is all the setup program links. Fix: `winmm` added to
 `pso_frontend`'s public link libraries (`frontend/CMakeLists.txt`). Verified: the packager's Zig build of
 `phorever_setup` from the working tree now links.
@@ -1496,3 +1496,47 @@ exit 0. That exe, run on Windows from the repo root, headless and muted with an 
 was loading `d:\dvd\scene` files after 25 s. The Windows path is unchanged by design (`.cmd` branch as before) and was
 checked: the packager's Zig toolchain on Windows still configures and links `phorever_setup.exe` with the
 edited toolchain file (same `zig-cc.cmd`). Not yet tried on a real Deck.
+
+**Under Proton on the Deck (2026-12-18).** The exe built by `setup-linux.sh` runs, but Proton Experimental drew only
+2D (no 3D in character creation or in game) and Proton Stable showed a black screen with only the FPS counter. Cause:
+Proton replaces `d3dcompiler_47.dll` with Wine's, which compiles HLSL with vkd3d-shader (`D3DCompile2VKD3D` in the
+log), and that rejects our 3D vertex shaders (pass 42). Confirmed by the user: with Microsoft's `d3dcompiler_47`
+installed through Protontricks and `shader_cache/` deleted, the game renders normally.
+
+## Pass 42: shaders that Wine's compiler (vkd3d-shader) can build (2026-12-19)
+
+**Cause.** Reproduced on Windows: `RECOMP_GPUBE_HLSL_DUMP=1` (new) writes each generated shader's HLSL beside its
+`shader_cache\` entry; vkd3d 1.19 (`vkd3d-compiler`, built in WSL from the release tarball) compiled the dump. All 13
+specialized combiner pixel shaders compiled; both 3D vertex shaders (fixed-function `ffp_*` and vertex-program
+`vsh_*`) failed, so under Proton every GPU-transformed draw was skipped. The `[GPUBE]` compile errors are logged, but
+the game's console output doesn't reach the Proton log, which is why the trimmed log showed none. Three gaps in vkd3d:
+- `isnan`, `isinf`, `isfinite`: not implemented.
+- `SV_ClipDistance`: "Invalid semantic" in any form (float, float2, float4, struct member or `out` parameter).
+- A store of a struct into a `RWStructuredBuffer` ("Composite type structured buffer stores", not implemented)
+  aborts the whole file, even when another entry point is compiled. The vertex-program source also holds `cs`, the
+  compute version used only by `RECOMP_GPUBE_VSH_CHECK`.
+
+**Fix** (`src/nv2a_d3d11_backend.c`):
+- The NaN/infinity tests are bit tests on `asuint()`, exact under both compilers and any optimisation level.
+- `compile_cached` defines `ENTRY_<entry>`; the `cs` code is inside `#ifdef ENTRY_cs`.
+- The clip-distance output's semantic is the macro `CLIPDIST`: `SV_ClipDistance0`, or `TEXCOORD8` once a compile
+  has failed with it and succeeded without (`s_no_clipdist`, logged once). Then GPU-transformed draws take
+  specialized pixel shaders with a `PSH_CLIP` key bit, which read the distances and `clip()`: the near-plane clip
+  stays (the main rasterizer state has depth clip off, so without it geometry at the eye smears across the screen).
+  Bytecode built that way is cached under its own hash. The uber-shader fallback (`RECOMP_GPUBE_SPEC_PS=0`, or a
+  full specialized cache) has no clipping variant (ponytail). `RECOMP_GPUBE_NO_CLIPDIST=1` (new) forces this path
+  with any compiler, for testing.
+
+**Verification (Windows, headless and muted, testsave copy, title -> GAME DATA 4 -> Pioneer 2 -> warp to Forest 1).**
+- vkd3d 1.19 now compiles every generated shader seen on that route (13 `psh`, `ffp`, `vsh`, with the `TEXCOORD8`
+  fallback for the two vertex shaders) and every fixed one: the renderer's 13 `compile_src` shaders (with 2x internal
+  resolution for the scaler) and the window's and HUD's 4.
+- vkd3d's bytecode, put in `shader_cache\` under the same names, renders as Microsoft's does: Pioneer 2 differs in
+  77 pixels; in the Forest, frames from the same spot differ only in the moving laser-fence beams and animated HUD
+  icons. The forced fallback with Microsoft's compiler matched the normal path in Pioneer 2 and the Forest.
+- The normal path on Windows (Microsoft's compiler, `SV_ClipDistance`) is unchanged: same pictures as before.
+- Seen along the way, not caused by this: the warp lands the camera at different angles from run to run (timing:
+  a run that compiles shaders lands differently from one that loads them all from cache). At one of those angles,
+  with the camera in the Forest 1 laser fence, its beams cross the screen as wide cyan bands on every path,
+  Microsoft's compiler included. Not looked into.
+- Not tested yet: on the Deck itself; Proton Stable, whose vkd3d is older than 1.19.

@@ -390,7 +390,13 @@ Path to Android, in order (2026-12-14). Steps 2 and 3 are most of the work:
    software rasteriser.
 3. Vulkan renderer behind `Nv2aBackend`, built and checked on Windows against D3D11 frame by frame. Shaders
    become GLSL or SPIR-V compiled at run time (shaderc or glslang), since NV2A state decides them. Do the
-   general "present" step here too.
+   general "present" step here too. Approach (agreed 2026-12-18): adapt burnout3-sw's MIT Vulkan 1.3 renderer
+   (`xboxrecomp/src/nv2a_vk/` and its GLSL generators `nv2a_gl/gl_vsh.c`, `gl_psh.c`; runs on Linux and the Switch's
+   NVK, glslang at run time) to our `nv2a_backend.h`, keeping our executor, D3D11 and the `sync`/`cpu_access`/
+   `present_sync` hooks. THPS2X's toolkit fork (almost-drowned-rat/xboxrecomp-vulkan, MIT) is a more developed
+   descendant to borrow from. Their interface uses `draw_raw` instead of our program/FFP batches. Replace push
+   descriptors (emulated on Mali-G57, the user's RG476H) with ordinary descriptor sets. Estimate: 8-12 sessions to
+   D3D11 parity on Windows, then a bug tail.
 4. Linux ARM64 (a Pi 5 or any ARM64 board): the `transform_span` barrier, memory ordering, and 16 KB host pages
    (more and more Android 15+ devices; the SDK already handles them for Apple ARM).
 5. Android app: NDK build with SDL2's Android project; pause and resume, rebuilding the Vulkan swapchain when

@@ -12,6 +12,10 @@ disc: names come from its text file, quest files and executable. Nothing here wa
 An item works if it runs without a crash or freeze and adds no `[ICALL] Failed` line to the log. Compare with xemu
 at the same spot for picture, sound and speed. Put bugs in `recomp-report.md` and the date beside the item.
 
+**Status (2026-12-18):** the user considers offline parity met for now and moved on to multiplayer: nothing has
+stood out in their own play. Caveat: most items were checked only by Claude's scripted runs, not played or compared
+by a person. The open items below stay open; reopen parity if play turns up a regression.
+
 ## MVP (2026-12-14)
 A first stop before full parity: one player, Normal to Very Hard, a new character through Episodes I and II to both endings,
 saves that hold, no crashes, picture and sound as in xemu (the real Xbox where xemu can't settle it).
@@ -95,7 +99,7 @@ The damage below is the same too.
 - [x] Logos and title screen `Xbox: same`
 - [~] Opening movies: Episode I (`pso_x_op_e`) and Episode II (`pso_x_op_ep2`) `Ran 2026-12-15` (both played from title idle, decoded cleanly, skipped back to title on Start)
 - [~] GAME DATA and GAMERTAG select
-- [~] New, second and deleted GAME DATA `Ran 2026-12-16` (from empty `RECOMP_SAVE_DIR`, created GAME DATA 1 and GAME DATA 2, deleted GAME DATA 2, and verified GAME DATA 1 survived intact and reloaded cleanly, confirming `68b8f03`)
+- [~] New, second and deleted GAME DATA `Ran 2026-12-16` (from empty `RECOMP_SAVE_DIR`, created GAME DATA 1 and GAME DATA 2, deleted GAME DATA 2, and verified GAME DATA 1 survived intact and reloaded cleanly, confirming `9934bd4`)
 - [ ] Options: Language, Sound (Monaural, Stereo, Dolby Surround), BGM TEST, Sound Balance, Snapshot (`Ran 2026-12-16`: Xbox Mode `OPTIONS` lists `BGM TEST`, `Sound Balance`, `Ship communication mode`, `Purchase Hunter's License`, and `End`; `BGM TEST` played multiple tracks and `Sound Balance` sliders rendered cleanly; Language and Sound output mode come from the Xbox Dashboard EEPROM rather than an in-game menu, and Snapshot is absent on Xbox; audio balance still to compare by ear with xemu)
 - [ ] All five languages: English, Japanese, German, French, Spanish
 

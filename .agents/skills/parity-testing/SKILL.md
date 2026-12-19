@@ -40,6 +40,8 @@ Useful runtime switches (all set per-command, not persistently):
 - `RECOMP_INTERP_LIVE=<file>`: The file's first character switches interpolation while running: `0` off, `1` on, `2` record only.
 - `RECOMP_INTERP_DUMP=<file>`: While the file exists, append each frame's draws and their matches to `<file>.txt`; if it isn't empty, also write each subframe as a BMP (slow).
 - `RECOMP_GPUBE_SPEC_PS=0`: Use the generic combiner uber-shaders instead of per-setup specialized pixel shaders (A/B rendering checks).
+- `RECOMP_GPUBE_HLSL_DUMP=1`: Write each shader's HLSL beside its `shader_cache\` entry (`<name>.hlsl`, `<name>.txt` with entry/target/flags; fixed shaders as `src_<entry>`), e.g. to compile them with vkd3d (Wine's compiler, pass 42).
+- `RECOMP_GPUBE_NO_CLIPDIST=1`: Use the fallback for compilers without `SV_ClipDistance` (clip distances as `TEXCOORD8`, clipped in the pixel shaders), as under Proton.
 - `RECOMP_SHARED_PRESENT=0`: Disable the zero-copy shared-texture present and use the CPU readback/upload path (windowed runs only).
 - Settings > Display > FPS counter (`[Display] ShowFPS=1` in `pso.ini`): Onscreen FPS HUD in windowed runs.
 - `RECOMP_STUB_LOG=1`: Log first hits on unresolved stub targets.

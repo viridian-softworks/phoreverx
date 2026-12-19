@@ -18,17 +18,40 @@ This is a heavily AI-driven project as many recomps are. Nearly all code was wri
 
 ## Status
 
-First alpha (`v0.1.0-alpha`). The game plays from boot through character creation, Principal
-Tyrell and Pioneer 2 into Forest 1, at a locked 30 fps.
+Alpha (`v0.1.0`). The offline game is playable from start to finish at its native 30 fps.
 
-The first goal is to match the Xbox version 1:1 offline. Still to do for that: a full Forest run
-from Pioneer 2 and back, the rest of Pioneer 2 (shops, Hunter's Guild, hospital, bank), audio
-compared with xemu, and offline split-screen. The full list is in
-[`notes/parity-checklist.md`](notes/parity-checklist.md).
+**Offline, single player**
+- Episodes I and II: every area, every boss (Hard Dark Falz's third form included), both endings
+  and the credits.
+- All 12 classes, all 19 techniques and the Photon Blasts; shops, the Tekker, the bank, the
+  Hunter's Guild, The Lab and quests; creating, deleting and switching GAME DATA, and saving.
+- Most of this was checked by AI-scripted test runs (with test cheats such as area warp and
+  invincibility). Human play so far has found nothing that differs from the Xbox, but there has
+  been less of it. Two rare bugs, each seen once: a freeze on switching GAME DATA and a crash in
+  DirectSound.
+- Not tested yet: split-screen, Ultimate, most quests, and languages other than English. The full
+  list is in [`notes/parity-checklist.md`](notes/parity-checklist.md).
 
-After that (see the roadmap in [`notes/plan.md`](notes/plan.md)), in increasing order of difficulty and "moonshot-ness": online play through
-[newserv](https://github.com/fuzziqersoftware/newserv), high resolution, widescreen, high frame
-rate by interpolation, then P2P online, Linux and Android, and mod support.
+**Online**
+- ONLINE GAME connects to a [newserv](https://github.com/fuzziqersoftware/newserv) server, with
+  Xbox Live faked. Two players have met in the lobby, formed a team and played together.
+  Voice chat isn't supported.
+- Room-code co-op (playing together without a server, through WebRTC) is a standalone prototype,
+  not yet part of the game.
+
+**Enhancements.** All optional: the Pure preset is as on the Xbox, Enhanced turns them all on.
+- Internal resolution up to 6x, and widescreen (Hor+) with the 4:3 HUD centred.
+- 60 fps, 120 fps or the monitor's refresh rate, by interpolating between the game's frames; the
+  game itself still runs at 30.
+- Analog movement, a right-stick camera, mouselook, typing in chat on the keyboard, and
+  rebindable controls.
+- A launch screen and settings screens, also in the game.
+
+**Platforms.** 64-bit Windows. On Linux and the Steam Deck, `setup-linux.sh` builds the same
+`Phorever.exe`, which runs through Proton, and has been played on a Steam Deck.
+
+**Next** (see [`notes/plan.md`](notes/plan.md)): multiplayer across PCs and the Deck, and
+room-code co-op; then a Vulkan renderer, a native Linux version and Android; mod support later.
 
 ## Playing
 
@@ -53,6 +76,9 @@ bash setup-linux.sh ~/path/to/pso.iso
 
 It fetches the Linux builds of the same tools into `toolchain/linux` and builds the same
 `Phorever.exe`. Add that to Steam as a non-Steam game and set it to use Proton.
+
+Builds from before 2026-12-19 showed no 3D under Proton (Wine's shader compiler refused the game's
+3D shaders). If yours does, run `setup-linux.sh` again with the current download.
 
 ### Controls
 
@@ -187,13 +213,20 @@ the code for `0xXXXXXXXX` instead.
 |-----------------------------------------|-------------------------------------------------------------------|
 | `src/main.c`                            | Entry point and the runtime switches PSO needs                    |
 | `src/recomp_manual.c`                   | Hand-written replacements for recompiled functions                |
-| `src/xonline_shim.c`                    | Xbox Live replacements (accounts, sign-in)                        |
-| `src/host_win32.c`, `src/guest_frame.c` | The Windows host: window, frames, closing                         |
+| `src/xonline_shim.c`                    | Xbox Live replacements: logon, services, the server to connect to |
+| `src/xnet_shim.c`                       | XNet replacements: PSO's sockets on host sockets                  |
+| `src/host_net.h`, `src/host_net_win32.c`| Host sockets (Winsock; a POSIX version goes beside it)            |
+| `src/host_win32.c`                      | The Windows host: entry point and crash handler                   |
+| `src/guest_frame.c`                     | PSO's finished frames, handed to our window                       |
 | `src/nv2a_d3d11_backend.c`              | The Direct3D 11 renderer                                          |
+| `src/analog_move.c`, `src/analog_camera.c` | Analog movement and the right-stick camera / mouselook         |
+| `src/text_input.c`                      | Keyboard typing in chat and the on-screen keyboards               |
 | `src/recomp/gen/`                       | Generated code (not committed)                                    |
 | `frontend/`                             | Launch screen, settings, controls and the setup program (RmlUi)   |
 | `config/`                               | Seed functions, manually replaced functions, traces               |
 | `tools/`                                | Player setup, packaging, XBE helpers, name mapping                |
+| `tools/p2p-bridge/`                     | Room-code co-op prototype (standalone, WebRTC)                    |
+| `setup-linux.sh`                        | Linux / Steam Deck setup: builds `Phorever.exe` for Proton        |
 | `patches/sdk-local.patch`               | Our changes to the SDK                                            |
 | `sdk/`                                  | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) (submodule) |
 | `extern/`                               | RmlUi and FreeType (submodules)                                   |

@@ -384,9 +384,27 @@ static ID3D11Buffer       *s_cb_full;
 static ID3DBlob *compile_src(const char *src, const char *entry, const char *target)
 {
     ID3DBlob *code = NULL, *err = NULL;
-    HRESULT hr = D3DCompile(src, strlen(src), "nv2a_backend", NULL, NULL,
-                            entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
-                            &code, &err);
+    HRESULT hr;
+    FILE *fp;
+    char path[MAX_PATH];
+
+    /* RECOMP_GPUBE_HLSL_DUMP=1, as in compile_cached: src_<entry>.hlsl/.txt */
+    if (getenv("RECOMP_GPUBE_HLSL_DUMP")) {
+        CreateDirectoryA("shader_cache", NULL);
+        snprintf(path, sizeof path, "shader_cache\\src_%s.hlsl", entry);
+        if ((fp = fopen(path, "wb")) != NULL) {
+            fputs(src, fp);
+            fclose(fp);
+        }
+        snprintf(path, sizeof path, "shader_cache\\src_%s.txt", entry);
+        if ((fp = fopen(path, "w")) != NULL) {
+            fprintf(fp, "%s %s 0x%x\n", entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3);
+            fclose(fp);
+        }
+    }
+    hr = D3DCompile(src, strlen(src), "nv2a_backend", NULL, NULL,
+                    entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
+                    &code, &err);
     if (FAILED(hr)) {
         fprintf(stderr, "[GPUBE] shader %s: %s\n", entry,
                 err ? (const char *)ID3D10Blob_GetBufferPointer(err) : "failed");
@@ -3155,7 +3173,7 @@ static size_t prog_hlsl(const Nv2aProgramBatch *pb, char *buf, size_t cap)
        "struct VO { float4 p : SV_Position; %sfloat4 d0 : COLOR0;\n"
        "  %sfloat4 d1 : COLOR1; %sfloat fog : TEXCOORD9;\n"
        "  float4 t0 : TEXCOORD0; float4 t1 : TEXCOORD1; float4 t2 : TEXCOORD2; float4 t3 : TEXCOORD3;\n"
-       "  noperspective float rw : TEXCOORD6; float wv : TEXCOORD7; float2 cd : SV_ClipDistance0; };\n"
+       "  noperspective float rw : TEXCOORD6; float wv : TEXCOORD7; float2 cd : CLIPDIST; };\n"
        "float4 cr(int i) { return c[(i < 0 || i >= %u) ? 0 : i]; }\n"
        "#define INF asfloat(0x7F800000u)\n"
        /* run_ilu, case by case */
@@ -3195,7 +3213,7 @@ static size_t prog_hlsl(const Nv2aProgramBatch *pb, char *buf, size_t cap)
        "  else if (m == 0x801 || m == 0x803) f = pf.z + exp2(-d * d * pf.w * pf.w * 32.0) - 1.5;\n"
        "  else f = pf.z + d * pf.w - 1.0;\n"
        "  if (m == 0x802 || m == 0x803 || m == 0x804) f = abs(f);\n"
-       "  if (isnan(f)) f = 1.0;\n"
+       "  if ((asuint(f) & 0x7fffffffu) > 0x7f800000u) f = 1.0;   /* NaN */\n"
        "  return f < 0.0 ? 0.0 : (f > 1.0 ? 1.0 : f);\n"
        "}\n"
        "VX prog(VI i) {\n"
@@ -3288,9 +3306,13 @@ static size_t prog_hlsl(const Nv2aProgramBatch *pb, char *buf, size_t cap)
        "  o.t0 = x.t0; o.t1 = x.t1; o.t2 = x.t2; o.t3 = x.t3;\n"
        "  o.rw = rhw; o.wv = w;\n"
        "  o.cd = float2(w - 1e-3, pa.w != 0.0 ? zd : 1.0);\n"
-       "  if (!isfinite(o.cd.x) || !isfinite(zd)) o.cd = -1.0;   /* no position at all */\n"
+       "  if ((asuint(o.cd.x) & 0x7f800000u) == 0x7f800000u\n"
+       "      || (asuint(zd) & 0x7f800000u) == 0x7f800000u) o.cd = -1.0;   /* no position at all */\n"
        "  return o;\n"
        "}\n"
+       /* Only when cs is compiled (compile_cached defines ENTRY_<entry>): vkd3d,
+        * Wine's compiler, gives up on the whole file at this buffer's store. */
+       "#ifdef ENTRY_cs\n"
        "StructuredBuffer<float4> cin : register(t0);\n"
        "RWStructuredBuffer<VX> cout : register(u0);\n"
        "[numthreads(64, 1, 1)] void cs(uint3 id : SV_DispatchThreadID) {\n"
@@ -3300,7 +3322,7 @@ static size_t prog_hlsl(const Nv2aProgramBatch *pb, char *buf, size_t cap)
             tx(&t, "  i.v%u = cin[id.x * 16 + %u];\n", a, a);
     if (!pb->input_mask)
         tx(&t, "  i.pad_ = 0;\n");
-    tx(&t, "  cout[id.x] = prog(i);\n}\n");
+    tx(&t, "  cout[id.x] = prog(i);\n}\n#endif\n");
     return t.len < t.cap ? t.len : 0;
 }
 
@@ -3312,22 +3334,38 @@ static uint64_t fnv64(const void *p, size_t n, uint64_t h)
     return h;
 }
 
+/* Set once the shader compiler has refused SV_ClipDistance (compile_cached).
+ * GPU-transformed draws then clip in their pixel shaders instead (PSH_CLIP). */
+static int s_no_clipdist;
+/* In psh_get's wbuf_mode: read the clip distances (TEXCOORD8) and discard. */
+#define PSH_CLIP 4u
+
 /* Compiled bytecode for one entry of src: from shader_cache\ if it is there,
- * else compiled and stored there. */
+ * else compiled and stored there. ENTRY_<entry> is defined, and CLIPDIST is
+ * SV_ClipDistance0, or TEXCOORD8 where the compiler lacks clip distances
+ * (vkd3d, Wine's compiler under Proton, pass 42). */
 static ID3DBlob *compile_cached(const char *prefix, UINT flags, const char *src,
                                 size_t len, const char *entry, const char *target,
                                 uint64_t *ms)
 {
-    static int disk = -1;
-    char path[MAX_PATH], tmp[MAX_PATH];
+    static int disk = -1, dump_hlsl = -1;
+    char path[MAX_PATH], tmp[MAX_PATH], entry_def[32];
+    D3D_SHADER_MACRO defs[3] = { { "CLIPDIST", "SV_ClipDistance0" }, { entry_def, "1" }, { NULL, NULL } };
     uint64_t h = fnv64(src, len, 1469598103934665603ull);
     ID3DBlob *code = NULL, *err = NULL;
     LARGE_INTEGER f, t0, t1;
     FILE *fp;
 
+    if (disk < 0 && getenv("RECOMP_GPUBE_NO_CLIPDIST"))
+        s_no_clipdist = 1;                      /* test the fallback with any compiler */
+    snprintf(entry_def, sizeof entry_def, "ENTRY_%s", entry);
     h = fnv64(entry, strlen(entry), h);
     h = fnv64(target, strlen(target), h);
     h = fnv64(&flags, sizeof flags, h);
+    if (s_no_clipdist && strstr(src, "CLIPDIST")) {
+        defs[0].Definition = "TEXCOORD8";
+        h = fnv64("noclip", 6, h);              /* cached apart from the clipping kind */
+    }
     if (disk < 0) {
         const char *e = getenv("RECOMP_GPUBE_SHADER_CACHE");
         disk = !(e && e[0] == '0');
@@ -3350,10 +3388,40 @@ static ID3DBlob *compile_cached(const char *prefix, UINT flags, const char *src,
         code = NULL;
         fclose(fp);
     }
+    /* RECOMP_GPUBE_HLSL_DUMP=1: keep the source beside where its bytecode goes
+     * (<name>.hlsl, and <name>.txt with entry, target and flags), so another
+     * compiler's output can be put in its place (notes/recomp-report.md,
+     * pass 42: Wine's compiler under Proton). */
+    if (disk && (dump_hlsl < 0 ? (dump_hlsl = getenv("RECOMP_GPUBE_HLSL_DUMP") != NULL) : dump_hlsl)) {
+        snprintf(tmp, sizeof tmp, "%.*s.hlsl", (int)strlen(path) - 4, path);
+        if ((fp = fopen(tmp, "wb")) != NULL) {
+            fprintf(fp, "#define CLIPDIST %s\n#define %s 1\n", defs[0].Definition, entry_def);
+            fwrite(src, 1, len, fp);
+            fclose(fp);
+        }
+        snprintf(tmp, sizeof tmp, "%.*s.txt", (int)strlen(path) - 4, path);
+        if ((fp = fopen(tmp, "w")) != NULL) {
+            fprintf(fp, "%s %s 0x%x\n", entry, target, flags);
+            fclose(fp);
+        }
+    }
     QueryPerformanceFrequency(&f);
     QueryPerformanceCounter(&t0);
-    if (FAILED(D3DCompile(src, len, prefix, NULL, NULL, entry, target, flags, 0,
-                          &code, &err))) {
+    if (FAILED(D3DCompile(src, len, prefix, defs, NULL, entry, target, flags, 0,
+                          &code, &err))
+            && !s_no_clipdist && strstr(src, "CLIPDIST")) {
+        if (err) ID3D10Blob_Release(err);
+        err = NULL;
+        defs[0].Definition = "TEXCOORD8";
+        if (SUCCEEDED(D3DCompile(src, len, prefix, defs, NULL, entry, target, flags, 0,
+                                 &code, &err))) {
+            s_no_clipdist = 1;
+            fprintf(stderr, "[GPUBE] the shader compiler lacks SV_ClipDistance: clipping in pixel shaders\n");
+            h = fnv64("noclip", 6, h);
+            snprintf(path, sizeof path, "shader_cache\\%s_%016llx.cso", prefix, (unsigned long long)h);
+        }
+    }
+    if (!code) {
         static int shown;
         if (shown++ < 8)
             fprintf(stderr, "[GPUBE] %s %s: %s\n", prefix, entry,
@@ -3462,12 +3530,16 @@ static size_t psh_hlsl(const PshKey *k, char *buf, size_t cap)
        "Texture2D tx2[4] : register(t0); TextureCube txc[4] : register(t4); SamplerState sm[4] : register(s0);\n",
        np, np, np);
 
-    if (k->wbuf_mode == 1)
-        tx(&t, "float4 ps(VO i, out float d : SV_Depth) : SV_Target {\n  d = saturate((1.0 / max(i.rw, 1e-30) - wd.x) * wd.y);\n");
-    else if (k->wbuf_mode == 2)
-        tx(&t, "float4 ps(VO i, float wv : TEXCOORD7, out float d : SV_Depth) : SV_Target {\n  d = saturate((wv - wd.x) * wd.y);\n");
-    else
-        tx(&t, "float4 ps(VO i) : SV_Target {\n");
+    tx(&t, "float4 ps(VO i%s%s%s) : SV_Target {\n",
+       (k->wbuf_mode & 3u) == 2 ? ", float wv : TEXCOORD7" : "",
+       (k->wbuf_mode & PSH_CLIP) ? ", float2 cd : TEXCOORD8" : "",
+       (k->wbuf_mode & 3u) ? ", out float d : SV_Depth" : "");
+    if ((k->wbuf_mode & PSH_CLIP))
+        tx(&t, "  clip(cd);\n");
+    if ((k->wbuf_mode & 3u) == 1)
+        tx(&t, "  d = saturate((1.0 / max(i.rw, 1e-30) - wd.x) * wd.y);\n");
+    else if ((k->wbuf_mode & 3u) == 2)
+        tx(&t, "  d = saturate((wv - wd.x) * wd.y);\n");
 
     for (s = 0; s < 4; s++) {
         uint32_t mode = (k->stage_program >> (s * 5)) & 0x1Fu;
@@ -3616,8 +3688,11 @@ static size_t psh_hlsl(const PshKey *k, char *buf, size_t cap)
     return t.len < t.cap ? t.len : 0;
 }
 
+/* ponytail: no PSH_CLIP variants of these, so with RECOMP_GPUBE_SPEC_PS=0 or
+ * a full cache a compiler without SV_ClipDistance draws unclipped. */
 static ID3D11PixelShader *psh_fallback(uint32_t wbuf_mode)
 {
+    wbuf_mode &= 3u;
     if (!wbuf_mode)
         return s_ps_full;
     return (wbuf_mode == 2u && s_ps_full_wv) ? s_ps_full_wv : s_ps_full_w;
@@ -3961,7 +4036,7 @@ static void draw_indexed_combiner(const Nv2aRenderState *rs, const Nv2aBatch *b,
     pcb[0] = s_cb; pcb[1] = s_cb_full;
     ID3D11DeviceContext_PSSetConstantBuffers(s_ctx, 0, 2, pcb);
     snap.rstate = raster_clip_rect(rs, &snap.scissor);
-    snap.ps = psh_get(rs, &snap.f, wbuf_on(rs) ? 2u : 0u);
+    snap.ps = psh_get(rs, &snap.f, (wbuf_on(rs) ? 2u : 0u) | (s_no_clipdist ? PSH_CLIP : 0u));
     set_rs_cached(snap.rstate);
     set_ps_cached(snap.ps);
     ID3D11DeviceContext_PSSetShaderResources(s_ctx, 0, 4, snap.srv2);
@@ -4106,7 +4181,7 @@ static int ffp_ensure(void)
        "struct VO { float4 p : SV_Position; %sfloat4 d0 : COLOR0;\n"
        "  %sfloat4 d1 : COLOR1; %sfloat fog : TEXCOORD9;\n"
        "  float4 t0 : TEXCOORD0; float4 t1 : TEXCOORD1; float4 t2 : TEXCOORD2; float4 t3 : TEXCOORD3;\n"
-       "  noperspective float rw : TEXCOORD6; float wv : TEXCOORD7; float2 cd : SV_ClipDistance0; };\n"
+       "  noperspective float rw : TEXCOORD6; float wv : TEXCOORD7; float2 cd : CLIPDIST; };\n"
        "float rcc_(float x) {\n"
        "  precise float f = 1.0 / x;\n"
        "  if (abs(f) < 5.42101e-20) f = f < 0.0 ? -5.42101e-20 : 5.42101e-20;\n"
@@ -4117,13 +4192,13 @@ static int ffp_ensure(void)
        "float fogf(float d) {\n"
        "  if (pf.x == 0.0) return 1.0;\n"
        "  uint m = (uint)pf.y;\n"
-       "  if (isinf(d)) return (m == 0x801u || m == 0x802u || m == 0x803u) ? 0.0 : 1.0;\n"
+       "  if ((asuint(d) & 0x7fffffffu) == 0x7f800000u) return (m == 0x801u || m == 0x802u || m == 0x803u) ? 0.0 : 1.0;\n"
        "  precise float f;\n"
        "  if (m == 0x800u || m == 0x802u) f = pf.z + exp2(d * pf.w * 16.0) - 1.5;\n"
        "  else if (m == 0x801u || m == 0x803u) f = pf.z + exp2(-d * d * pf.w * pf.w * 32.0) - 1.5;\n"
        "  else f = pf.z + d * pf.w - 1.0;\n"
        "  if (m == 0x802u || m == 0x803u || m == 0x804u) f = abs(f);\n"
-       "  if (isnan(f)) f = 1.0;\n"
+       "  if ((asuint(f) & 0x7fffffffu) > 0x7f800000u) f = 1.0;   /* NaN */\n"
        "  return f < 0.0 ? 0.0 : (f > 1.0 ? 1.0 : f);\n"
        "}\n"
        "void tg_axis(uint md, uint ax, float4 pl, float3 u_eye, float3 tn, float3 tr, float3 ts, inout float4 t) {\n"
@@ -4245,7 +4320,8 @@ static int ffp_ensure(void)
        "  o.t0 = t0; o.t1 = t1; o.t2 = t2; o.t3 = t3;\n"
        "  o.rw = rhw; o.wv = w;\n"
        "  o.cd = float2(w - 1e-3, pa.w != 0.0 ? zd : 1.0);\n"
-       "  if (abs(w) <= 1e-6 || !isfinite(o.cd.x) || !isfinite(zd)) o.cd = -1.0;\n"
+       "  if (abs(w) <= 1e-6 || (asuint(o.cd.x) & 0x7f800000u) == 0x7f800000u\n"
+       "      || (asuint(zd) & 0x7f800000u) == 0x7f800000u) o.cd = -1.0;\n"
        "  return o;\n"
        "}\n");
 
