@@ -44,6 +44,16 @@ US version**. Other versions are refused: the fixes in `src/` are made for that 
 
 If the setup fails, its log is `logs\setup.log`. Running it again goes on from where it stopped.
 
+**Linux / Steam Deck:** `Phorever Setup.exe` can't build under Wine or Proton (Zig can't lock
+its cache there). Instead, in a terminal (Desktop Mode on a Deck), in the unpacked folder:
+
+```sh
+bash setup-linux.sh ~/path/to/pso.iso
+```
+
+It fetches the Linux builds of the same tools into `toolchain/linux` and builds the same
+`Phorever.exe`. Add that to Steam as a non-Steam game and set it to use Proton.
+
 ### Controls
 
 A USB/XInput controller works as the Xbox pad. The keyboard plays as controller 1:

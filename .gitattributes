@@ -3,3 +3,4 @@ patches/*.patch -text
 /.agents export-ignore
 /.agents/** export-ignore
 
+*.sh text eol=lf

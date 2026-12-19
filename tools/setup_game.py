@@ -11,7 +11,7 @@ Everything the tools print goes to logs/setup.log. From a clone:
 
     .venv\\Scripts\\python.exe tools\\setup_game.py <pso.iso>
 
-That needs zig, cmake and ninja on PATH where there is no toolchain folder, and
+On Linux, setup-linux.sh fetches the tools and runs this. That needs zig, cmake and ninja on PATH where there is no toolchain folder, and
 patches/sdk-local.patch applied to sdk/. Nothing is undone after a failure:
 running it again goes on from the files that are there.
 """
@@ -131,7 +131,11 @@ def run(args, cwd, env=None, on_line=None):
 
 
 def tool(name, bundled):
-    path = os.path.join(ROOT, "toolchain", *bundled)
+    # setup-linux.sh fetches the Linux tools into toolchain/linux.
+    if os.name == "nt":
+        path = os.path.join(ROOT, "toolchain", *bundled) + ".exe"
+    else:
+        path = os.path.join(ROOT, "toolchain", "linux", *bundled)
     path = path if os.path.exists(path) else shutil.which(name)
     if not path:
         raise SetupError("%s is missing. Unpack the whole download again, then start the setup from there." % name)
@@ -188,9 +192,9 @@ def recompile():
 
 
 def compile_game():
-    cmake = tool("cmake", ["cmake", "bin", "cmake.exe"])
-    ninja = tool("ninja", ["ninja", "ninja.exe"])
-    zig = tool("zig", ["zig", "zig.exe"])
+    cmake = tool("cmake", ["cmake", "bin", "cmake"])
+    ninja = tool("ninja", ["ninja", "ninja"])
+    zig = tool("zig", ["zig", "zig"])
     # Zig's cache goes with the build, not into the player's profile.
     env = dict(os.environ, ZIG_GLOBAL_CACHE_DIR=os.path.join(BUILD, "zig-cache"),
                ZIG_LOCAL_CACHE_DIR=os.path.join(BUILD, "zig-cache"))

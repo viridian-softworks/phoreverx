@@ -377,7 +377,10 @@ Still needed:
   barrier.
 
 Android: the PC builds a game pack from the user's ISO and the app imports it. Building on the phone might
-come later. Before starting a native Linux build, try the Windows build under Proton.
+come later. Before starting a native Linux build, try the Windows build under Proton. Status (2026-12-18):
+the setup can't build under Proton (zig.exe vs Wine's missing `NtLockFile`), so `setup-linux.sh` builds the Windows
+exe natively on Linux (pass 41, verified in WSL); playing it under Proton on a Deck is not yet confirmed. Native
+Linux is deferred until then: take the Android path below step by step.
 
 Path to Android, in order (2026-12-14). Steps 2 and 3 are most of the work:
 0. Optional quick check: run the Windows build in Winlator (Wine, Box64 and DXVK on Android) to see whether it

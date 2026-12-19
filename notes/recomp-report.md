@@ -1467,3 +1467,32 @@ relay is needed), and a team/Forest session over the bridge.
 but only the game linked `winmm`, not `pso_frontend`, which is all the setup program links. Fix: `winmm` added to
 `pso_frontend`'s public link libraries (`frontend/CMakeLists.txt`). Verified: the packager's Zig build of
 `phorever_setup` from the working tree now links.
+
+## Pass 41: building on Linux (Steam Deck), since the setup can't build under Proton (2026-12-18)
+
+**Symptom.** `Phorever Setup.exe` under Proton Stable on a Steam Deck unpacked the disc and recompiled it, then failed
+at "Getting ready to build the game": CMake's compiler check got `testCCompiler.c:1:1: error: CacheCheckFailed` from
+`zig-cc.cmd`.
+
+**Cause.** Wine doesn't implement `NtLockFile` (WineHQ bug 59935), and zig.exe locks its cache manifest before every
+compile, so every `zig cc` fails under Wine wherever the cache is. The Python stages don't use zig, so they pass. Other
+recomp projects hit the same error: mkw-recomp works around it in Wine (zig's `-###` `-cc1` line, run by its own
+clang); SavageWindRecomp points Linux users to a native build.
+
+**Fix: build natively on Linux** (the start of the Linux path, too). Linux zig cross-compiles the same Windows
+`Phorever.exe`, which then runs under Proton.
+- `cmake/zig-windows.cmake`: on a non-Windows host it writes `/bin/sh` wrappers (`zig-cc` etc., made executable)
+  instead of `.cmd` files.
+- `tools/setup_game.py`: `tool()` looks in `toolchain/<tool>/…​.exe` on Windows and `toolchain/linux/<tool>/…` elsewhere.
+- `setup-linux.sh` (new): fetches Linux zig 0.16.0, CMake 4.4.3, Ninja 1.13.2, python-build-standalone CPython
+  3.14.11 and the capstone 5.0.7 manylinux wheel into `toolchain/linux`, each checked against its SHA-256 and kept per
+  version; then runs `setup_game.py` and turns its `@progress`/`@error`/`@done` lines into a terminal progress line.
+- `.gitattributes`: `*.sh text eol=lf`, so `git archive` (the packager) doesn't give the script CRLF on Windows with
+  `autocrlf`. `.gitignore`: `toolchain/`. README: a Linux / Steam Deck note.
+
+**Verification.** WSL Ubuntu 22.04, a copy of the working tree (sdk patch applied, no build or generated code):
+`bash setup-linux.sh /mnt/d/.../pso.iso` fetched the tools, unpacked, recompiled and built `Phorever.exe` (33.4 MB),
+exit 0. That exe, run on Windows from the repo root, headless and muted with an isolated `testsave` copy, started and
+was loading `d:\dvd\scene` files after 25 s. The Windows path is unchanged by design (`.cmd` branch as before) and was
+checked: the packager's Zig toolchain on Windows still configures and links `phorever_setup.exe` with the
+edited toolchain file (same `zig-cc.cmd`). Not yet tried on a real Deck.
