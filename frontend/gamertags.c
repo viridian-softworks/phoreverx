@@ -6,10 +6,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#define SEP "\\"
+#else                                   /* Linux: no launch screens, so no folder copy */
+#include <sys/random.h>
+#include <sys/stat.h>
+#define MAX_PATH 1365                   /* PATH_LEN 4095 */
+#define SEP "/"
+#define _putenv_s(name, value) setenv(name, value, 1)
+#endif
 
 #include "gamertags.h"
 #include "ini.h"
@@ -71,8 +80,13 @@ static int find(unsigned long long xuid, const char *name)
 static unsigned long long random_xuid(void)
 {
     unsigned int r[2] = { 0, 0 };
+#if defined(_WIN32)
     rand_s(&r[0]);
     rand_s(&r[1]);
+#else
+    if (getrandom(r, sizeof r, 0) != (ssize_t)sizeof r)
+        r[0] = r[1] = 0;                /* XUID_LOW 0 is invalid: gamertag_add tries again */
+#endif
     return XUID_USER | (((unsigned long long)r[0] << 32 | r[1]) & XUID_LOW);
 }
 
@@ -95,26 +109,37 @@ static void tags_entry(const char *section, const char *key, const char *value)
     }
 }
 
+#if defined(_WIN32)
 static wchar_t *wide(const char *utf8, wchar_t *out, int n)
 {
     if (!MultiByteToWideChar(CP_UTF8, 0, utf8, -1, out, n))
         out[0] = 0;
     return out;
 }
+#endif
 
 static int exists(const char *folder, const char *name)
 {
     char path[PATH_LEN];
-    wchar_t w[MAX_PATH];
 
-    snprintf(path, sizeof path, "%s\\%s", folder, name);
-    return GetFileAttributesW(wide(path, w, MAX_PATH)) != INVALID_FILE_ATTRIBUTES;
+    snprintf(path, sizeof path, "%s" SEP "%s", folder, name);
+#if defined(_WIN32)
+    {
+        wchar_t w[MAX_PATH];
+        return GetFileAttributesW(wide(path, w, MAX_PATH)) != INVALID_FILE_ATTRIBUTES;
+    }
+#else
+    {
+        struct stat st;
+        return stat(path, &st) == 0;
+    }
+#endif
 }
 
 static const char *tags_file(void)
 {
     static char path[PATH_LEN];
-    snprintf(path, sizeof path, "%s\\%s", save_folder(), TAGS_FILE);
+    snprintf(path, sizeof path, "%s" SEP "%s", save_folder(), TAGS_FILE);
     return path;
 }
 
@@ -187,7 +212,6 @@ int gamertag_delete(int i)
 const char *save_folder(void)
 {
     static char path[PATH_LEN];
-    wchar_t base[MAX_PATH];
     const char *env;
 
     check_env();
@@ -196,9 +220,18 @@ const char *save_folder(void)
     if (*s_folder)
         return s_folder;
     if (!*path) {
+#if defined(_WIN32)
+        wchar_t base[MAX_PATH];
         if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, base)))
             WideCharToMultiByte(CP_UTF8, 0, base, -1, path, sizeof path - 16, NULL, NULL);
         strcat(path, "\\xboxrecomp");
+#else
+        const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
+        if (xdg && *xdg)
+            snprintf(path, sizeof path, "%s/xboxrecomp", xdg);
+        else
+            snprintf(path, sizeof path, "%s/.local/share/xboxrecomp", home && *home ? home : ".");
+#endif
     }
     return path;
 }
@@ -206,6 +239,11 @@ const char *save_folder(void)
 /* The saves of one folder into another: shell copy, so whole folders. */
 static int copy_saves(const char *from, const char *to)
 {
+#if !defined(_WIN32)
+    (void)from;
+    (void)to;
+    return 0;                           /* only the Windows launch screen moves saves */
+#else
     static const char *const names[] = { "UDATA", "TDATA", TAGS_FILE };
     wchar_t list[MAX_PATH * 3 + 1], dest[MAX_PATH + 1] = { 0 };
     SHFILEOPSTRUCTW op = { 0 };
@@ -226,6 +264,7 @@ static int copy_saves(const char *from, const char *to)
     op.pTo = dest;
     op.fFlags = FOF_NOCONFIRMATION | FOF_NOCONFIRMMKDIR | FOF_NOERRORUI | FOF_SILENT;
     return !n || (SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted);
+#endif
 }
 
 const char *save_folder_change(const char *path, int *copied)

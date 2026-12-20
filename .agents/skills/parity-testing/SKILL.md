@@ -78,6 +78,10 @@ For fast Phorever-only scripted checks (no `xemu` needed), use `private\parity\s
 - **Visual verification is required:** Always inspect captured PNGs directly to confirm menus, geometry, HUD, and transitions rendered properly—never claim a pass from clean logs alone.
 - See [references/pso-test-reference.md](references/pso-test-reference.md) for verified Xbox US (`4OED`) addresses, `TObjPlayer` offsets, Ep I / Lab / Ep II Pioneer 2 coordinates, Xbox menu quirks, and benign log filters.
 
+## Native Linux in WSL (`private/parity/linux_*`)
+
+`sweep_lib.py` is Windows-only. For the Linux build (`~/pso-build/pso_recomp`, run inside WSL via `wsl -d Ubuntu-22.04`, scripts through `tr -d '\r'` first): `linux_field.sh <out> [floor]` (title -> Pioneer 2 -> warp, BMP frames), `linux_online.sh <out> <server>` (to the newserv lobby; from WSL, Windows' newserv is at the host's WSL address from `ip route`), `linux_stacks.py <out> "<keys>"` (thread pcs and stack scan without gdb; `SAMPLES=n`). Run from `~/phorever-test` (disc on ext4; `/mnt/d` is several times slower to boot). WSL has only llvmpipe: frame rates there are not measures; `RECOMP_GPU=cpu` is the fallback where llvmpipe stalls (after ONLINE GAME, pass 49).
+
 ## Side-by-Side Parity Harness (`private/parity/`)
 
 See `private\parity\README.md` for full usage. Key helpers:

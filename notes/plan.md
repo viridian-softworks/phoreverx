@@ -411,6 +411,8 @@ Path to Android, in order (2026-12-14). Steps 2 and 3 are most of the work:
      SDK's SDL window.
    - Done (pass 48): the PGRAPH software-method trap on POSIX; native Linux gets past Start and
      into Pioneer 2 (llvmpipe in WSL).
+   - Done (pass 49): native Linux in the Forest; `pso.ini` read on Linux; POSIX sockets, online to the newserv
+     lobby (WSL, software rasteriser: llvmpipe stalls after ONLINE GAME, not seen on Windows Vulkan).
    - Next: a real GPU and the Deck (decide there between a native swapchain
      and other presents), then Android.
      Windows keeps D3D11 as its proven renderer.

@@ -2,8 +2,8 @@
  * Host sockets for the XNet shim (src/xnet_shim.c).
  *
  * The shim forwards PSO's Winsock-style XNet calls here. Each platform
- * supplies its own implementation: host_net_win32.c (Winsock) today, a
- * POSIX one for Linux/Android later. The shim itself never includes a
+ * supplies its own implementation: host_net_win32.c (Winsock) and
+ * host_net_posix.c (Linux, Android). The shim itself never includes a
  * socket header.
  *
  * Conventions, so the shim can pass guest values straight through:

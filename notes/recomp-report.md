@@ -1729,6 +1729,55 @@ MSVC build still compiles.
   `map_lobby_10*`/`map_vs0*` are probes that fail on Windows too.
 - Not done: the field; a real GPU; the Deck.
 
+## Pass 49: native Linux in the field and online; pso.ini on Linux (2026-12-19)
+
+All in WSL (Ubuntu 22.04, llvmpipe), headless and muted, testsave copies, build in `~/pso-build`. New local scripts in
+`private/parity/` (not committed): `linux_field.sh` (title -> Pioneer 2 -> `warp`, frames), `linux_online.sh` (title ->
+ONLINE GAME -> lobby), `linux_stacks.py` (launches the game as its child so it may read `/proc/<pid>/mem`, stops it, and
+names each thread's pc and the code addresses on its stack with `nm`: a backtrace without gdb or ptrace rights).
+
+**USB "60 s" was WSL plus a wrong log (pass 47's note).** `[OHCI0] operational after N ms` multiplied the controller
+thread's passes by 20, but a pass is `OHCI_TICK_MS` (4 ms), so it overstated the time five times. Wall clock from
+launch: 1.8 s with the disc on WSL's own ext4, 9 s from `/mnt/d` (WSL's 9P share of the Windows drive, slow for the
+boot's disc scan). Not a Linux problem. **Fix:** the log uses `OHCI_TICK_MS` (`sdk/src/usb/ohci.c`, exported to
+`patches/sdk-local.patch`).
+
+**Field.** Nort, Pioneer 2, `warp 1`: Forest 1 renders as on Windows (terrain, fog, HUD, effects); no `[ICALL] Failed`,
+no faults. About 7.5 fps on llvmpipe, so movement over a few seconds is short; not a measure.
+
+**Sound.** `RECOMP_AUDIO_WAV` over 60 s from boot: silent until the intro music at about 25 s, then RMS 900-1,200, so
+the APU mixes and feeds SDL on Linux. Output to a real device not heard (WSL, muted).
+
+**pso.ini on Linux.** The Linux host read settings from the environment only. `frontend/settings.c`, `controls.c` and
+`ini.c` were already portable; `gamertags.c` now is too (`stat`, `getrandom`, the save folder as the SDK's POSIX default
+`$XDG_DATA_HOME/xboxrecomp` or `~/.local/share/xboxrecomp`; moving saves to another folder, which only the Windows launch
+screen offers, fails on Linux). CMake builds those four files on Linux, and `host_posix.c` calls `settings_load` /
+`settings_export` and applies analog movement and the right-stick camera as `host_win32.c` does (both hook the guest's
+own pad read, so they need nothing from the host). Linux-built code honours Fullscreen, WindowScale, VSync, Anisotropy,
+Rumble, Keyboard and Server; InternalScale, AspectRatio, FrameRate, ShowFPS and MouseCamera have no effect there yet (SDL
+window shows the 640x480 guest frame at 4:3). Checked: a run in a folder without `pso.ini` writes one with the defaults,
+no `[SETTINGS]` errors. MSVC Release still builds.
+
+**Sockets on Linux (`src/host_net_posix.c`).** Replaces the stub that failed every call. BSD sockets with the guest's
+Winsock numbering translated: SOL_SOCKET options (int ones by table; SO_LINGER's u_short pair, SO_DONTLINGER, and the
+SND/RCVTIMEO DWORD of ms as a `timeval`), TCP_NODELAY, errno to WSAE* codes (Linux errno numbers past 34 differ from
+BSD's, so they are listed), `MSG_NOSIGNAL` on sends (EPIPE instead of SIGPIPE), `poll()` for `select()`, and a socket
+on fd 0 moved off it (the shim reads handle 0 as none). Any other option is refused with WSAENOPROTOOPT and logged as
+`[NET] socket option ... not translated`. **Verified** against `private/newserv` (reached from WSL at the Windows host's
+WSL address, `PSO_SERVER=172.28.80.1:9500`): `socket(2, 1, 0)`, `connect` = 0, newserv logged `Login: Account:2FFCBE05
+via XB user ID 0000000100090000`, Ship Select, then `Joined lobby 00000001`; the frame shows Nort in lobby
+`phorever-dev:01-01`. No untranslated options logged. Run on `RECOMP_GPU=cpu` because of the next item.
+- Noticed: `private/newserv/system/config.json` now has `"xb": [9500, ...]`, so newserv listens on 0.0.0.0:9500 (all
+  interfaces), not loopback only as plan.md's newserv notes describe. Left as it is.
+
+**Open: llvmpipe stalls after ONLINE GAME.** On Vulkan in WSL, choosing ONLINE GAME stops presenting (0.86 fps, then no
+flips). `linux_stacks.py`: the push-buffer thread waits in `vk_present_sync` -> `write_back` -> `cmd_submit` for a
+submit to finish; the game's D3D thread spins in `sub_0039E4A0` waiting on the GPU; one more thread loops in a few
+bytes of JIT code (anonymous executable memory: llvmpipe running shader or vertex code). The same flow on Windows with
+`RECOMP_GPU=vk` on the RTX 3080 reaches the Hunter's License screen at 30 fps, so it is llvmpipe (or a draw that only it
+takes forever over). The combiner and lighting loops are all bounded (8 at most). Not looked into further; check on
+Kubuntu's real GPU first.
+
 ## Open: Pioneer 2 at 18-20 fps on the Steam Deck (2026-12-19)
 
 **Symptom (user, Deck, Proton).** The centre of Pioneer 2, and the area outside the teleporter from the Principal's office,
@@ -1751,3 +1800,28 @@ function. Linking with `/MAP` (the `LINK` environment variable) and resolving ad
 **Next, on the Deck.** Launch options `RECOMP_GUEST_CPUS=3 %command%` (the guest threads are pinned to CPU 0, which the
 Deck's interrupts and Steam/gamescope also use), and `RECOMP_GPUBE_PROFILE=1 %command% 2>/home/deck/pso-err.txt` in the
 plaza for about 20 s. If neither settles it, `perf` on the Proton process: Wine (signals, synchronisation) or game code.
+
+**Deck results (2026-12-19).** `RECOMP_GUEST_CPUS=3`: no change, so not contention on CPU 0. `RECOMP_GPUBE_PROFILE=1`
+with `2>` gave nothing from the game: `Phorever.exe` is a GUI-subsystem program with no console, so under Proton its
+stderr goes nowhere (also why pass 42's `[GPUBE]` errors never reached the Proton log). A `RECOMP_LOG_FILE` option
+(stderr to a file) would fix that; not done yet. Next: Steam's performance overlay, level 4, in the plaza (GPU % and
+clock, CPU % per core, TDP and GPU clock limits off).
+
+**Overlay (user, Deck).** GPU under 20%. CPU 0 in the 80s in Pioneer 2, 90s in the slow area (where the guest threads
+are pinned by default). Frame rate improves the longer the user runs around, so shader or pipeline compiles are back
+in question: the Pure preset rules out GPU fill, not compiles. Under Proton a new shader costs D3DCompile (Wine's
+vkd3d-shader, on the calling guest thread, so on CPU 0) on a `shader_cache\` miss, plus DXVK's own compile. Next: a
+relaunch test (does a second visit after restarting start at 30 fps?) and whether `shader_cache\` fills and persists.
+
+**Relaunch (user, Deck).** The same spots slow down for 30-60 s on every launch, so either `shader_cache\` isn't
+persisting under Proton or the cost is something it doesn't cover (DXVK's compiles, texture uploads).
+- Found, small: under Wine's compiler `s_no_clipdist` starts clear each launch, so the first `CLIPDIST` shader
+  (`ffp`/`vsh`) missed its cached noclip build and was compiled twice (once failing) every launch. Now the fallback
+  looks for the noclip `.cso` before compiling (`read_cso`, `src/nv2a_d3d11_backend.c`). One shader a launch: not
+  the 30-60 s.
+- New `RECOMP_LOG_FILE=<path>` (`src/host_win32.c`): stderr to a file, so the game's log can be read under Proton
+  (Wine path, e.g. `Z:/home/deck/pso-err.txt`). The existing `[GPUBE] vertex program ...: compiled` /
+  `from shader_cache` lines then show whether the cache hits on the second launch.
+- Verified on Windows: Release builds clean; a 30 s headless, muted run with a testsave copy wrote 5,919 lines to the
+  log file, vertex programs `from shader_cache`. The noclip branch only runs with a compiler that rejects
+  `SV_ClipDistance`, so it is untested until the Deck.

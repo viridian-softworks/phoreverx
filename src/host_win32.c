@@ -728,6 +728,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     (void)hPrevInstance;
     (void)nCmdShow;
 
+    /* RECOMP_LOG_FILE: stderr to a file. The exe has no console, so under
+     * Proton stderr otherwise goes nowhere (use a Wine path: Z:/home/...). */
+    if (getenv("RECOMP_LOG_FILE"))
+        freopen(getenv("RECOMP_LOG_FILE"), "w", stderr);
+
     /* Unbuffered output for immediate visibility during debugging */
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);

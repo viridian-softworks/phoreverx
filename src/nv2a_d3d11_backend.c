@@ -2541,6 +2541,26 @@ static uint64_t fnv64(const void *p, size_t n, uint64_t h)
  * GPU-transformed draws then clip in their pixel shaders instead (PSH_CLIP). */
 static int s_no_clipdist;
 
+static ID3DBlob *read_cso(const char *path)
+{
+    ID3DBlob *code = NULL;
+    FILE *fp = fopen(path, "rb");
+    long n;
+
+    if (!fp)
+        return NULL;
+    fseek(fp, 0, SEEK_END);
+    n = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (n <= 0 || FAILED(D3DCreateBlob((SIZE_T)n, &code))
+            || fread(ID3D10Blob_GetBufferPointer(code), 1, (size_t)n, fp) != (size_t)n) {
+        if (code) ID3D10Blob_Release(code);
+        code = NULL;
+    }
+    fclose(fp);
+    return code;
+}
+
 /* Compiled bytecode for one entry of src: from shader_cache\ if it is there,
  * else compiled and stored there. ENTRY_<entry> is defined, and CLIPDIST is
  * SV_ClipDistance0, or TEXCOORD8 where the compiler lacks clip distances
@@ -2575,20 +2595,8 @@ static ID3DBlob *compile_cached(const char *prefix, UINT flags, const char *src,
     }
     snprintf(path, sizeof path, "shader_cache\\%s_%016llx.cso", prefix, (unsigned long long)h);
     *ms = 0;
-    if (disk && (fp = fopen(path, "rb")) != NULL) {
-        long n;
-        fseek(fp, 0, SEEK_END);
-        n = ftell(fp);
-        fseek(fp, 0, SEEK_SET);
-        if (n > 0 && SUCCEEDED(D3DCreateBlob((SIZE_T)n, &code))
-                && fread(ID3D10Blob_GetBufferPointer(code), 1, (size_t)n, fp) == (size_t)n) {
-            fclose(fp);
-            return code;
-        }
-        if (code) ID3D10Blob_Release(code);
-        code = NULL;
-        fclose(fp);
-    }
+    if (disk && (code = read_cso(path)) != NULL)
+        return code;
     /* RECOMP_GPUBE_HLSL_DUMP=1: keep the source beside where its bytecode goes
      * (<name>.hlsl, and <name>.txt with entry, target and flags), so another
      * compiler's output can be put in its place (notes/recomp-report.md,
@@ -2614,12 +2622,20 @@ static ID3DBlob *compile_cached(const char *prefix, UINT flags, const char *src,
         if (err) ID3D10Blob_Release(err);
         err = NULL;
         defs[0].Definition = "TEXCOORD8";
-        if (SUCCEEDED(D3DCompile(src, len, prefix, defs, NULL, entry, target, flags, 0,
-                                 &code, &err))) {
+        h = fnv64("noclip", 6, h);
+        snprintf(path, sizeof path, "shader_cache\\%s_%016llx.cso", prefix, (unsigned long long)h);
+        /* Each launch starts with s_no_clipdist clear, so the first such shader
+         * misses under its plain name: its noclip build may be on disk. */
+        ID3DBlob *cached = disk ? read_cso(path) : NULL;
+        if (cached)
+            code = cached;
+        else
+            D3DCompile(src, len, prefix, defs, NULL, entry, target, flags, 0, &code, &err);
+        if (code) {
             s_no_clipdist = 1;
             fprintf(stderr, "[GPUBE] the shader compiler lacks SV_ClipDistance: clipping in pixel shaders\n");
-            h = fnv64("noclip", 6, h);
-            snprintf(path, sizeof path, "shader_cache\\%s_%016llx.cso", prefix, (unsigned long long)h);
+            if (cached)
+                return code;
         }
     }
     if (!code) {

@@ -2867,7 +2867,7 @@ index e66535e..597afd7 100644
  )
  
 diff --git a/src/usb/ohci.c b/src/usb/ohci.c
-index 94c6b17..21578c4 100644
+index 94c6b17..32dee5c 100644
 --- a/src/usb/ohci.c
 +++ b/src/usb/ohci.c
 @@ -13,6 +13,7 @@
@@ -2983,6 +2983,15 @@ index 94c6b17..21578c4 100644
              continue;
          }
          if (!(enable & INTR_MIE))
+@@ -1132,7 +1146,7 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+             s_plugged_pads = 1;
+             first_port = port;
+             fprintf(stderr, "  [OHCI0] operational after %u ms; device "
+-                            "arriving on port %u\n", waited * 20, port + 1);
++                            "arriving on port %u\n", waited * OHCI_TICK_MS, port + 1);
+             fflush(stderr);
+         }
+ 
 @@ -1154,6 +1168,23 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
              }
          }
