@@ -53,11 +53,124 @@ index bb42c28..8706a1b 100644
  
      # Offline smoke test for the pure format layer (no D3D11 device needed).
      add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../../tests/d3d8_smoke
+diff --git a/src/input/xinput_device.c b/src/input/xinput_device.c
+index 5175387..f184732 100644
+--- a/src/input/xinput_device.c
++++ b/src/input/xinput_device.c
+@@ -290,7 +290,7 @@ void xbox_InputInit(void)
+     SDL_UnlockJoysticks();
+ }
+ 
+-DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
++static DWORD pad_state(DWORD dwPort, XBOX_INPUT_STATE *pState, int keyboard)
+ {
+     if (dwPort >= XBOX_MAX_CONTROLLERS || !pState)
+         return ERROR_DEVICE_NOT_CONNECTED;
+@@ -300,7 +300,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+     SDL_GameController *c = controller_for_port_locked(dwPort);
+     if (!c) {
+         SDL_UnlockJoysticks();
+-        if (dwPort == 0 && xbox_InputKeyboardPoll(pState))
++        if (keyboard && dwPort == 0 && xbox_InputKeyboardPoll(pState))
+             return ERROR_SUCCESS;
+         return ERROR_DEVICE_NOT_CONNECTED;
+     }
+@@ -348,11 +348,23 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+         (SHORT)(-1 - SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTY));
+     SDL_UnlockJoysticks();
+ 
+-    if (dwPort == 0)
++    if (keyboard && dwPort == 0)
+         keyboard_merge(pState);
+     return ERROR_SUCCESS;
+ }
+ 
++DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
++{
++    return pad_state(dwPort, pState, 1);
++}
++
++/* The pad alone, without the keyboard on port 0: for a title that maps the
++ * keyboard itself (PSO's controls screen). */
++DWORD xbox_InputGetPadState(DWORD dwPort, XBOX_INPUT_STATE *pState)
++{
++    return pad_state(dwPort, pState, 0);
++}
++
+ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
+ {
+     if (dwPort >= XBOX_MAX_CONTROLLERS || !pVibration)
+diff --git a/src/input/xinput_xbox.h b/src/input/xinput_xbox.h
+index 260fa3f..64bd737 100644
+--- a/src/input/xinput_xbox.h
++++ b/src/input/xinput_xbox.h
+@@ -113,6 +113,8 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
+ /* The POSIX SDL presenter owns event pumping while its main-thread window is
+  * active, and keeps SDL alive at shutdown while controller handles are open. */
+ void xbox_InputSetMainPump(int on);
++/* xbox_InputGetState without the keyboard merged into port 0. */
++DWORD xbox_InputGetPadState(DWORD dwPort, XBOX_INPUT_STATE *pState);
+ int xbox_InputAnyOpen(void);
+ #endif
+ 
 diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
-index 2c61727..374ce21 100644
+index 2c61727..6f96d19 100644
 --- a/src/kernel/kernel_bridge.c
 +++ b/src/kernel/kernel_bridge.c
-@@ -2468,6 +2468,10 @@ static void bridge_AvSetDisplayMode(void)
+@@ -784,7 +784,8 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
+ 
+ static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
+                                   uint32_t ctx2, uint32_t stack_top,
+-                                  uint32_t obj_va, uint32_t tls_size)
++                                  uint32_t obj_va, uint32_t tls_size,
++                                  int suspended)
+ {
+     struct bridge_thread_start *s = malloc(sizeof(*s));
+     HANDLE th;
+@@ -794,7 +795,13 @@ static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
+     s->obj_va = obj_va;
+     s->tls_size = tls_size;
+ 
+-    th = CreateThread(NULL, 0, bridge_thread_main, s, 0, NULL);
++    /* CreateSuspended is honoured: a title may create a thread that must not
++     * run until it resumes it. PSO's sound library makes one at HIGHEST that
++     * waits in a loop for a shutdown flag and is only resumed at shutdown;
++     * started at once, it spun on the title's core for the whole game and
++     * the main thread's late wakeups cost a vblank a frame (20 fps, not 30). */
++    th = CreateThread(NULL, 0, bridge_thread_main, s,
++                      suspended ? CREATE_SUSPENDED : 0, NULL);
+     if (!th) free(s);
+     /* Record the game thread so a host-tick-driven title's watchdog can sample
+      * it via xbox_thread_debug_handle. Harmless for default-model titles: they
+@@ -809,13 +816,15 @@ static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
+  * of the host thread handle, which is what KeWaitForSingleObject waits on. */
+ static HANDLE bridge_spawn_guest_thread(recomp_func_t fn, uint32_t ctx1,
+                                         uint32_t ctx2, uint32_t stack_top,
+-                                        uint32_t handle_va, uint32_t tls_size)
++                                        uint32_t handle_va, uint32_t tls_size,
++                                        int suspended)
+ {
+     uint32_t obj = thobj_alloc();
+     HANDLE th, shadow = NULL;
+ 
+     thobj_ref(obj);
+-    th = bridge_spawn_thread(fn, ctx1, ctx2, stack_top, obj, tls_size);
++    th = bridge_spawn_thread(fn, ctx1, ctx2, stack_top, obj, tls_size,
++                             suspended);
+     if (!th) {
+         thobj_unref(obj);   /* the thread's own: it never ran */
+     } else {
+@@ -955,7 +964,8 @@ static void bridge_PsCreateSystemThreadEx(void)
+                 } else {
+                     bridge_spawn_guest_thread(fn, start_context1, start_context2,
+                                               stack_top, xbox_handle_ptr,
+-                                              tls_size);
++                                              tls_size,
++                                              (STACK_ARG(7) & 0xFFu) != 0);
+                     fprintf(stderr, "  [KERNEL] PsCreateSystemThreadEx: spawned "
+                             "worker 0x%08X (ctx=0x%08X, stack top 0x%08X)\n",
+                             start_routine, start_context1, stack_top);
+@@ -2468,6 +2478,10 @@ static void bridge_AvSetDisplayMode(void)
           * framebuffer. Resolving once here is the fix; resolving in each
           * caller is how there came to be two of them disagreeing. */
          xbox_SetDisplayFramebuffer(fb_va, pitch);
@@ -68,6 +181,27 @@ index 2c61727..374ce21 100644
      }
      xbox_AvSetDisplayMode(XBOX_TO_NATIVE(addr), step, mode, format, pitch, fb);
      g_eax = 0;
+@@ -9366,7 +9380,7 @@ static void bridge_PsCreateSystemThread(void)
+                     bridge_no_thread_stack("PsCreateSystemThread", start_routine);
+                 } else {
+                     bridge_spawn_guest_thread(fn, start_context1, start_context2,
+-                                              stack_top, xbox_handle_ptr, 0);
++                                              stack_top, xbox_handle_ptr, 0, 0);
+                 }
+             }
+         } else {
+@@ -10937,6 +10951,11 @@ static void kernel_thunk_dispatch_body(void)
+      * arguments or takes any lock (xbox_IrqPost). After the slot is read,
+      * since a kernel call in the routine sets it again. */
+     xbox_IrqSafePoint();
++#if !defined(_WIN32)
++    /* And a suspended thread's, when the suspend found it away from guest
++     * code (win32_compat.c, SuspendThread). The guest CPU is already let go. */
++    w32_SuspendCheckpoint();
++#endif
+ 
+     if (slot < 0 || slot >= XBOX_KERNEL_THUNK_TABLE_SIZE) {
+         fprintf(stderr, "  [KERNEL] bad slot %d\n", slot);
 diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
 index 87788ed..11da1c9 100644
 --- a/src/kernel/nv2a_backend.h
@@ -2813,10 +2947,23 @@ index 60f52db..a5e04f4 100644
   * and raises the graphics interrupt, as the GPU does, and the title's own
   * handler runs it. Raise returns 0 when traps are off or the title has not
 diff --git a/src/platform/win32_compat.c b/src/platform/win32_compat.c
-index deeb2c2..322ae76 100644
+index deeb2c2..81192df 100644
 --- a/src/platform/win32_compat.c
 +++ b/src/platform/win32_compat.c
-@@ -74,6 +74,9 @@ LONGLONG InterlockedCompareExchange64(volatile LONGLONG *p, LONGLONG xchg, LONGL
+@@ -40,6 +40,12 @@
+ #else
+ #include <sys/sysinfo.h>
+ #endif
++#if defined(__linux__)
++#include <elf.h>
++#include <fcntl.h>
++#include <link.h>
++#include <ucontext.h>
++#endif
+ 
+ /* ===================================================================== */
+ /* Last-error (thread-local)                                             */
+@@ -74,6 +80,9 @@ LONGLONG InterlockedCompareExchange64(volatile LONGLONG *p, LONGLONG xchg, LONGL
      return cmp;
  }
  
@@ -2826,8 +2973,277 @@ index deeb2c2..322ae76 100644
  PVOID InterlockedCompareExchangePointer(PVOID volatile *p, PVOID xchg, PVOID cmp)
  {
      __atomic_compare_exchange_n(p, &cmp, xchg, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+@@ -291,6 +300,8 @@ typedef struct w32_object {
+     LPTHREAD_START_ROUTINE start;
+     LPVOID          start_param;
+     int             priority;
++    int             park_deferred;   /* see SuspendThread */
++    int             parked;
+     PAPCFUNC        apc_func[W32_MAX_APC];
+     ULONG_PTR       apc_data[W32_MAX_APC];
+     int             apc_count;
+@@ -1133,36 +1144,253 @@ BOOL GetExitCodeThread(HANDLE h, LPDWORD exitCode)
+     return TRUE;
+ }
+ 
++/* Suspending another thread.
++ *
++ * POSIX has no SuspendThread. Titles use it on running threads: PSO's sound
++ * library locks by resuming a HIGHEST-priority thread that spins, and
++ * suspends it again to unlock -- on one CPU, nothing else at normal priority
++ * runs while the lock is held. A suspend that only counted left that thread
++ * spinning for good after the first lock, on the core the title's threads
++ * share (RECOMP_GUEST_CPUS), and the main thread missed a vblank a frame.
++ *
++ * Linux: SuspendThread signals the thread. If the signal lands in recompiled
++ * guest code (a sub_* function, found in the executable's symbol table), no
++ * host lock can be held there, so the handler parks the thread in
++ * sigsuspend until ResumeThread brings the count to zero and signals it
++ * again. Anywhere else (a bridge, libc, a fault handler) it might hold a
++ * lock, so it parks at its next kernel call instead (w32_SuspendCheckpoint),
++ * on the gate CREATE_SUSPENDED uses. Always the latter with the guest-CPU
++ * lock on, which a parked thread must not hold, or with no symbol table. */
++static __thread int t_in_park = 0;
++#if defined(__linux__)
++static int        s_susp_sig = 0;
++static int        s_susp_immediate = 0;
++static uintptr_t *s_gen_ranges = NULL;   /* start, end pairs, sorted */
++static size_t     s_gen_nranges = 0;
++static pthread_once_t s_susp_once = PTHREAD_ONCE_INIT;
++
++typedef struct { uintptr_t s, e; int gen; } susp_func;
++
++static int susp_func_cmp(const void *a, const void *b)
++{
++    const susp_func *x = (const susp_func *)a, *y = (const susp_func *)b;
++    return (x->s > y->s) - (x->s < y->s);
++}
++
++static int susp_bias_cb(struct dl_phdr_info *info, size_t size, void *data)
++{
++    (void)size;
++    *(uintptr_t *)data = (uintptr_t)info->dlpi_addr;
++    return 1;   /* the first object is the executable */
++}
++
++/* The address ranges of the recompiled functions. Runs of consecutive sub_*
++ * functions with no other function between them become one range. */
++static void susp_load_ranges(void)
++{
++    Elf64_Ehdr eh;
++    Elf64_Shdr *sh = NULL;
++    Elf64_Sym *syms = NULL;
++    char *str = NULL;
++    susp_func *f = NULL;
++    size_t nsym = 0, nf = 0, i, nr = 0, ngen = 0, strsz = 0;
++    uintptr_t bias = 0;
++    int fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
++    if (fd < 0)
++        return;
++    if (pread(fd, &eh, sizeof eh, 0) != (ssize_t)sizeof eh
++            || memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0
++            || eh.e_ident[EI_CLASS] != ELFCLASS64
++            || eh.e_shentsize != sizeof(Elf64_Shdr) || !eh.e_shnum)
++        goto out;
++    sh = (Elf64_Shdr *)malloc((size_t)eh.e_shnum * sizeof *sh);
++    if (!sh || pread(fd, sh, (size_t)eh.e_shnum * sizeof *sh, (off_t)eh.e_shoff)
++               != (ssize_t)((size_t)eh.e_shnum * sizeof *sh))
++        goto out;
++    for (i = 0; i < eh.e_shnum; i++) {
++        Elf64_Shdr *st, *ss;
++        if (sh[i].sh_type != SHT_SYMTAB || sh[i].sh_link >= eh.e_shnum)
++            continue;
++        st = &sh[i];
++        ss = &sh[st->sh_link];
++        nsym = st->sh_size / sizeof(Elf64_Sym);
++        syms = (Elf64_Sym *)malloc(st->sh_size);
++        str = (char *)malloc(ss->sh_size + 1);
++        if (!syms || !str
++                || pread(fd, syms, st->sh_size, (off_t)st->sh_offset) != (ssize_t)st->sh_size
++                || pread(fd, str, ss->sh_size, (off_t)ss->sh_offset) != (ssize_t)ss->sh_size)
++            goto out;
++        str[ss->sh_size] = 0;
++        strsz = ss->sh_size;
++        break;
++    }
++    if (!syms)
++        goto out;
++    f = (susp_func *)malloc(nsym * sizeof *f);
++    if (!f)
++        goto out;
++    dl_iterate_phdr(susp_bias_cb, &bias);
++    for (i = 0; i < nsym; i++) {
++        const Elf64_Sym *s = &syms[i];
++        const char *name;
++        if (ELF64_ST_TYPE(s->st_info) != STT_FUNC || !s->st_size
++                || s->st_shndx == SHN_UNDEF || s->st_name >= strsz)
++            continue;
++        name = str + s->st_name;
++        f[nf].s = bias + (uintptr_t)s->st_value;
++        f[nf].e = f[nf].s + (uintptr_t)s->st_size;
++        f[nf].gen = !strncmp(name, "sub_", 4);
++        ngen += (size_t)f[nf].gen;
++        nf++;
++    }
++    qsort(f, nf, sizeof *f, susp_func_cmp);
++    s_gen_ranges = (uintptr_t *)malloc(2 * (ngen ? ngen : 1) * sizeof(uintptr_t));
++    if (!s_gen_ranges)
++        goto out;
++    for (i = 0; i < nf; ) {
++        uintptr_t s, e;
++        if (!f[i].gen) { i++; continue; }
++        s = f[i].s; e = f[i].e;
++        for (i++; i < nf && f[i].gen; i++)
++            if (f[i].e > e) e = f[i].e;
++        s_gen_ranges[2 * nr] = s;
++        s_gen_ranges[2 * nr + 1] = e;
++        nr++;
++    }
++    s_gen_nranges = nr;
++    fprintf(stderr, "  [THREAD] SuspendThread: %zu recompiled functions in %zu ranges\n",
++            ngen, nr);
++out:
++    free(f); free(str); free(syms); free(sh);
++    close(fd);
++}
++
++static uintptr_t susp_pc(void *ucv)
++{
++    const ucontext_t *uc = (const ucontext_t *)ucv;
++#if defined(__x86_64__)
++    return (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
++#elif defined(__aarch64__)
++    return (uintptr_t)uc->uc_mcontext.pc;
++#else
++    (void)uc;
++    return 0;
++#endif
++}
++
++static int susp_pc_in_gen(uintptr_t pc)
++{
++    size_t lo = 0, hi = s_gen_nranges;
++    while (lo < hi) {
++        size_t mid = lo + (hi - lo) / 2;
++        if (pc < s_gen_ranges[2 * mid]) hi = mid;
++        else if (pc >= s_gen_ranges[2 * mid + 1]) lo = mid + 1;
++        else return 1;
++    }
++    return 0;
++}
++
++/* Async-signal-safe: atomics, sigsuspend and the thread's signal mask. */
++static void susp_handler(int sig, siginfo_t *si, void *ucv)
++{
++    int saved_errno = errno;
++    w32_object *o = t_self_obj;
++    (void)sig; (void)si;
++    if (o && !t_in_park && s_susp_immediate
++            && __atomic_load_n(&o->suspend_count, __ATOMIC_SEQ_CST) > 0
++            && susp_pc_in_gen(susp_pc(ucv))) {
++        sigset_t m;
++        t_in_park = 1;
++        pthread_sigmask(SIG_SETMASK, NULL, &m);
++        sigdelset(&m, s_susp_sig);
++        __atomic_store_n(&o->parked, 1, __ATOMIC_SEQ_CST);
++        __atomic_thread_fence(__ATOMIC_SEQ_CST);
++        while (__atomic_load_n(&o->suspend_count, __ATOMIC_SEQ_CST) > 0)
++            sigsuspend(&m);
++        __atomic_store_n(&o->parked, 0, __ATOMIC_SEQ_CST);
++        t_in_park = 0;
++    }
++    errno = saved_errno;
++}
++
++static void susp_init_once(void)
++{
++    struct sigaction sa;
++    const char *lock = getenv("RECOMP_GUEST_LOCK");
++    susp_load_ranges();
++    s_susp_sig = SIGRTMIN + 5;
++    memset(&sa, 0, sizeof sa);
++    sa.sa_sigaction = susp_handler;
++    sa.sa_flags = SA_SIGINFO | SA_RESTART;
++    sigemptyset(&sa.sa_mask);
++    if (sigaction(s_susp_sig, &sa, NULL) != 0) {
++        s_susp_sig = 0;
++        return;
++    }
++    s_susp_immediate = s_gen_nranges > 0 && !(lock && *lock && strcmp(lock, "0"));
++}
++#endif
++
++/* A kernel call's safe point: a thread another one suspended while it was
++ * away from guest code parks here. */
++void w32_SuspendCheckpoint(void)
++{
++    w32_object *o = t_self_obj;
++    if (!o || !__atomic_load_n(&o->park_deferred, __ATOMIC_RELAXED))
++        return;
++    pthread_mutex_lock(&o->lock);
++    o->park_deferred = 0;
++    while (o->suspend_count > 0)
++        pthread_cond_wait(&o->gate, &o->lock);
++    pthread_mutex_unlock(&o->lock);
++}
++
+ DWORD ResumeThread(HANDLE h)
+ {
+     w32_object *o = obj_from_handle(h);
+     if (!o || o->kind != K_THREAD) return (DWORD)-1;
+     pthread_mutex_lock(&o->lock);
+     DWORD prev = (DWORD)o->suspend_count;
+-    if (o->suspend_count > 0 && --o->suspend_count == 0)
++    if (o->suspend_count > 0 && --o->suspend_count == 0) {
+         pthread_cond_broadcast(&o->gate);
++#if defined(__linux__)
++        __atomic_thread_fence(__ATOMIC_SEQ_CST);
++        if (s_susp_sig && __atomic_load_n(&o->parked, __ATOMIC_SEQ_CST))
++            pthread_kill(o->thread, s_susp_sig);
++#endif
++    }
+     pthread_mutex_unlock(&o->lock);
+     return prev;
+ }
+ 
+ DWORD SuspendThread(HANDLE h)
+ {
+-    /* POSIX cannot stop another thread at an arbitrary point, so suspending
+-     * one only counts, for ResumeThread. A thread suspending *itself* is a
+-     * different matter: it is at a known point, and it parks on the same gate
++    /* A thread suspending *itself* is at a known point: it parks on the gate
+      * CREATE_SUSPENDED uses until a ResumeThread brings the count to zero.
+      * Worker pools idle that way; returning at once turned one title's pool
+-     * into a suspend/check spin of millions of calls a second. */
++     * into a suspend/check spin of millions of calls a second. Another thread
++     * is stopped as the comment above ResumeThread says. */
+     if (h == PSEUDO_CURRENT_THREAD) h = GetCurrentThread();
+     w32_object *o = obj_from_handle(h);
+     if (!o || o->kind != K_THREAD)
+         return (DWORD)-1;
++#if defined(__linux__)
++    if (o != t_self_obj)
++        pthread_once(&s_susp_once, susp_init_once);
++#endif
+     pthread_mutex_lock(&o->lock);
+     DWORD prev = (DWORD)o->suspend_count;
+     o->suspend_count++;
+-    if (o == t_self_obj)
++    if (o == t_self_obj) {
+         while (o->suspend_count > 0)
+             pthread_cond_wait(&o->gate, &o->lock);
++    } else if (prev == 0 && !o->exited) {
++        o->park_deferred = 1;
++#if defined(__linux__)
++        if (s_susp_sig)
++            pthread_kill(o->thread, s_susp_sig);
++#endif
++    }
+     pthread_mutex_unlock(&o->lock);
+     return prev;
+ }
 diff --git a/src/platform/win32_compat.h b/src/platform/win32_compat.h
-index 2b7859c..106dc7f 100644
+index 2b7859c..87f65d9 100644
 --- a/src/platform/win32_compat.h
 +++ b/src/platform/win32_compat.h
 @@ -93,6 +93,8 @@ LONG InterlockedAnd(volatile LONG *Destination, LONG Value);
@@ -2839,7 +3255,15 @@ index 2b7859c..106dc7f 100644
  PVOID InterlockedCompareExchangePointer(PVOID volatile *Dest, PVOID Exchange, PVOID Comparand);
  
  /* ---- Critical sections ------------------------------------------------- */
-@@ -187,6 +189,14 @@ DWORD_PTR SetThreadAffinityMask(HANDLE h, DWORD_PTR mask);
+@@ -166,6 +168,7 @@ VOID   ExitThread(DWORD exitCode);
+ BOOL   GetExitCodeThread(HANDLE h, LPDWORD exitCode);
+ DWORD  ResumeThread(HANDLE h);
+ DWORD  SuspendThread(HANDLE h);
++void   w32_SuspendCheckpoint(void);   /* kernel-call safe point; see SuspendThread */
+ BOOL   TerminateThread(HANDLE h, DWORD exitCode);
+ DWORD  GetCurrentThreadId(void);
+ HANDLE GetCurrentThread(void);
+@@ -187,6 +190,14 @@ DWORD_PTR SetThreadAffinityMask(HANDLE h, DWORD_PTR mask);
  BOOL   GetProcessAffinityMask(HANDLE process, DWORD_PTR *process_mask,
                                DWORD_PTR *system_mask);
  VOID   SwitchToThread(void);
@@ -3446,6 +3870,118 @@ index 3fafbe7..024e20e 100644
  else()
      # The framebuffer window on POSIX hosts: SDL2, on the process main thread
      # (fb_present_sdl.c), which then also pumps the events the game
+diff --git a/src/video/fb_present_sdl.c b/src/video/fb_present_sdl.c
+index b9b8c3e..771b1c0 100644
+--- a/src/video/fb_present_sdl.c
++++ b/src/video/fb_present_sdl.c
+@@ -116,7 +116,7 @@ static void publish(uint32_t bpp)
+     pthread_mutex_unlock(&s_lock);
+ 
+     /* Wake the main loop, once per batch of frames it has not looked at. */
+-    if (!__atomic_exchange_n(&s_wake_pending, 1, __ATOMIC_ACQ_REL)) {
++    if (s_frame_event && !__atomic_exchange_n(&s_wake_pending, 1, __ATOMIC_ACQ_REL)) {
+         SDL_Event ev;
+         memset(&ev, 0, sizeof ev);
+         ev.type = s_frame_event;
+@@ -208,6 +208,72 @@ void xbox_FramebufferWindowFrameStats(uint32_t draws)
+     __atomic_store_n(&s_frame_draws, draws, __ATOMIC_RELAXED);
+ }
+ 
++/* ── A title's own window ─────────────────────────────────────────────────
++ *
++ * A title with a window of its own (PSO's launch screens, frontend/) runs its
++ * own SDL loop on the main thread in place of xbox_HostWindowMain, and takes
++ * the frames from here: the same three slots, the same handshake. */
++
++void xbox_FramebufferWindowAttach(uint32_t frame_event)
++{
++    s_frame_event = frame_event;
++    __atomic_store_n(&s_wake_pending, 0, __ATOMIC_RELEASE);
++    __atomic_store_n(&s_running, 1, __ATOMIC_SEQ_CST);
++}
++
++void xbox_FramebufferWindowDetach(void)
++{
++    __atomic_store_n(&s_running, 0, __ATOMIC_SEQ_CST);
++    while (__atomic_load_n(&s_in_present, __ATOMIC_SEQ_CST))
++        sched_yield();
++}
++
++int xbox_FramebufferWindowLatest(uint64_t *seq, const uint8_t **px,
++                                 uint32_t *bpp, uint32_t *pitch)
++{
++    uint64_t now;
++
++    __atomic_store_n(&s_wake_pending, 0, __ATOMIC_RELEASE);
++    pthread_mutex_lock(&s_lock);
++    now = s_ready_seq;
++    if (now != *seq) {
++        int t = s_front;
++        s_front = s_ready;
++        s_ready = t;
++    }
++    pthread_mutex_unlock(&s_lock);
++
++    if (now != *seq) {
++        *seq = now;
++        *px = s_slot[s_front].px;
++        *bpp = s_slot[s_front].bpp;
++        *pitch = FB_W * *bpp;
++        return *px != NULL;
++    }
++    if (!now && s_fb_va && s_fb_pitch) {
++        /* No flip yet: the display surface, as the GDI window reads it. */
++        *bpp = s_fb_pitch / FB_W;
++        *pitch = s_fb_pitch;
++        if (*bpp == 2 || *bpp == 4) {
++            *px = (const uint8_t *)((uintptr_t)s_fb_va + xbox_GetMemoryOffset());
++            return 1;
++        }
++    }
++    return 0;
++}
++
++uint64_t xbox_FramebufferWindowFlips(uint32_t *draws)
++{
++    if (draws)
++        *draws = __atomic_load_n(&s_frame_draws, __ATOMIC_RELAXED);
++    return __atomic_load_n(&s_flips, __ATOMIC_RELAXED);
++}
++
++const char *xbox_FramebufferWindowTitle(void)
++{
++    return s_title;
++}
++
+ /* ── The guest thread ─────────────────────────────────────────────────── */
+ 
+ static int (*s_guest_main)(void);
+diff --git a/src/video/video_player.h b/src/video/video_player.h
+index a5b912c..9bed9bc 100644
+--- a/src/video/video_player.h
++++ b/src/video/video_player.h
+@@ -76,6 +76,21 @@ void xbox_FramebufferWindowFrameStats(uint32_t draws);
+  * or the window is closed (the process exits). Otherwise, or headless, it
+  * just calls guest_main. */
+ int  xbox_HostWindowMain(int (*guest_main)(void));
++
++/* Or the title's own window, on the main thread, in place of the one above
++ * (PSO's frontend/window_sdl.cpp). Attach starts the flips copying and
++ * pushes an SDL event of type frame_event (0: none) when one is ready;
++ * Detach stops them and returns once no flip is mid-copy. Latest gives the
++ * newest frame since *seq (640x480, bpp 2 = R5G6B5, 4 = X8R8G8B8), or before
++ * the first flip the display surface itself: 1 if *px is a picture, which
++ * stays valid until the next call. */
++void xbox_FramebufferWindowAttach(uint32_t frame_event);
++void xbox_FramebufferWindowDetach(void);
++int  xbox_FramebufferWindowLatest(uint64_t *seq, const uint8_t **px,
++                                  uint32_t *bpp, uint32_t *pitch);
++/* Flips so far, and the last flip's draw count; the XBE title, UTF-8. */
++uint64_t xbox_FramebufferWindowFlips(uint32_t *draws);
++const char *xbox_FramebufferWindowTitle(void);
+ #endif
+ 
+ #endif /* BURNOUT3_VIDEO_PLAYER_H */
 diff --git a/tools/recomp/translator.py b/tools/recomp/translator.py
 index b4664f6..fd8717a 100644
 --- a/tools/recomp/translator.py

@@ -9,9 +9,10 @@
         <h1>SETTINGS</h1>
         <div data-for="row : rows">
             <div class="section" data-if="row.section != ''">{{row.section}}</div>
-            <button class="row" data-event-focus="focus(it_index)" data-event-click="step(it_index, 1)">
+            <button class="row" data-class-unsupported="row.unsupported" data-event-focus="focus(it_index)" data-event-click="step(it_index, 1)">
                 <span class="label">{{row.label}}</span>
-                <span class="restart" data-if="ingame && row.restart">after restart</span>
+                <span class="restart" data-if="ingame && row.restart && !row.unsupported">after restart</span>
+                <span class="soon" data-if="row.unsupported">not on Linux yet</span>
                 <span class="arrow" data-event-click="step(it_index, 1)">&gt;</span>
                 <span class="value">{{row.value}}</span>
                 <span class="arrow" data-event-click="step(it_index, -1)">&lt;</span>
@@ -19,7 +20,7 @@
         </div>
         <button id="controls" data-event-focus="focus(-1)" data-event-click="controls">Controls</button>
         <button id="gamertags" data-if="!ingame" data-event-focus="focus(-1)" data-event-click="gamertags">Gamertags</button>
-        <button id="saves" data-if="!ingame" data-event-focus="focus_saves" data-event-click="saves">Save folder</button>
+        <button id="saves" data-if="!ingame" data-class-unsupported="unsupported_saves" data-event-focus="focus_saves" data-event-click="saves">Save folder</button>
         <button id="back" data-event-focus="focus(-1)" data-event-click="back">{{ingame ? 'Back to the game' : 'Back'}}</button>
         <button id="exit" data-if="ingame" data-event-focus="focus(-1)" data-event-click="exit">{{exiting ? 'Press again to exit' : 'Exit game'}}</button>
         <p id="help">{{help}}</p>

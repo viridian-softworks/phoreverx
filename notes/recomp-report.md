@@ -1825,3 +1825,48 @@ persisting under Proton or the cost is something it doesn't cover (DXVK's compil
 - Verified on Windows: Release builds clean; a 30 s headless, muted run with a testsave copy wrote 5,919 lines to the
   log file, vertex programs `from shader_cache`. The noclip branch only runs with a compiler that rejects
   `SV_ClipDistance`, so it is untested until the Deck.
+
+## Pass 50: 30 fps on a real Linux GPU; the launch screens on Linux (2026-12-20)
+
+Kubuntu, Ryzen 9 5900, RTX 3080 (Vulkan), GCC build in `~/pso-build`, `RECOMP_EXT_VMA=1`.
+
+**18-22 fps on Linux: SuspendThread never suspended.** The title screen and Pioneer 2 ran at 18-22 fps (the frame-time
+histogram, which is wall clock; the `[GPU] n fps` figure uses `clock()`, process CPU time, and reads high). `perf`:
+87% of the samples in `sub_00342720`, a spinner of PSO's sound library that counts `MEM32(0x5AC2E8)++` until
+`MEM32(0x5AC300)` is set. The library's lock runs it at HIGHEST: enter (`sub_00342640`) raises the caller's priority
+and resumes the spinner (handle at `0x7617AC`), leave (`sub_00342680`) suspends it again (`NtSuspendThread`, ordinal
+231). On the console that thread then stops. The POSIX `SuspendThread` in `win32_compat.c` only counted, so the
+spinner ran for ever on the one core all guest threads share (`RECOMP_GUEST_CPUS=0`), and the main thread's wakeups
+missed vblanks (frames of 45 ms and more). The bridge also ignored `CreateSuspended`, so the spinner started running at
+once. **Fix** (`sdk/src/platform/win32_compat.c`, `kernel_bridge.c`, exported to `patches/sdk-local.patch`):
+- `PsCreateSystemThreadEx`'s `CreateSuspended` reaches `CreateThread` as `CREATE_SUSPENDED`.
+- Suspending another thread sends it a real-time signal (`SIGRTMIN+5`). If it is in recompiled code (its pc inside the
+  `sub_*` symbols, read from `/proc/self/exe`'s symbol table at the first suspend, 25,022 functions in 25 ranges), it
+  waits in `sigsuspend` until resumed; `ResumeThread` signals it again. Anywhere else (libc, a lock, the kernel bridge)
+  it is not stopped there but at its next kernel call (`w32_SuspendCheckpoint`, in `kernel_thunk_dispatch_body`), so it
+  never stops holding a host lock. With `RECOMP_GUEST_LOCK` on, only the checkpoint is used.
+- Tried first, reverted: `SCHED_IDLE` for LOWEST/IDLE threads (an idle meter was not the spinner; LOWEST starved real
+  workers, 16 fps).
+- **Verified:** 110 s headless and 100 s windowed with sound: every report window ~300/300 frames in the 23-35 ms
+  bucket, no thread above 12% of a core, no underruns, no crashes. Windows build not rebuilt with this change (the
+  code is under `!_WIN32` / `__linux__`; the bridge's `CREATE_SUSPENDED` is shared).
+
+**The launch screens on Linux.** `frontend/window_sdl.cpp`: the same RmlUi screens as Windows (launch, settings,
+controls, gamertags) in an SDL2 window drawn with OpenGL 3.3 (RmlUi's SDL platform and GL3 renderer backends).
+- Frames: the SDK's flip copies the guest frame as for its own SDL window; a title's own window now attaches to that
+  hand-off instead of `xbox_HostWindowMain` (`xbox_FramebufferWindowAttach/Detach/Latest/Flips/Title`,
+  `sdk/src/video/fb_present_sdl.c`), and draws it 4:3 with the Filter setting.
+- Input: pads through the controls screen's layouts (`read_pad` in `src/host_posix.c`, from the new
+  `xbox_InputGetPadState`, the SDL pad without the SDK's keyboard merge), keys through SDL into the SDK's key table,
+  mouse camera with SDL's relative mouse mode, Esc / L3+R3 for the settings, F11 and Alt+Enter for fullscreen, closing
+  waits for a save in progress. `--play` skips the launch screen; `RECOMP_FRONTEND=0` keeps the SDK's window.
+- Grayed out on Linux ("not on Linux yet", value unchangeable, help line says so): Aspect ratio, FPS counter (the frame
+  rate is in the title bar), Internal resolution and Frame rate, which are D3D11 renderer features; Save folder
+  (moving saves is Windows-only in `gamertags.c`; `RECOMP_SAVE_DIR` instead).
+- **Verified** on the RTX 3080: launch screen, title screen at 29.9-30.0 fps in the window, settings over the game and
+  from the launch screen with the grayed rows. A quick run by the user: "the game runs great". Keyboard, pad and mouse on the
+  screens not checked one by one.
+  Not built on Windows yet (the Windows code paths are unchanged, behind `_WIN32`).
+- Seen, older than this pass: with Frame rate on "Match monitor (Interpolated)" the value wraps to two lines, pushing
+  the next row's arrows left and the last button below a 1280x960 window.
+- Not yet on Linux: typing into chat from the keyboard; the mouse-and-keyboard pad (`RECOMP_MKB`, Win32 raw input).

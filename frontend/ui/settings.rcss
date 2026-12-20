@@ -46,6 +46,18 @@ h1 {
     color: #ffb347;
 }
 
+/* What this platform doesn't do yet (frontend.cpp, unsupported()): it can
+ * still have the focus, for its help line, but its value doesn't change. */
+.row.unsupported, #saves.unsupported { color: #6a8593; }
+.row.unsupported .arrow,
+.row.unsupported .arrow:hover { color: #34505e; }
+
+.soon {
+    margin-left: 16dp;
+    font-size: 15dp;
+    color: #6a8593;
+}
+
 #controls, #gamertags, #saves, #back, #exit {
     width: 340dp;
     margin-bottom: 6dp;

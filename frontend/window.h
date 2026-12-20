@@ -3,7 +3,12 @@
 #ifndef PSO_WINDOW_H
 #define PSO_WINDOW_H
 
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include <wchar.h>
+union SDL_Event;
+#endif
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -15,12 +20,24 @@ extern "C" {
 
 /* What the window needs from the game. All of it may be called only from the
  * window's thread, except run, which gets a thread of its own. */
+/* A pad as XInput's XINPUT_GAMEPAD gives it, for the screens. The Windows
+ * window asks XInput itself; the SDL one asks the game (read_pad). */
+typedef struct WindowPad {
+    unsigned buttons;           /* XINPUT_GAMEPAD_* bits */
+    int lt, rt;                 /* 0..255 */
+    int lx, ly, rx, ry;         /* -32768..32767, up positive */
+} WindowPad;
+
 typedef struct WindowGame {
     int  (*run)(void);                      /* the whole game; NULL: none here */
     int  (*copy_frame)(uint32_t *bgra, uint32_t cap_pixels, uint32_t *w, uint32_t *h);
                                             /* 0: no picture yet; -1: cap too small (*w/*h set); 1: ok; 2: unchanged */
+#if defined(_WIN32)
     int  (*input)(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *result);
                                             /* 1: the message was the game's */
+#else
+    int  (*input)(const union SDL_Event *ev);   /* SDL window (window_sdl.cpp): 1: the event was the game's */
+#endif
     void (*block_input)(int on);            /* the screens have the input */
     void (*title)(wchar_t *out, int max);   /* asked once a second */
     void (*closing)(void);                  /* just before the process ends */
@@ -39,6 +56,10 @@ typedef struct WindowGame {
                                             /* optional: render/acquire interpolated shared frame */
     int  (*typing)(void);                   /* optional: 1 while the keys type into the game,
                                                which then has Esc too */
+#if !defined(_WIN32)
+    int  (*read_pad)(int port, struct WindowPad *pad);
+                                            /* a pad for the screens to move with; 0: none there */
+#endif
 } WindowGame;
 
 typedef struct WindowOptions {

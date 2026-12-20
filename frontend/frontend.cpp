@@ -1,9 +1,33 @@
+#if defined(_WIN32)
 #include "RmlUi_Include_Windows.h"
 #include <RmlUi/Core.h>
 #include "RmlUi_Platform_Win32.h"
 #include "RmlUi_Renderer_DX11.h"
 #include <xinput.h>
 #include <shobjidl.h>
+#else
+/* Linux: SDL2 and OpenGL 3.3 (window_sdl.cpp). The pads come from the game
+ * (WindowGame.read_pad) as XInput's buttons. */
+#include <RmlUi/Core.h>
+#include "RmlUi_Platform_SDL.h"
+#include "RmlUi_Renderer_GL3.h"
+#include <strings.h>
+#include <unistd.h>
+#include "input/keyboard_sdl.h"     /* the SDK's SDL keys as the VK codes pso.ini binds */
+#define _stricmp strcasecmp
+typedef uint16_t WORD;
+#define XUSER_MAX_COUNT 4
+#define XINPUT_GAMEPAD_DPAD_UP 0x0001
+#define XINPUT_GAMEPAD_DPAD_DOWN 0x0002
+#define XINPUT_GAMEPAD_DPAD_LEFT 0x0004
+#define XINPUT_GAMEPAD_DPAD_RIGHT 0x0008
+#define XINPUT_GAMEPAD_START 0x0010
+#define XINPUT_GAMEPAD_LEFT_THUMB 0x0040
+#define XINPUT_GAMEPAD_RIGHT_THUMB 0x0080
+#define XINPUT_GAMEPAD_A 0x1000
+#define XINPUT_GAMEPAD_B 0x2000
+#endif
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -13,9 +37,39 @@
 #include "frontend.h"
 #include "gamertags.h"
 #include "settings.h"
+#if defined(_WIN32)
 #include "setup_run.h"
+#endif
 
 /* The screens and fonts are beside the exe, wherever the game is run from. */
+#if !defined(_WIN32)
+class UiFiles : public Rml::FileInterface {
+    std::string dir;
+public:
+    UiFiles()
+    {
+        char exe[4096];
+        const ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+        if (n > 0) {
+            exe[n] = 0;
+            dir = exe;
+            dir.resize(dir.find_last_of('/') + 1);
+        }
+    }
+    Rml::FileHandle Open(const Rml::String &path) override
+    {
+        return (Rml::FileHandle)fopen((dir + path).c_str(), "rb");
+    }
+    void Close(Rml::FileHandle f) override { fclose((FILE *)f); }
+    size_t Read(void *to, size_t n, Rml::FileHandle f) override { return fread(to, 1, n, (FILE *)f); }
+    bool Seek(Rml::FileHandle f, long to, int origin) override { return fseek((FILE *)f, to, origin) == 0; }
+    size_t Tell(Rml::FileHandle f) override { return (size_t)ftell((FILE *)f); }
+};
+
+static uint32_t ticks() { return SDL_GetTicks(); }
+#else
+static uint32_t ticks() { return GetTickCount(); }
+
 class UiFiles : public Rml::FileInterface {
     std::wstring dir;
 public:
@@ -35,6 +89,37 @@ public:
     bool Seek(Rml::FileHandle f, long to, int origin) override { return fseek((FILE *)f, to, origin) == 0; }
     size_t Tell(Rml::FileHandle f) override { return (size_t)ftell((FILE *)f); }
 };
+#endif
+
+/* What this platform's window doesn't do yet: the settings screen shows it
+ * grayed out, and its value can't be changed there. The Linux window shows the
+ * guest's own 640x480 picture (no internal resolution, aspect or in-between
+ * frames: those are the Direct3D 11 renderer's), with the frame rate in the
+ * title bar. */
+static bool unsupported(int setting)
+{
+#if defined(_WIN32)
+    (void)setting;
+    return false;
+#else
+    switch (setting) {
+    case SET_ASPECT_RATIO:
+    case SET_SHOW_FPS:
+    case SET_INTERNAL_SCALE:
+    case SET_FRAME_RATE:
+        return true;
+    default:
+        return false;
+    }
+#endif
+}
+
+#if defined(_WIN32)
+static const bool s_unsupported_saves = false;
+#else
+static const bool s_unsupported_saves = true;     /* gamertags.c moves them only on Windows */
+#endif
+static const char s_not_here[] = " Not available on Linux yet.";
 
 static FrontendAction s_action;
 static void open_controls();
@@ -82,6 +167,7 @@ class SettingsKeys : public Rml::EventListener {
 struct Row {
     Rml::String section, label, value;
     bool restart;
+    bool unsupported;           /* grayed out: see unsupported() */
 };
 
 class ControlsKeys : public Rml::EventListener {
@@ -110,9 +196,15 @@ struct Block {
 
 struct Frontend {
     UiFiles files;
+#if defined(_WIN32)
     SystemInterface_Win32 system;
     RenderInterface_DX11 render;
     TextInputMethodEditor_Win32 ime;
+#else
+    SystemInterface_SDL system;
+    RenderInterface_GL3 render;
+    TextInputMethodEditor_SDL ime;
+#endif
     MenuListener menu;
     HoverListener hover;
     SettingsKeys keys;
@@ -129,6 +221,7 @@ struct Frontend {
     Rml::Element *focus = nullptr;  /* the button that has it, or had it last */
     bool ingame = false;
     bool exiting = false;       /* Exit game has been pressed once */
+    bool unsupported_saves = s_unsupported_saves;
 
     Rml::DataModelHandle controls_model;
     /* The layouts on the screen, from the right: a cell floats that way. With
@@ -139,7 +232,7 @@ struct Frontend {
     Rml::String controls_help;
     bool from_settings = false;
     int waiting = -1, waiting_column = 0;   /* the control to be bound */
-    DWORD waiting_since = 0;
+    uint32_t waiting_since = 0;
     bool released = false;      /* the pads, since the wait began */
 
     Rml::DataModelHandle tags_model;
@@ -154,9 +247,16 @@ struct Frontend {
     Rml::DataModelHandle setup_model;
     Rml::String setup_state, setup_text;
     int setup_percent = 0;
+#if defined(_WIN32)
     HWND hwnd = nullptr;
 
     explicit Frontend(ID3D11Device *dev) : render(dev) {}
+#else
+    SDL_Window *window = nullptr;
+    int (*read_pad)(int port, WindowPad *pad) = nullptr;
+
+    explicit Frontend(SDL_Window *w) : system(w), window(w) {}
+#endif
 };
 static std::unique_ptr<Frontend> s_ui;
 
@@ -190,7 +290,7 @@ static void set_help(const char *text)
 /* To the next choice or the one before, round the ends. */
 static void step(int setting, int by)
 {
-    if (setting < 0)
+    if (setting < 0 || unsupported(setting))
         return;
     const SettingChoice *c = g_settings[setting].choices;
     const int now = choice(setting);
@@ -202,6 +302,7 @@ static void step(int setting, int by)
         set_help("Could not save pso.ini: this holds only until the program ends.");
 }
 
+#if defined(_WIN32)
 /* Windows' folder picker, starting in the save folder. UTF-8; empty if none was chosen. */
 static Rml::String ask_folder()
 {
@@ -234,6 +335,9 @@ static Rml::String ask_folder()
         CoUninitialize();
     return path;
 }
+#else
+static Rml::String ask_folder() { return Rml::String(); }
+#endif
 
 static bool bind_settings()
 {
@@ -242,24 +346,32 @@ static bool bind_settings()
         return false;
     for (const Setting &s : g_settings) {
         const bool first = s_ui->rows.empty() || strcmp(s.section, (&s)[-1].section);
-        s_ui->rows.push_back({ first ? s.section : "", s.label, "", s.restart != 0 });
+        s_ui->rows.push_back({ first ? s.section : "", s.label, "", s.restart != 0,
+                               unsupported((int)(&s - g_settings)) });
     }
     if (auto row = m.RegisterStruct<Row>()) {
         row.RegisterMember("section", &Row::section);
         row.RegisterMember("label", &Row::label);
         row.RegisterMember("value", &Row::value);
         row.RegisterMember("restart", &Row::restart);
+        row.RegisterMember("unsupported", &Row::unsupported);
     }
     m.RegisterArray<std::vector<Row>>();
     m.Bind("rows", &s_ui->rows);
     m.Bind("help", &s_ui->help);
     m.Bind("ingame", &s_ui->ingame);
     m.Bind("exiting", &s_ui->exiting);
+    m.Bind("unsupported_saves", &s_ui->unsupported_saves);
     m.BindEventCallback("focus", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
         s_ui->exiting = false;
         s_ui->model.DirtyVariable("exiting");
         s_ui->row = args[0].Get<int>();
-        set_help(s_ui->row < 0 ? "" : g_settings[s_ui->row].help);
+        if (s_ui->row < 0)
+            set_help("");
+        else if (unsupported(s_ui->row))
+            set_help((Rml::String(g_settings[s_ui->row].help) + s_not_here).c_str());
+        else
+            set_help(g_settings[s_ui->row].help);
     });
     m.BindEventCallback("step", [](Rml::DataModelHandle, Rml::Event &event, const Rml::VariantList &args) {
         step(args[0].Get<int>(), args[1].Get<int>());
@@ -283,10 +395,17 @@ static bool bind_settings()
         s_ui->exiting = false;
         s_ui->model.DirtyVariable("exiting");
         s_ui->row = -1;
-        set_help(("Your GAME DATA and gamertags are in " + Rml::String(save_folder()) +
-                  ". Choose a folder you sync, such as Google Drive or Syncthing, to share them between PCs.").c_str());
+        if (s_unsupported_saves)
+            set_help(("Your GAME DATA and gamertags are in " + Rml::String(save_folder()) +
+                      ". Choosing another folder here is not available on Linux yet; "
+                      "set RECOMP_SAVE_DIR to use one.").c_str());
+        else
+            set_help(("Your GAME DATA and gamertags are in " + Rml::String(save_folder()) +
+                      ". Choose a folder you sync, such as Google Drive or Syncthing, to share them between PCs.").c_str());
     });
     m.BindEventCallback("saves", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        if (s_unsupported_saves)
+            return;
         const Rml::String old = save_folder(), path = ask_folder();
         int copied = 0;
         if (path.empty())
@@ -416,7 +535,7 @@ static bool bind_controls()
     m.BindEventCallback("bind", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
         s_ui->waiting = args[0].Get<int>();
         s_ui->waiting_column = args[1].Get<int>();
-        s_ui->waiting_since = GetTickCount();
+        s_ui->waiting_since = ticks();
         s_ui->released = false;
         set_controls_help(waiting_layout() == LAYOUT_KEYBOARD
             ? "Press the new key or mouse button. Esc cancels."
@@ -441,7 +560,7 @@ static void refresh_controls()
 {
     char text[64];
 
-    if (s_ui->waiting >= 0 && GetTickCount() - s_ui->waiting_since >= WAIT_MS)
+    if (s_ui->waiting >= 0 && ticks() - s_ui->waiting_since >= WAIT_MS)
         stop_waiting();
     for (Block &b : s_ui->blocks)
         for (Control &r : b.rows)
@@ -482,6 +601,35 @@ void ControlsKeys::ProcessEvent(Rml::Event &event)
 }
 
 /* While a cell waits, every key and mouse button is its answer. */
+#if !defined(_WIN32)
+static bool waiting_event(const SDL_Event &ev)
+{
+    const bool keyboard = waiting_layout() == LAYOUT_KEYBOARD;
+
+    switch (ev.type) {
+    case SDL_KEYDOWN:
+        if (ev.key.repeat)
+            return true;
+        if (ev.key.keysym.sym == SDLK_ESCAPE)
+            stop_waiting();
+        else if (keyboard)
+            bind(xbox_InputSdlKeyToVk(ev.key.keysym.sym));
+        return true;
+    case SDL_MOUSEBUTTONDOWN:
+        if (keyboard)
+            bind(xbox_InputSdlButtonToVk(ev.button.button));
+        else
+            stop_waiting();
+        return true;
+    case SDL_KEYUP:
+    case SDL_TEXTINPUT:
+    case SDL_MOUSEBUTTONUP:
+        return true;
+    default:
+        return false;
+    }
+}
+#else
 static bool waiting_message(UINT m, WPARAM w)
 {
     const bool keyboard = waiting_layout() == LAYOUT_KEYBOARD;
@@ -506,6 +654,7 @@ static bool waiting_message(UINT m, WPARAM w)
         stop_waiting();
     return true;
 }
+#endif
 
 /* The same for the pads, once the press that chose the cell is over. */
 static void waiting_pads(const int *pressed)
@@ -665,6 +814,7 @@ static bool bind_gamertags()
 }
 
 /* ── Setup screen ──────────────────────────────────────────── */
+#if defined(_WIN32)
 
 static bool bind_setup()
 {
@@ -717,6 +867,7 @@ static void refresh_setup()
         s_ui->setup->GetElementById(state.button)->Focus();
     }
 }
+#endif
 
 /* ── For the window ────────────────────────────────────────── */
 
@@ -747,11 +898,31 @@ void frontend_in_game()
     s_ui->launch->Hide();
 }
 
+static bool load_screens(bool setup);
+
+#if defined(_WIN32)
 bool frontend_init(HWND hwnd, ID3D11Device *dev, bool setup)
 {
     s_ui = std::make_unique<Frontend>(dev);
     s_ui->hwnd = hwnd;
     s_ui->system.SetWindow(hwnd);
+    return load_screens(setup);
+}
+#else
+bool frontend_init(SDL_Window *window, int (*read_pad)(int port, WindowPad *pad))
+{
+    s_ui = std::make_unique<Frontend>(window);
+    s_ui->read_pad = read_pad;
+    if (!s_ui->render) {            /* its shaders didn't build */
+        s_ui.reset();
+        return false;
+    }
+    return load_screens(false);
+}
+#endif
+
+static bool load_screens(bool setup)
+{
     Rml::SetFileInterface(&s_ui->files);
     Rml::SetSystemInterface(&s_ui->system);
     Rml::SetRenderInterface(&s_ui->render);
@@ -760,6 +931,7 @@ bool frontend_init(HWND hwnd, ID3D11Device *dev, bool setup)
     if (Rml::LoadFontFace("ui/LatoLatin-Regular.ttf") && Rml::LoadFontFace("ui/LatoLatin-Bold.ttf"))
         s_ui->context = Rml::CreateContext("main", Rml::Vector2i(1, 1));
     if (setup) {
+#if defined(_WIN32)
         if (s_ui->context && bind_setup())
             s_ui->setup = s_ui->context->LoadDocument("ui/setup.rml");
         if (!s_ui->setup) {
@@ -769,6 +941,10 @@ bool frontend_init(HWND hwnd, ID3D11Device *dev, bool setup)
         s_ui->setup->AddEventListener(Rml::EventId::Mousemove, &s_ui->hover);
         s_ui->setup->Show();
         return true;
+#else
+        frontend_shutdown();
+        return false;
+#endif
     }
     if (s_ui->context && bind_settings() && bind_controls() && bind_gamertags()) {
         s_ui->launch = s_ui->context->LoadDocument("ui/launch.rml");
@@ -801,6 +977,27 @@ void frontend_shutdown()
     s_ui.reset();
 }
 
+#if !defined(_WIN32)
+bool frontend_event(SDL_Event &ev)
+{
+    if (!s_ui)
+        return false;
+    /* A held key's repeats move the focus, but press nothing; in a text box they type. */
+    const Rml::Element *focus = s_ui->context->GetFocusElement();
+    const bool typing = focus && focus->GetTagName() == "input";
+    const SDL_Keycode key = ev.type == SDL_KEYDOWN ? ev.key.keysym.sym : 0;
+    const bool arrow = key == SDLK_LEFT || key == SDLK_RIGHT || key == SDLK_UP || key == SDLK_DOWN;
+    if (ev.type == SDL_KEYDOWN && ev.key.repeat && !(arrow && s_ui->waiting < 0) && !typing)
+        return true;
+    if (s_ui->waiting >= 0 && waiting_event(ev))
+        return true;
+    if (ev.type == SDL_TEXTEDITING) {
+        s_ui->ime.HandleEdit(ev.edit);
+        return true;
+    }
+    return !RmlSDL::InputEventHandler(s_ui->context, s_ui->window, ev);
+}
+#else
 bool frontend_message(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (!s_ui)
@@ -814,6 +1011,7 @@ bool frontend_message(HWND h, UINT m, WPARAM w, LPARAM l)
         return true;
     return !RmlWin32::WindowProcedure(s_ui->context, s_ui->ime, h, m, w, l);
 }
+#endif
 
 /* The pads as the keys RmlUi navigates with. */
 bool frontend_poll_pads()
@@ -828,10 +1026,22 @@ bool frontend_poll_pads()
         { XINPUT_GAMEPAD_B, Rml::Input::KI_ESCAPE },
     };
     static WORD last;
-    static int absent[XUSER_MAX_COUNT];
     WORD now = 0;
     int codes[PAD_CODES] = {};
 
+#if !defined(_WIN32)
+    for (int i = 0; i < XUSER_MAX_COUNT; i++) {
+        WindowPad p;
+        int one[PAD_CODES];
+        if (!s_ui->read_pad || !s_ui->read_pad(i, &p))
+            continue;
+        now |= (WORD)p.buttons;
+        pad_pressed(one, p.buttons, p.lt, p.rt, p.lx, p.ly, p.rx, p.ry);
+        for (int c = 0; c < PAD_CODES; c++)
+            codes[c] = Rml::Math::Max(codes[c], one[c]);
+    }
+#else
+    static int absent[XUSER_MAX_COUNT];
     for (DWORD i = 0; i < XUSER_MAX_COUNT; i++) {
         XINPUT_STATE st = {};
         int one[PAD_CODES];
@@ -848,6 +1058,7 @@ bool frontend_poll_pads()
         for (int c = 0; c < PAD_CODES; c++)
             codes[c] = Rml::Math::Max(codes[c], one[c]);
     }
+#endif
     /* Sticks and triggers count as held too; the left stick is the D-pad. */
     bool held = now != 0;
     for (int code : codes)
@@ -894,7 +1105,11 @@ void frontend_status(const char *text)
     s_ui->launch->GetElementById("status")->SetInnerRML(text);
 }
 
+#if defined(_WIN32)
 void frontend_draw(ID3D11RenderTargetView *rtv, int width, int height)
+#else
+void frontend_draw(int width, int height)
+#endif
 {
     const Rml::Vector2i size(width, height);
 
@@ -906,9 +1121,12 @@ void frontend_draw(ID3D11RenderTargetView *rtv, int width, int height)
      * picture does. */
     s_ui->context->SetDensityIndependentPixelRatio(Rml::Math::Min(width / 1280.0f, height / 960.0f));
     keep_focus();
+#if defined(_WIN32)
     if (s_ui->setup) {
         refresh_setup();
-    } else {
+    } else
+#endif
+    {
         refresh_rows();
         refresh_controls();
     }
@@ -920,5 +1138,9 @@ void frontend_draw(ID3D11RenderTargetView *rtv, int width, int height)
     }
     s_ui->render.BeginFrame();
     s_ui->context->Render();
+#if defined(_WIN32)
     s_ui->render.EndFrame(rtv);
+#else
+    s_ui->render.EndFrame();
+#endif
 }

@@ -36,6 +36,7 @@ endif()
 set(CMAKE_DISABLE_FIND_PACKAGE_Freetype ON)
 add_subdirectory("${EXTERN_DIR}/RmlUi" rmlui EXCLUDE_FROM_ALL)
 
+if(WIN32)
 add_library(pso_frontend STATIC
     window_win32.cpp
     frontend.cpp
@@ -57,6 +58,31 @@ target_link_libraries(pso_frontend
         $<IF:$<BOOL:${MINGW}>,xinput1_4,xinput>
         $<IF:$<BOOL:${MINGW}>,d3dcompiler_47,d3dcompiler>
 )
+else()
+    # Linux: the same screens in an SDL2 window drawn with OpenGL 3.3
+    # (window_sdl.cpp). It takes the frames and pads from the SDK's SDL side,
+    # which comes with the game that links this; there is no setup program.
+    find_package(SDL2 REQUIRED)
+    find_package(Threads REQUIRED)
+    add_library(pso_frontend STATIC
+        window_sdl.cpp
+        frontend.cpp
+        settings.c
+        controls.c
+        gamertags.c
+        ini.c
+        "${EXTERN_DIR}/RmlUi/Backends/RmlUi_Platform_SDL.cpp"
+        "${EXTERN_DIR}/RmlUi/Backends/RmlUi_Renderer_GL3.cpp"
+    )
+    target_include_directories(pso_frontend
+        PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
+        PRIVATE "${EXTERN_DIR}/RmlUi/Backends"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/src")     # input/keyboard_sdl.h
+    target_compile_definitions(pso_frontend PRIVATE RMLUI_SDL_VERSION_MAJOR=2)
+    target_link_libraries(pso_frontend
+        PRIVATE RmlUi::RmlUi
+        PUBLIC SDL2::SDL2 Threads::Threads ${CMAKE_DL_LIBS})
+endif()
 
 # Puts the screens and fonts beside a program, on every build: editing a screen
 # doesn't relink anything.
@@ -71,7 +97,7 @@ function(pso_stage_ui target)
     add_dependencies(${target} ${target}_ui)
 endfunction()
 
-if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+if(WIN32 AND CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     add_executable(frontend_test WIN32 frontend_test.c)
     target_link_libraries(frontend_test PRIVATE pso_frontend)

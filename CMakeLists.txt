@@ -71,15 +71,11 @@ if(WIN32)
         src/host_net_win32.c     # host sockets
         src/nv2a_d3d11_backend.c)
 else()
-    # Linux: the SDK's SDL window, no launch screens yet.
-    # pso.ini through frontend/'s portable part (no RmlUi).
+    # Linux: our window and its screens too (frontend/window_sdl.cpp), with
+    # the SDK's SDL window kept for RECOMP_FRONTEND=0.
     list(APPEND GAME_SOURCES
         src/host_posix.c
-        src/host_net_posix.c     # host sockets
-        frontend/settings.c
-        frontend/controls.c
-        frontend/gamertags.c
-        frontend/ini.c)
+        src/host_net_posix.c)    # host sockets
 endif()
 
 # The recomp pipeline also generates a dispatch header and function declarations.
@@ -97,10 +93,13 @@ add_executable(${PROJECT_NAME} WIN32
 target_link_libraries(${PROJECT_NAME} PRIVATE xboxrecomp)
 
 # The window and its launch screen (RmlUi), with the screens beside the exe
-if(WIN32)
-    add_subdirectory(frontend)
-    target_link_libraries(${PROJECT_NAME} PRIVATE pso_frontend)
-    pso_stage_ui(${PROJECT_NAME})
+add_subdirectory(frontend)
+target_link_libraries(${PROJECT_NAME} PRIVATE pso_frontend)
+pso_stage_ui(${PROJECT_NAME})
+if(NOT WIN32)
+    # The SDL window calls into the SDK's video and input libraries: they
+    # follow it on the link line.
+    target_link_libraries(pso_frontend INTERFACE xboxrecomp)
 endif()
 
 # The Vulkan renderer's dependencies (RECOMP_GPU=vk), all submodules in extern/:
@@ -125,9 +124,6 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     ${XBOXRECOMP_DIR}/include
     ${XBOXRECOMP_DIR}/src      # guest_frame.c
 )
-if(NOT WIN32)
-    target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/frontend)
-endif()
 
 # Windows SDK libraries needed at link time
 if(WIN32)

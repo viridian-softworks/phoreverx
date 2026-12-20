@@ -413,6 +413,8 @@ Path to Android, in order (2026-12-14). Steps 2 and 3 are most of the work:
      into Pioneer 2 (llvmpipe in WSL).
    - Done (pass 49): native Linux in the Forest; `pso.ini` read on Linux; POSIX sockets, online to the newserv
      lobby (WSL, software rasteriser: llvmpipe stalls after ONLINE GAME, not seen on Windows Vulkan).
+   - Done (pass 50): 30 fps on Kubuntu's RTX 3080 (a real SuspendThread on POSIX); the launch and settings screens
+     on Linux (SDL2 + OpenGL 3.3), with the D3D11-only settings grayed out there.
    - Next: a real GPU and the Deck (decide there between a native swapchain
      and other presents), then Android.
      Windows keeps D3D11 as its proven renderer.
