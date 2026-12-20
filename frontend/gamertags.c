@@ -15,6 +15,7 @@
 #else                                   /* Linux: no launch screens, so no folder copy */
 #include <sys/random.h>
 #include <sys/stat.h>
+#include <errno.h>
 #define MAX_PATH 1365                   /* PATH_LEN 4095 */
 #define SEP "/"
 #define _putenv_s(name, value) setenv(name, value, 1)
@@ -136,6 +137,29 @@ static int exists(const char *folder, const char *name)
 #endif
 }
 
+/* The save folder and its parents, which the SDK makes only once the game
+ * starts: before that, on a new PC or Deck, there is none to write to. */
+static void make_save_folder(void)
+{
+#if defined(_WIN32)
+    wchar_t w[MAX_PATH];
+    SHCreateDirectoryExW(NULL, wide(save_folder(), w, MAX_PATH), NULL);
+#else
+    char path[PATH_LEN], *p;
+
+    snprintf(path, sizeof path, "%s", save_folder());
+    for (p = path + 1; ; p++)
+        if (*p == '/' || !*p) {
+            char c = *p;
+            *p = 0;
+            if (mkdir(path, 0755) != 0 && errno != EEXIST)
+                fprintf(stderr, "[SETTINGS] cannot make %s\n", path);
+            if (!(*p = c))
+                break;
+        }
+#endif
+}
+
 static const char *tags_file(void)
 {
     static char path[PATH_LEN];
@@ -188,6 +212,7 @@ const char *gamertag_add(const char *typed)
         xuid = random_xuid();
     while (!valid_xuid(xuid) || find(xuid, "") >= 0);
     snprintf(key, sizeof key, "%016llX", xuid);
+    make_save_folder();
     if (!ini_write_file(tags_file(), TAGS_HEADER, SECTION, key, name, NULL))
         return "Could not save gamertags.ini in the save folder.";
     s_tags[s_count].xuid = xuid;

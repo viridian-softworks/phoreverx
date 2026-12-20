@@ -132,6 +132,9 @@ typedef struct {
     int kept;                   /* dirty, held back from memory (lazy write-back) */
     int wb;                     /* chosen by the write-back in progress */
     uint8_t *was;               /* guest memory when kept, to see the CPU write it */
+    int need_load;              /* the image lacks guest memory: read in at first real use */
+    int clear_only;             /* dirty with nothing but a colour clear since read in */
+    uint32_t clear_argb;        /* that clear's colour */
     uint32_t checked_frame;
     uint32_t frame;             /* the frame it was last read in or drawn */
     uint64_t last_use;
@@ -1053,6 +1056,18 @@ static int overlaps(uint32_t a, uint32_t an, uint32_t b, uint32_t bn)
 
 /* RECOMP_GPUBE_LAZY_WB, as D3D11: write back at the flip, not at each sync,
  * and keep swizzled targets on the GPU until something reads their memory. */
+/* RECOMP_VK_SURF_TRACE=1: each surface read in from, or written back to,
+ * guest memory during one frame in 300. */
+static const char *s_trace_op = "";     /* what is about to use the surface */
+
+static int surf_trace(void)
+{
+    static int on = -1;
+    if (on < 0)
+        on = getenv("RECOMP_VK_SURF_TRACE") != NULL;
+    return on && s_frame % 300 == 0;
+}
+
 static int lazy_wb(void)
 {
     static int on = -1;
@@ -1167,6 +1182,9 @@ static void write_back(uint32_t va, uint32_t bytes, int force)
              && (force || !lazy_wb() || !r->swz || !surf_keep(r));
         if (!r->wb)
             continue;
+        if (surf_trace())
+            fprintf(stderr, "[SURF] frame %u write-back %08X %ux%u bpp %u swz %d force %d (asked %08X+%X)\n",
+                    s_frame, r->va, r->w, r->h, r->bpp, r->swz, force, va, bytes);
         end_rendering();
         cmd_begin();
         if (r->big)             /* down to the title's size first */
@@ -1229,6 +1247,9 @@ static void surf_upload_body(Surf *r)
 
     if (!ring_reserve((VkDeviceSize)row * r->h, 0))
         return;
+    if (surf_trace())
+        fprintf(stderr, "[SURF] frame %u upload %08X %ux%u bpp %u swz %d stale %d\n",
+                s_frame, r->va, r->w, r->h, r->bpp, r->swz, r->stale);
     end_rendering();
     cmd_begin();
     off = ring_put(NULL, (VkDeviceSize)row * r->h, 16);
@@ -1378,12 +1399,88 @@ static void surf_snap(Surf *r)
     PF_END(PF_SNAP);
 }
 
+/* o over exactly r's bytes, laid out alike or not: a whole copy of one is a
+ * whole copy of the other. */
+static int surf_same_bytes(const Surf *o, const Surf *r)
+{
+    return o->va == r->va && surf_bytes(o) == surf_bytes(r) && o->bpp == r->bpp;
+}
+
+/* Clear the whole image to argb, on the GPU. */
+static void surf_fill(Surf *r, uint32_t argb)
+{
+    VkClearColorValue c;
+    VkImageSubresourceRange sr;
+
+    end_rendering();
+    cmd_begin();
+    to_layout(&r->im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    c.float32[0] = ((argb >> 16) & 0xFF) / 255.0f;
+    c.float32[1] = ((argb >> 8) & 0xFF) / 255.0f;
+    c.float32[2] = (argb & 0xFF) / 255.0f;
+    c.float32[3] = ((argb >> 24) & 0xFF) / 255.0f;
+    memset(&sr, 0, sizeof sr);
+    sr.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    sr.levelCount = 1;
+    sr.layerCount = 1;
+    vkCmdClearColorImage(s_cmd, r->im.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &c, 1, &sr);
+    r->gen++;
+}
+
+/* Guest memory into r, with any other surface's drawing over the same bytes
+ * first. A surface over exactly r's bytes that holds only a colour clear hands
+ * r that clear on the GPU instead: every byte is the same colour, in either
+ * layout. */
+static void surf_load(Surf *r)
+{
+    Surf *alias = NULL;
+    uint32_t i;
+    int others = 0;
+
+    r->need_load = 0;
+    for (i = 0; i < SURFS; i++) {
+        Surf *o = &s_surf[i];
+        if (o == r || !o->dirty || !overlaps(o->va, surf_bytes(o), r->va, surf_bytes(r)))
+            continue;
+        if (!alias && o->clear_only && surf_same_bytes(o, r))
+            alias = o;
+        else
+            others = 1;
+    }
+    if (alias && !others) {
+        if (surf_trace())
+            fprintf(stderr, "[SURF] frame %u clear handed %08X swz %d -> swz %d\n",
+                    s_frame, r->va, alias->swz, r->swz);
+        surf_fill(r, alias->clear_argb);
+        r->dirty = 1;
+        r->kept = 0;
+        r->clear_only = 1;
+        r->clear_argb = alias->clear_argb;
+        alias->dirty = 0;       /* r holds those bytes now */
+        alias->kept = 0;
+        alias->clear_only = 0;
+        alias->frame = 0;
+        return;
+    }
+    if (alias || others)
+        write_back(r->va, surf_bytes(r), 1);
+    surf_upload(r);
+}
+
+/* Before anything that reads r's image. */
+static void surf_need(Surf *r)
+{
+    if (r->need_load)
+        surf_load(r);
+}
+
 /* The surface to draw into, holding what guest memory does. Read in on its
- * first use in a frame: between frames the CPU may write it (D3D11's bind). */
+ * first use in a frame: between frames the CPU may write it (D3D11's bind).
+ * A target that isn't snapshotted when bound is read in only when first
+ * used: a colour clear over all of it needs none of memory. */
 static Surf *surf_prepare(const Nv2aSurface *s)
 {
     Surf *r = surf_get(s);
-    uint32_t i;
 
     if (!r)
         return NULL;
@@ -1395,20 +1492,19 @@ static Surf *surf_prepare(const Nv2aSurface *s)
         r->kept = 0;
     }
     if (r->stale || (r->frame != s_frame && !r->dirty)) {
-        /* Another surface over the same bytes may hold drawing of its own. */
-        for (i = 0; i < SURFS; i++) {
-            Surf *o = &s_surf[i];
-            if (o != r && o->dirty && overlaps(o->va, surf_bytes(o), r->va, surf_bytes(r))) {
-                write_back(r->va, surf_bytes(r), 1);
-                break;
-            }
-        }
-        surf_upload(r);
         r->stale = 0;
         r->dirty = 0;
+        r->clear_only = 0;
+        if (r->swz && r->bpp == 4)
+            surf_load(r);       /* surf_snap below copies it */
+        else
+            r->need_load = 1;
     }
     r->frame = s_frame;
     if (r != s_bound) {
+        if (surf_trace())
+            fprintf(stderr, "[SURF] frame %u bind %08X %ux%u swz %d by %s\n",
+                    s_frame, r->va, r->w, r->h, r->swz, s_trace_op);
         s_bound = r;
         surf_snap(r);
     }
@@ -1608,6 +1704,7 @@ static VkImageView tex_get_body(const Nv2aTexture *t, int *cube_out)
             if (r == s_bound && r->snap.image)
                 return r->snap.view;
             if (r != s_bound && r->frame == s_frame) {
+                surf_need(r);
                 if (r->im.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
                     end_rendering();
                     cmd_begin();
@@ -2658,8 +2755,10 @@ static void vk_draw_body(const Nv2aSurface *s, const Nv2aBatch *b)
     } else if (!b->count) {
         return;
     }
+    s_trace_op = "draw";
     if (!(r = surf_prepare(s)))
         return;
+    surf_need(r);
     if (rs->zeta_va)
         d = ds_get(rs->zeta_va, r->tw, r->th);
     for (st = 0; st < 4; st++) {
@@ -2764,6 +2863,7 @@ static void vk_draw_body(const Nv2aSurface *s, const Nv2aBatch *b)
     lb.d = d;
     issue(&ds, dd.verts, dd.vbytes, dd.indices, dd.count, dd.vsc, r->tw, r->th, live_begin, &lb);
     r->dirty = 1;
+    r->clear_only = 0;
     r->gen++;
 }
 
@@ -2784,12 +2884,38 @@ static void vk_clear(const Nv2aSurface *s, const Nv2aRenderState *rs,
     Ds *d = NULL;
 
     s_clears++;
+    s_trace_op = (flags & 0xF0u) ? "colour clear" : "depth clear";
     if (!up() || !(r = surf_prepare(s)))
         return;
     if (rs && rs->zeta_va)
         d = ds_get(rs->zeta_va, r->tw, r->th);
     if (!(flags & 0xF0u) && !((flags & 3u) && d))
         return;
+    if (flags & 0xF0u) {
+        /* Over the whole surface: what memory or another surface held there
+         * is gone, except another surface's drawing beyond these bytes. */
+        uint32_t i;
+        if (r->need_load) {
+            r->need_load = 0;
+            for (i = 0; i < SURFS; i++) {
+                Surf *o = &s_surf[i];
+                if (o == r || !o->dirty || !overlaps(o->va, surf_bytes(o), r->va, surf_bytes(r)))
+                    continue;
+                if (o->va >= r->va && o->va + surf_bytes(o) <= r->va + surf_bytes(r)) {
+                    o->dirty = 0;
+                    o->kept = 0;
+                    o->clear_only = 0;
+                    o->frame = 0;
+                } else {
+                    write_back(o->va, surf_bytes(o), 1);
+                }
+            }
+        }
+        r->clear_only = 1;      /* all of it is this colour now */
+        r->clear_argb = argb;
+    } else {
+        surf_need(r);           /* depth only: the colour stays */
+    }
     begin_rendering(r, d);
     memset(ca, 0, sizeof ca);
     if (flags & 0xF0u) {

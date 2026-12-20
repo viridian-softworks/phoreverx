@@ -165,9 +165,9 @@ static void apply_settings()
     const int want_scale = scale_setting();
     const int want_vsync = setting_on(SET_VSYNC);
     const float want_fixed = fixed_aspect_setting();
-    if (!init) {                    /* as open_window made it */
+    if (!init) {                    /* as open_window made it: windowed */
         init = true;
-        full = want_full;
+        full = false;
         scale = want_scale;
         fixed = want_fixed;
     }
@@ -227,8 +227,8 @@ static bool open_window(const WindowOptions *o)
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);       /* RmlUi clips with it */
-    if (!o->shot && setting_on(SET_FULLSCREEN))
-        flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+    /* Not made fullscreen here: a window made hidden and fullscreen stayed black
+     * on the Steam Deck. apply_settings makes it fullscreen once it is shown. */
     const float aspect = o->shot ? (float)GAME_W / GAME_H : window_aspect();
     const int scale = o->shot ? 2 : fitting_scale(scale_setting(), aspect);
     s_win = SDL_CreateWindow("Phantasy Star Online", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,

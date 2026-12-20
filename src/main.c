@@ -155,6 +155,11 @@ void pso_set_defaults(void)
      *   RECOMP_GPU=d3d11        draw on the graphics card (nv2a_d3d11_backend.c);
      *                           cpu uses the SDK's software rasteriser; vk the
      *                           Vulkan renderer in progress (nv2a_vk_backend.c)
+     *   RECOMP_EXT_VMA=1        Linux: hold the whole 4 GB guest window at once. Without
+     *                           it the contiguous window (0x80000000) is mapped later
+     *                           at a fixed host address that the window's graphics
+     *                           driver can already hold (Steam Deck: the first store
+     *                           there, in D3D's start-up, crashed after Play)
      *   RECOMP_FB_WINDOW=1      draw the game to a window. For a run without one, set
      *                           RECOMP_HEADLESS=1; RECOMP_FB_WINDOW=0 still opens it,
      *                           as the SDK's Windows code only checks that it is set */
@@ -178,6 +183,7 @@ void pso_set_defaults(void)
             { "RECOMP_GPU", "d3d11" },
 #else
             { "RECOMP_GPU", "vk" },
+            { "RECOMP_EXT_VMA", "1" },
 #endif
         };
         size_t i;

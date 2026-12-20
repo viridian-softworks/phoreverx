@@ -1970,3 +1970,104 @@ the checkout by hand. Now `bash setup-linux.sh <iso>` builds a native `Phorever`
 
 **Not checked:** the frames by eye, the SteamOS/Arch/Fedora package lines on those systems (the Deck is next), and
 `--proton` after the change (its path is unchanged apart from the argument).
+
+## Pass 55: a gamertag can be made before the save folder exists (2026-12-20)
+
+**Symptom.** On the Steam Deck, the first gamertag on the launch screen failed: "Could not save gamertags.ini in the
+save folder."
+
+**Cause.** `gamertag_add` writes `<save folder>/gamertags.ini`, but the save folder (`~/.local/share/xboxrecomp`,
+or `%LOCALAPPDATA%\xboxrecomp` on Windows) is made by the SDK only once the game starts (`kernel_path.c`). On a new
+machine the launch screen comes first, so there was no folder to write to. Not seen before because every machine it
+ran on had already run the game. A new Windows PC would have hit it too.
+
+**Fix.** `make_save_folder()` in `frontend/gamertags.c` makes the folder and its parents before the write
+(`mkdir` each part on POSIX, `SHCreateDirectoryExW` on Windows).
+
+**Verified:** a small test program over `gamertags.c` and `ini.c` with `HOME` set to an empty folder (WSL): the
+unfixed file gives exactly the Deck's error; the fixed one writes `gamertags.ini` and reads it back. The Linux game
+rebuilt; the Windows frontend library compiles with MSVC. Not yet retried on the Deck.
+
+## Pass 56: the launch screen starts black in fullscreen on the Steam Deck (2026-12-20, not yet confirmed)
+
+**Symptom.** With `Fullscreen = 1` in `pso.ini`, the Linux launch screen is black on the Deck, in Desktop and Game
+Mode. It still works blind (Down and Quit respond); windowed it shows.
+
+**Likely cause.** `open_window` made the SDL window hidden and fullscreen at once (`SDL_WINDOW_HIDDEN |
+SDL_WINDOW_FULLSCREEN_DESKTOP`), then showed it. Under X11 (KDE's session and gamescope's XWayland) SDL2 can map such
+a window without ever presenting to it.
+
+**Fix.** `frontend/window_sdl.cpp`: the window is always made windowed; `apply_settings` (which starts by taking it
+as windowed) makes it fullscreen right after `SDL_ShowWindow`, the same path F11 uses.
+
+**Verified:** builds. Not seen yet: WSLg can't show this; the Deck test is pending.
+
+## Pass 57: Linux holds the whole guest window by default; the Deck crashed after Play (2026-12-20)
+
+**Symptom.** On the Steam Deck, after Play and a moment of "Starting...", SIGSEGV in `sub_003A4880` (D3D's start-up)
+at the store `MEM32(0x80000000) = edx` (0x003A4C2x, the push-buffer GET seed), on the game thread.
+
+**Cause.** Without `RECOMP_EXT_VMA`, the POSIX layout reserves only the 64 MB base and its mirrors, and maps the
+contiguous window at `base + 0x80000000` later, at a fixed address. Linux places mappings top-down, so that range can
+already be taken. On the Deck the launch screen loads radeonsi (and the window's GL) before Play, and its mappings
+held it: the window wasn't mapped, the first store there faulted, and `on_fault` declined it. Kubuntu worked because
+it ran with `RECOMP_EXT_VMA=1` (pass 50); WSL's llvmpipe left the range free.
+
+**Fix.** `src/main.c`: `RECOMP_EXT_VMA=1` is a default on non-Windows builds (`pso_set_defaults`), so the whole 4 GB
+guest window is reserved first and each fixed window is carved out of it.
+
+**Verified:** the user's Deck run with `RECOMP_EXT_VMA=1` got past Play into the game. WSL with the new default and
+no variable set: "Contiguous window: 64 MB at Xbox VA 0x80000000", 60 s headless at 30 fps, no `[ICALL] Failed`.
+
+## Deck profile, native Linux build: Pioneer 2 at 13-17 fps (2026-12-20, open)
+
+Profiled over SSH (`perf`, `RECOMP_VK_PROFILE=1`, the user standing in the plaza centre, Pure preset, windowed,
+v3 build). Native is as slow as Proton was, so Wine is not the cause.
+
+- **Clocks.** `amd-pstate-epp`, EPP `balance_performance`: all cores held at 2.42 GHz, never the 3.5 GHz boost,
+  because no core is fully loaded. With EPP `performance` (`sudo tee .../energy_performance_preference`, not
+  persistent): frame 47 -> 36 ms, frames in 23-35 ms 19% -> 67%. Better, still not 30 fps.
+- **Threads** (15-20 s samples): the game thread (pinned to cpu 0) runs about 63%, of which 86% is D3D's wait in
+  `sub_0039E4A0` for the push-buffer thread; its own work is about 4-5 ms a frame. The push-buffer thread
+  (`nv2a_ack_thread`) runs about 55-65%: about 26 ms of CPU a frame at 2.4 GHz (about 10 ms on the Ryzen 9 5900),
+  spread over `write_back`, `surf_prepare`, `vk_draw_body`, `fetch_attr`, `nv2a_pb_exec_method`, `draw_ffp_batch`;
+  about 19% of it in libc (mostly what looks like memcpy) and 14% in RADV. The two threads mostly take turns.
+- **`[VK-PROF]` per frame at 2.4 GHz:** frame 47 ms; draw 12.9 (tex 1.6); surface reads 2.7; write-back copy 3.3 and
+  GPU wait 3.2 around the flip; GPU busy 3.5. The GPU is mostly idle.
+- Profiler overhead to discount: `timespec_get` in `RECOMP_VK_PROFILE` (`nv2a_vk_backend.c`) is about 7% of the
+  push-buffer thread.
+- Sound spinner `sub_00342720` (pass 50) still takes about 9% of cpu 0.
+
+Candidate fixes, not chosen: present through a Vulkan swapchain instead of copying each frame back for the GL window
+(removes the write-back copy and its GPU wait, a design decision); cut the push-buffer thread's per-draw CPU (needs a
+frame-pointer build for call graphs); get the CPU to boost without root.
+
+## Pass 58: Pioneer 2's render targets no longer round-trip through memory every frame (2026-12-20)
+
+**Found** (frame-pointer build profiled on the Deck; new opt-in `RECOMP_VK_SURF_TRACE=1` logs each surface read in
+or written back during one frame in 300). Every Pioneer 2 frame did seven round trips through guest memory:
+- the 640x480 target (`809A0000`) read in, then its first use was a colour clear;
+- the 1024x1024 target at `812C7000`, used both linear and swizzled over the same bytes: switching to the linear one
+  forced the swizzled one's drawing out (GPU wait, 4 MB through the per-pixel swizzle loop) and read the linear one
+  in (4 MB), whose first use was a colour clear; switching back forced the linear one (only that clear) out and read
+  the swizzled one in through the swizzle loop (4 MB);
+- the 640x480 written back mid-frame (forced) and again at the flip.
+
+`surf_prepare` and the write-backs under it were 21% of the push-buffer thread's CPU, and the four mid-frame
+`cmd_finish` waits kept it idle while the game thread waited on it (it ran only 55-65% of the time).
+
+**Fix** (`src/nv2a_vk_backend.c`):
+- A target that isn't snapshotted at bind (all but 32-bit swizzled ones) is read in lazily (`need_load`,
+  `surf_need`): at its first draw, depth-only clear, or use as a texture. A colour clear over the whole surface
+  (as all ours are, D3D11's semantics) needs nothing from memory: the read is skipped, and another surface's pending
+  drawing inside those bytes is dropped, since the clear overwrites it (drawing beyond them is still written back).
+- A surface remembers when all it holds is a colour clear (`clear_only`, `clear_argb`). When a surface over exactly
+  the same bytes and depth is read in and that is the only drawing in the way, it is cleared to that colour on the GPU
+  (`surf_fill`, `vkCmdClearColorImage`) instead of write-back plus read: every byte is the same in either layout.
+
+**Verified** (WSL, Pioneer 2): the trace shows the five round trips gone (only the 640x480's mid-frame and flip
+write-backs remain); Pioneer 2 frames from v3 and the new build side by side: same picture, the wall monitors
+drawn; no `[ICALL] Failed`. Not yet measured on the Deck.
+
+Left: the 640x480's forced mid-frame write-back (a texture or CPU read of it), the per-draw descriptor sets
+(`issue_draw`, 14% of the thread, mostly RADV), `fetch_attr`.
