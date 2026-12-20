@@ -44,6 +44,45 @@
 #define cache_mkdir() mkdir("shader_cache", 0755)
 #endif
 
+/* Every entry point holds it: the game's thread draws, the window's draws
+ * in-between frames (vk_render_interp) on the same queue and buffers. */
+#ifdef _WIN32
+#include <windows.h>
+static SRWLOCK s_vk_lock = SRWLOCK_INIT;
+static void vk_lock(void)   { AcquireSRWLockExclusive(&s_vk_lock); }
+static void vk_unlock(void) { ReleaseSRWLockExclusive(&s_vk_lock); }
+#else
+#include <pthread.h>
+static pthread_mutex_t s_vk_lock = PTHREAD_MUTEX_INITIALIZER;
+static void vk_lock(void)   { pthread_mutex_lock(&s_vk_lock); }
+static void vk_unlock(void) { pthread_mutex_unlock(&s_vk_lock); }
+#endif
+static double now_ms(void);
+static double s_diag_wait_ms, s_diag_wait_max;  /* the game's waits for the window's replay */
+static int    s_diag_waits_on = -1;
+
+/* The game thread's entry points: as vk_lock, counting the waits for the
+ * diagnostic line (RECOMP_INTERP_DIAG). */
+static void vk_lock_game(void)
+{
+    double t0, w;
+    if (s_diag_waits_on < 0) {
+        const char *e = getenv("RECOMP_INTERP_DIAG");
+        s_diag_waits_on = e && e[0] != '0';
+    }
+    if (!s_diag_waits_on) {
+        vk_lock();
+        return;
+    }
+    t0 = now_ms();
+    vk_lock();
+    w = now_ms() - t0;
+    if (w > 0.05) {
+        s_diag_wait_ms += w;
+        if (w > s_diag_wait_max) s_diag_wait_max = w;
+    }
+}
+
 #include "nv2a_backend.h"
 #include "nv2a_hlsl.h"
 #include "nv2a_tex.h"
@@ -103,6 +142,7 @@ typedef struct {
     float fx, fy;
     int big;
     Img lo;
+    uint32_t gen;               /* counts changes to what it holds (rec_stable_view) */
 } Surf;
 
 typedef struct {
@@ -118,6 +158,22 @@ typedef struct {
     uint32_t checked_frame;
     Img im;
 } Tex;
+
+/* What a draw is issued with besides its vertices, indices and vertex-stage
+ * constants (issue): what vk_draw_body worked out, and what a recorded draw
+ * keeps to be drawn again between frames (interpolation). */
+typedef struct {
+    VkPipeline pipe;
+    int combiner, has_bias;
+    Consts k;
+    FullConsts f;
+    VkImageView v2[4], vc[4];
+    VkSampler smp[4];
+    VkRect2D sc;
+    float bias, slope, bc[4];
+    uint32_t sref;
+    VkDeviceSize vsc_bytes;     /* the vertex stage's cbuffer b2, 0: none */
+} DrawState;
 
 /* Everything a pipeline is made from, compared whole: memset before filling. */
 typedef struct {
@@ -137,6 +193,10 @@ static VkInstance       s_inst;
 static VkPhysicalDevice s_phys;
 static VkDevice         s_dev;
 static VkQueue          s_queue;
+static VkQueue          s_iqueue;       /* the window's in-between frames (vk_render_interp) */
+static uint32_t         s_nqueues = 1;
+static VkFence          s_ifence;       /* an in-between frame is done */
+static int              s_ifence_busy;  /* ... submitted and not yet waited for (under s_vk_lock) */
 static uint32_t         s_qfam;
 static VkCommandPool    s_pool;
 #define CMDS 32
@@ -184,13 +244,10 @@ static uint32_t s_frame = 1;
 static uint64_t s_use;
 static uint32_t s_draws, s_clears, s_path[7], s_uploads;
 static float    s_fx = 1.0f, s_fy = 1.0f;   /* this frame's high-resolution scale */
-static VkBuffer       s_pres_buf;           /* the large frame, read back for the window */
-static VkDeviceMemory s_pres_mem;
-static void          *s_pres_map;
-static VkDeviceSize   s_pres_bytes;
 
 static void tex_invalidate(uint32_t va, uint32_t bytes);
 static Nv2aBackend s_backend;
+static void late_retire(Img *m);
 
 /* RECOMP_VK_PROFILE=1: where each frame's time goes, every 300 frames. */
 enum { PF_DRAW, PF_TEX, PF_TEXUP, PF_SURFUP, PF_SNAP, PF_WAIT, PF_WB, PF_PRESENT, PF_GPU, PF_N };
@@ -389,6 +446,7 @@ static int device_pick(void)
                 break;
         if (s_qfam == nq)
             return 0;
+        s_nqueues = q[s_qfam].queueCount >= 2 ? 2 : 1;
     }
     vkGetPhysicalDeviceProperties(s_phys, &p);
     s_ubo_align = p.limits.minUniformBufferOffsetAlignment;
@@ -410,7 +468,7 @@ static int device_pick(void)
 
 static int device_create(void)
 {
-    float prio = 1.0f;
+    float prio[2] = { 1.0f, 1.0f };
     VkDeviceQueueCreateInfo qi = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
     VkPhysicalDeviceVulkan13Features f13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
     VkPhysicalDeviceFeatures have, want;
@@ -429,8 +487,8 @@ static int device_create(void)
     /* GPU-transformed batches clip at the near plane with SV_ClipDistance. */
     want.shaderClipDistance = s_clip_dist = have.shaderClipDistance;
     qi.queueFamilyIndex = s_qfam;
-    qi.queueCount = 1;
-    qi.pQueuePriorities = &prio;
+    qi.queueCount = s_nqueues;
+    qi.pQueuePriorities = prio;
     f13.dynamicRendering = VK_TRUE;
     f13.synchronization2 = VK_TRUE;
     f13.shaderDemoteToHelperInvocation = VK_TRUE;   /* glslang's HLSL discard; core in 1.3 */
@@ -442,6 +500,11 @@ static int device_create(void)
         return 0;
     volkLoadDevice(s_dev);
     vkGetDeviceQueue(s_dev, s_qfam, 0, &s_queue);
+    /* The window's in-between frames go to a queue of their own where there
+     * is one, so the game's waits don't wait for them too. */
+    s_iqueue = s_queue;
+    if (s_nqueues == 2)
+        vkGetDeviceQueue(s_dev, s_qfam, 1, &s_iqueue);
     if (pf_on()) {
         VkPhysicalDeviceProperties pr;
         VkQueryPoolCreateInfo qi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
@@ -737,19 +800,23 @@ static void cmd_finish(void)
         vkResetDescriptorPool(s_dev, s_dpool, 0);
         s_sets = 0;
     }
+    /* An in-between frame on the other queue may still read them. */
+    if (s_ngarbage && s_ifence_busy && s_iqueue != s_queue)
+        vkWaitForFences(s_dev, 1, &s_ifence, VK_TRUE, UINT64_MAX);
     for (i = 0; i < s_ngarbage; i++)
         img_destroy(&s_garbage[i]);
     s_ngarbage = 0;
 }
 
-static void to_layout(Img *m, VkImageLayout to)
+static void to_layout_on(VkCommandBuffer cmd, Img *m, VkImageLayout to)
 {
     VkImageMemoryBarrier2 b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
     VkDependencyInfo di = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 
     if (m->layout == to)
         return;
-    s_pf_barriers++;
+    if (cmd == s_cmd)
+        s_pf_barriers++;
     /* ponytail: one full barrier per transition; narrow the stages once it
      * draws right and the profile says they matter. */
     b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -765,8 +832,13 @@ static void to_layout(Img *m, VkImageLayout to)
     b.subresourceRange.layerCount = m->layers;
     di.imageMemoryBarrierCount = 1;
     di.pImageMemoryBarriers = &b;
-    vkCmdPipelineBarrier2(s_cmd, &di);
+    vkCmdPipelineBarrier2(cmd, &di);
     m->layout = to;
+}
+
+static void to_layout(Img *m, VkImageLayout to)
+{
+    to_layout_on(s_cmd, m, to);
 }
 
 /* ---- Ring: vertices, constants and uploads until the next submit -------- */
@@ -1184,6 +1256,7 @@ static void surf_upload_body(Surf *r)
     c.imageExtent.width = r->w;
     c.imageExtent.height = r->h;
     c.imageExtent.depth = 1;
+    r->gen++;
     vkCmdCopyBufferToImage(s_cmd, s_ring, r->big ? r->lo.image : r->im.image,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
     if (r->big)                 /* and up to the drawing size */
@@ -1592,7 +1665,7 @@ static VkImageView tex_get_body(const Nv2aTexture *t, int *cube_out)
         }
         e = victim;
         evicted = e->im.image != NULL;
-        img_retire(&e->im);
+        late_retire(&e->im);
         memset(e, 0, sizeof *e);
         if (!img_create(&e->im, VK_FORMAT_B8G8R8A8_UNORM, t->width, t->height, levels, faces,
                         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
@@ -1612,6 +1685,18 @@ static VkImageView tex_get_body(const Nv2aTexture *t, int *cube_out)
             while (s_tex_ht[slot])
                 slot = (slot + 1) & (TEX_HT - 1);
             s_tex_ht[slot] = (uint16_t)(e - s_tex + 1);
+        }
+    }
+    else if (guest_frame_get_interp()) {
+        /* Changed in guest memory. Recorded frames may still draw with the old
+         * one: leave it to them and upload into a new one (as D3D11). */
+        late_retire(&e->im);
+        if (!img_create(&e->im, VK_FORMAT_B8G8R8A8_UNORM, e->w, e->h, levels, faces,
+                        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                        VK_IMAGE_ASPECT_COLOR_BIT)) {
+            img_destroy(&e->im);
+            e->hash = 0;
+            return VK_NULL_HANDLE;
         }
     }
     if (!tex_upload(e, t, stride)) {
@@ -2410,32 +2495,155 @@ typedef struct {
     VkDeviceSize vsc_bytes;
 } DrawData;
 
-static void vk_draw_body(const Nv2aSurface *s, const Nv2aBatch *b)
+static int rec_should_record(const Surf *r);
+static void rec_record_draw(const Surf *r, const Nv2aBatch *b, const DrawState *st, int has_zeta,
+                            const DrawData *dd);
+static void rec_record_clear(const Surf *r, int has_zeta, uint32_t flags, const float color[4],
+                             float depth, uint8_t stencil);
+
+typedef struct { Surf *r; Ds *d; } LiveBegin;
+
+static int issue_draw(VkCommandBuffer cmd, VkPipeline *last_pipe, VkDescriptorPool pool, VkBuffer buf,
+                      const DrawState *st, int has_vb, VkDeviceSize voff, int indexed, VkDeviceSize ioff,
+                      VkDeviceSize coff, VkDeviceSize foff, VkDeviceSize poff,
+                      uint32_t count, uint32_t tw, uint32_t th);
+
+static void live_begin(void *ctx)
 {
-    const Nv2aRenderState *rs = b->state;
-    VkImageView v2[4], vc[4];
-    VkSampler smp[4];
+    const LiveBegin *lb = (const LiveBegin *)ctx;
+    begin_rendering(lb->r, lb->d);
+}
+
+/* One draw into the pass begin(ctx) opens, tw x th: the vertices, indices
+ * and vertex-stage constants go into the ring, the rest is st. The ring is
+ * reserved first, as a submit there would end the pass. */
+static void issue(const DrawState *st, const void *verts, VkDeviceSize vbytes,
+                  const uint32_t *indices, uint32_t count, const void *vsc,
+                  uint32_t tw, uint32_t th, void (*begin)(void *), void *ctx)
+{
+    VkDeviceSize voff = 0, ioff = 0, coff, foff = 0, poff = 0;
+
+    if (!ring_reserve(vbytes + (indices ? count * 4u : 0u) + sizeof st->k + sizeof st->f
+                      + st->vsc_bytes + 16, 1))
+        return;
+    begin(ctx);
+    if (vbytes)
+        voff = ring_put(verts, vbytes, 16);
+    if (indices)
+        ioff = ring_put(indices, (VkDeviceSize)count * 4u, 16);
+    coff = ring_put_same(0, &st->k, sizeof st->k, s_ubo_align);
+    if (st->combiner)
+        foff = ring_put_same(1, &st->f, sizeof st->f, s_ubo_align);
+    if (st->vsc_bytes)
+        poff = ring_put_same(2, vsc, st->vsc_bytes, s_ubo_align);
+    if (issue_draw(s_cmd, &s_last_pipe, s_dpool, s_ring, st, vbytes != 0, voff, indices != NULL, ioff,
+                   coff, foff, poff, count, tw, th))
+        s_sets++;
+}
+
+/* The draw itself on cmd: its descriptor set from pool, its vertices,
+ * indices and constants at those offsets in buf. 0 if no set was left. */
+static int issue_draw(VkCommandBuffer cmd, VkPipeline *last_pipe, VkDescriptorPool pool, VkBuffer buf,
+                      const DrawState *st, int has_vb, VkDeviceSize voff, int indexed, VkDeviceSize ioff,
+                      VkDeviceSize coff, VkDeviceSize foff, VkDeviceSize poff,
+                      uint32_t count, uint32_t tw, uint32_t th)
+{
     VkDescriptorBufferInfo bi[3];
     VkDescriptorImageInfo i2[4], ic[4], is[4];
     VkWriteDescriptorSet w[6];
     VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
     VkDescriptorSet set;
     VkViewport vp;
-    VkRect2D sc;
+    int nw = 0, i;
+
+    ai.descriptorPool = pool;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &s_dsl;
+    if (!vk_ok(vkAllocateDescriptorSets(s_dev, &ai, &set), "vkAllocateDescriptorSets"))
+        return 0;
+    memset(w, 0, sizeof w);
+    for (i = 0; i < 6; i++) {
+        w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[i].dstSet = set;
+    }
+    bi[0].buffer = buf; bi[0].offset = coff; bi[0].range = sizeof st->k;
+    w[nw].dstBinding = 0; w[nw].descriptorCount = 1;
+    w[nw].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; w[nw].pBufferInfo = &bi[0]; nw++;
+    if (st->combiner) {
+        bi[1].buffer = buf; bi[1].offset = foff; bi[1].range = sizeof st->f;
+        w[nw].dstBinding = 1; w[nw].descriptorCount = 1;
+        w[nw].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; w[nw].pBufferInfo = &bi[1]; nw++;
+    }
+    if (st->vsc_bytes) {
+        bi[2].buffer = buf; bi[2].offset = poff; bi[2].range = st->vsc_bytes;
+        w[nw].dstBinding = 2; w[nw].descriptorCount = 1;
+        w[nw].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; w[nw].pBufferInfo = &bi[2]; nw++;
+    }
+    for (i = 0; i < 4; i++) {
+        i2[i].sampler = ic[i].sampler = VK_NULL_HANDLE;
+        i2[i].imageView = st->v2[i];
+        ic[i].imageView = st->vc[i];
+        i2[i].imageLayout = ic[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        is[i].sampler = st->smp[i];
+        is[i].imageView = VK_NULL_HANDLE;
+        is[i].imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    }
+    w[nw].dstBinding = BIND_TEX2D; w[nw].descriptorCount = 4;
+    w[nw].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE; w[nw].pImageInfo = i2; nw++;
+    w[nw].dstBinding = BIND_TEXCUBE; w[nw].descriptorCount = 4;
+    w[nw].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE; w[nw].pImageInfo = ic; nw++;
+    w[nw].dstBinding = BIND_SAMPLER; w[nw].descriptorCount = 4;
+    w[nw].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER; w[nw].pImageInfo = is; nw++;
+    vkUpdateDescriptorSets(s_dev, (uint32_t)nw, w, 0, NULL);
+
+    if (st->pipe != *last_pipe) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, st->pipe);
+        *last_pipe = st->pipe;
+        if (cmd == s_cmd)
+            s_pf_binds++;
+    }
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_layout, 0, 1, &set, 0, NULL);
+    if (has_vb)
+        vkCmdBindVertexBuffers(cmd, 0, 1, &buf, &voff);
+    if (indexed)
+        vkCmdBindIndexBuffer(cmd, buf, ioff, VK_INDEX_TYPE_UINT32);
+    /* D3D's y-down clip space: a viewport of negative height. */
+    vp.x = 0.0f;
+    vp.y = (float)th;
+    vp.width = (float)tw;
+    vp.height = -(float)th;
+    vp.minDepth = 0.0f;
+    vp.maxDepth = 1.0f;
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &st->sc);
+    vkCmdSetBlendConstants(cmd, st->bc);
+    vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, st->sref);
+    vkCmdSetDepthBias(cmd, st->has_bias ? st->bias : 0.0f, 0.0f, st->has_bias ? st->slope : 0.0f);
+    if (indexed)
+        vkCmdDrawIndexed(cmd, count, 1, 0, 0, 0);
+    else
+        vkCmdDraw(cmd, count, 1, 0, 0);
+    return 1;
+}
+
+static void vk_draw_body(const Nv2aSurface *s, const Nv2aBatch *b)
+{
+    const Nv2aRenderState *rs = b->state;
+    VkImageView v2[4], vc[4];
+    VkSampler smp[4];
     Consts k;
     FullConsts f;
     union { ProgConsts p; FfpConsts f; } vc_u;
     DrawData dd;
+    DrawState ds;
+    LiveBegin lb;
     PipeKey pk;
-    VkPipeline pipe;
     VkShaderModule vs, fs;
     const char *vs_entry = "main", *fs_entry = "ps";
     uint32_t vtx;
     Surf *r;
     Ds *d = NULL;
-    VkDeviceSize voff = 0, ioff = 0, coff, foff = 0, poff = 0;
-    float bias, slope, bc[4];
-    int wb, has_bias, nw = 0, st, combiner;
+    int wb, st, combiner;
 
     s_draws++;
     if (!rs || !up())
@@ -2528,100 +2736,35 @@ static void vk_draw_body(const Nv2aSurface *s, const Nv2aBatch *b)
         /* GPU-transformed batches take w from their own output (wv). */
         fs = psh_get(rs, &f, wb ? (b->full ? 1u : 2u) : 0u, &fs_entry);
     }
-    if (!clip_rect(rs, r, &sc))
+    memset(&ds, 0, sizeof ds);
+    if (!clip_rect(rs, r, &ds.sc))
         return;
-    has_bias = d && poly_offset(rs, &bias, &slope);
+    ds.has_bias = d && poly_offset(rs, &ds.bias, &ds.slope);
     /* A large surface's pixel spans less depth change: the larger factor, as D3D11. */
-    slope *= r->fx > r->fy ? r->fx : r->fy;
-    pipe_key(&pk, vs, vs_entry, fs, fs_entry, vtx, r, d, rs, has_bias);
-    if (!(pipe = pipe_get(&pk)))
+    ds.slope *= r->fx > r->fy ? r->fx : r->fy;
+    pipe_key(&pk, vs, vs_entry, fs, fs_entry, vtx, r, d, rs, ds.has_bias);
+    if (!(ds.pipe = pipe_get(&pk)))
         return;
-    if (!ring_reserve(dd.vbytes + (dd.indices ? dd.count * 4u : 0u) + sizeof k + sizeof f
-                      + dd.vsc_bytes + 16, 1))
-        return;
-    begin_rendering(r, d);
-
-    if (dd.vbytes)
-        voff = ring_put(dd.verts, dd.vbytes, 16);
-    if (dd.indices)
-        ioff = ring_put(dd.indices, (VkDeviceSize)dd.count * 4u, 16);
-    coff = ring_put_same(0, &k, sizeof k, s_ubo_align);
+    ds.combiner = combiner;
+    ds.k = k;
     if (combiner)
-        foff = ring_put_same(1, &f, sizeof f, s_ubo_align);
-    if (dd.vsc)
-        poff = ring_put_same(2, dd.vsc, dd.vsc_bytes, s_ubo_align);
-    ai.descriptorPool = s_dpool;
-    ai.descriptorSetCount = 1;
-    ai.pSetLayouts = &s_dsl;
-    if (!vk_ok(vkAllocateDescriptorSets(s_dev, &ai, &set), "vkAllocateDescriptorSets"))
-        return;
-    s_sets++;
-    memset(w, 0, sizeof w);
-    for (st = 0; st < 6; st++) {
-        w[st].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w[st].dstSet = set;
-    }
-    bi[0].buffer = s_ring; bi[0].offset = coff; bi[0].range = sizeof k;
-    w[nw].dstBinding = 0; w[nw].descriptorCount = 1;
-    w[nw].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; w[nw].pBufferInfo = &bi[0]; nw++;
-    if (combiner) {
-        bi[1].buffer = s_ring; bi[1].offset = foff; bi[1].range = sizeof f;
-        w[nw].dstBinding = 1; w[nw].descriptorCount = 1;
-        w[nw].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; w[nw].pBufferInfo = &bi[1]; nw++;
-    }
-    if (dd.vsc) {
-        bi[2].buffer = s_ring; bi[2].offset = poff; bi[2].range = dd.vsc_bytes;
-        w[nw].dstBinding = 2; w[nw].descriptorCount = 1;
-        w[nw].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; w[nw].pBufferInfo = &bi[2]; nw++;
-    }
-    for (st = 0; st < 4; st++) {
-        i2[st].sampler = ic[st].sampler = VK_NULL_HANDLE;
-        i2[st].imageView = v2[st];
-        ic[st].imageView = vc[st];
-        i2[st].imageLayout = ic[st].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        is[st].sampler = smp[st];
-        is[st].imageView = VK_NULL_HANDLE;
-        is[st].imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    }
-    w[nw].dstBinding = BIND_TEX2D; w[nw].descriptorCount = 4;
-    w[nw].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE; w[nw].pImageInfo = i2; nw++;
-    w[nw].dstBinding = BIND_TEXCUBE; w[nw].descriptorCount = 4;
-    w[nw].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE; w[nw].pImageInfo = ic; nw++;
-    w[nw].dstBinding = BIND_SAMPLER; w[nw].descriptorCount = 4;
-    w[nw].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER; w[nw].pImageInfo = is; nw++;
-    vkUpdateDescriptorSets(s_dev, (uint32_t)nw, w, 0, NULL);
-
-    if (pipe != s_last_pipe) {
-        vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-        s_last_pipe = pipe;
-        s_pf_binds++;
-    }
-    vkCmdBindDescriptorSets(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_layout, 0, 1, &set, 0, NULL);
-    if (dd.vbytes)
-        vkCmdBindVertexBuffers(s_cmd, 0, 1, &s_ring, &voff);
-    if (dd.indices)
-        vkCmdBindIndexBuffer(s_cmd, s_ring, ioff, VK_INDEX_TYPE_UINT32);
-    /* D3D's y-down clip space: a viewport of negative height. */
-    vp.x = 0.0f;
-    vp.y = (float)r->th;
-    vp.width = (float)r->tw;
-    vp.height = -(float)r->th;
-    vp.minDepth = 0.0f;
-    vp.maxDepth = 1.0f;
-    vkCmdSetViewport(s_cmd, 0, 1, &vp);
-    vkCmdSetScissor(s_cmd, 0, 1, &sc);
-    bc[0] = ((rs->blend_color >> 16) & 0xFF) / 255.0f;
-    bc[1] = ((rs->blend_color >> 8) & 0xFF) / 255.0f;
-    bc[2] = (rs->blend_color & 0xFF) / 255.0f;
-    bc[3] = ((rs->blend_color >> 24) & 0xFF) / 255.0f;
-    vkCmdSetBlendConstants(s_cmd, bc);
-    vkCmdSetStencilReference(s_cmd, VK_STENCIL_FACE_FRONT_AND_BACK, rs->stencil_ref & 0xFF);
-    vkCmdSetDepthBias(s_cmd, has_bias ? bias : 0.0f, 0.0f, has_bias ? slope : 0.0f);
-    if (dd.indices)
-        vkCmdDrawIndexed(s_cmd, dd.count, 1, 0, 0, 0);
-    else
-        vkCmdDraw(s_cmd, dd.count, 1, 0, 0);
+        ds.f = f;
+    memcpy(ds.v2, v2, sizeof v2);
+    memcpy(ds.vc, vc, sizeof vc);
+    memcpy(ds.smp, smp, sizeof smp);
+    ds.bc[0] = ((rs->blend_color >> 16) & 0xFF) / 255.0f;
+    ds.bc[1] = ((rs->blend_color >> 8) & 0xFF) / 255.0f;
+    ds.bc[2] = (rs->blend_color & 0xFF) / 255.0f;
+    ds.bc[3] = ((rs->blend_color >> 24) & 0xFF) / 255.0f;
+    ds.sref = rs->stencil_ref & 0xFF;
+    ds.vsc_bytes = dd.vsc ? dd.vsc_bytes : 0;
+    if (rec_should_record(r))
+        rec_record_draw(r, b, &ds, d != NULL, &dd);
+    lb.r = r;
+    lb.d = d;
+    issue(&ds, dd.verts, dd.vbytes, dd.indices, dd.count, dd.vsc, r->tw, r->th, live_begin, &lb);
     r->dirty = 1;
+    r->gen++;
 }
 
 static void vk_draw(const Nv2aSurface *s, const Nv2aBatch *b)
@@ -2670,11 +2813,20 @@ static void vk_clear(const Nv2aSurface *s, const Nv2aRenderState *rs,
         }
         n++;
     }
+    if (rec_should_record(r)) {
+        const int z24 = zscale(rs) > 70000.0f;
+        const float col[4] = { ((argb >> 16) & 0xFF) / 255.0f, ((argb >> 8) & 0xFF) / 255.0f,
+                               (argb & 0xFF) / 255.0f, ((argb >> 24) & 0xFF) / 255.0f };
+        rec_record_clear(r, d != NULL, flags, col,
+                         z24 ? (float)(zstencil >> 8) / 16777215.0f : (float)(zstencil & 0xFFFF) / 65535.0f,
+                         z24 ? (uint8_t)(zstencil & 0xFF) : 0);
+    }
     memset(&cr, 0, sizeof cr);
     cr.rect.extent.width = r->tw;
     cr.rect.extent.height = r->th;
     cr.layerCount = 1;
     vkCmdClearAttachments(s_cmd, n, ca, 1, &cr);
+    r->gen++;
 }
 
 /* present_sync: the frame has to be in guest memory before the window copies it. */
@@ -2724,8 +2876,12 @@ static void vk_present_sync(void)
     }
 }
 
+static void rec_after_flip(void);
+
 static void vk_flip(void)
 {
+    if (s_state > 0)
+        rec_after_flip();
 }
 
 /* Before a semaphore release. As D3D11 with lazy write-back, nothing goes to
@@ -2769,58 +2925,2218 @@ static void vk_cpu_access(uint32_t va, uint32_t bytes, int written)
         tex_invalidate(va, bytes);
 }
 
-/* The window's frame at the drawing size, as D3D11's be_present_frame: the
- * flip's surface read back whole (called after present_sync, on the same
- * thread), or 0 to have guest_frame.c take guest memory's. */
-static int vk_present_frame(uint32_t fb_va, uint32_t pitch, uint32_t **buf, uint32_t *cap,
-                            uint32_t *out_w, uint32_t *out_h)
-{
-    Surf *r = NULL;
-    VkBufferImageCopy c;
-    VkDeviceSize bytes;
-    uint32_t i, need, n;
+/* ---- Frame recording & 3D interpolation (>30 FPS presentation) ---------- */
+/*
+ * A port of nv2a_d3d11_backend.c's. Each draw into a surface that can be the
+ * shown frame is recorded: its vertices, indices, vertex-stage constants and
+ * DrawState. At the window's present the frame is committed with its time
+ * (rec_commit); the window thread then asks for in-between frames
+ * (vk_render_interp), drawn from the two newest at t with matched draws'
+ * transforms blended. The matching and blending (rec_match_frames, the
+ * interp_* constants and vertices, particles) are D3D11's code unchanged.
+ *
+ * Unlike D3D11 (a deferred context and shared textures), the replay is
+ * recorded on the game's own command buffers under s_lock, which every entry
+ * point takes, and read back for the window as pixels
+ * (guest_frame_render_interp_pixels). A recorded draw keeps its texture
+ * views, so while interpolation is on a texture that is rewritten or evicted
+ * retires late (late_retire), and a surface read as a texture is copied as it
+ * was (rec_stable_view).
+ */
 
-    if (s_state <= 0)
-        return 0;
-    for (i = 0; i < SURFS; i++) {
-        Surf *o = &s_surf[i];
-        if (o->im.image && o->big && !o->swz && o->va == fb_va && o->pitch == pitch
-                && o->frame + 1 == s_frame && !o->stale) {
-            r = o;
-            break;
+static uint64_t fnv1a_u32(uint64_t h, uint32_t v);
+
+enum {
+    REC_CLEAR  = 1,
+    REC_FFP    = 2,
+    REC_PROG   = 3,
+    REC_FULL   = 4,
+    REC_SIMPLE = 5
+};
+
+typedef struct {
+    int kind;
+    uint32_t color_va, pitch;
+    int has_zeta;
+
+    /* REC_CLEAR */
+    uint32_t clear_flags;
+    float clear_color[4];
+    float clear_depth;
+    uint8_t clear_stencil;
+
+    /* Draw buffers inside parent RecFrame */
+    size_t vb_off, vb_bytes;
+    uint32_t vtx_count, vtx_stride;
+    size_t ib_off;
+    uint32_t ib_count;
+    size_t ffp_idx;
+    size_t prog_idx;
+
+    DrawState ds;               /* views made stable (rec_stable_view) */
+
+    /* Matching & decomposed 3D transform metadata (REC_FFP) */
+    uint64_t exact_key;
+    uint64_t topo_key;
+    int      is_3d;
+    int      mv_ok;
+    int      proj_ok;
+    int      mv_from_composite;
+    int      mv_is_identity;
+    int      lighting_on;
+    float    mv_eff[4][4];
+    float    mv_T[3], mv_q[4], mv_S[3];
+    float    proj_vp[4][4];
+    float    centroid_local[3];
+    float    centroid_eye[3];
+    int      inv_mv_transposed;
+    int      match_idx;
+    int      match_vlerp;
+    uint8_t  blend, zwrite, ztest;
+    uint64_t mat_key;           /* hash of textures and state, part of topo_key */
+    int      particle, grouped; /* rec_analyze_particle */
+    float    size;              /* ... half its diagonal */
+    int      has_vel;
+    float    vel[3];            /* its own motion since the last frame, in eye space */
+    int      match_eye;         /* rec_match_shapes: corners moved in eye space */
+} RecCmd;
+
+#define REC_KEEPS 32
+
+typedef struct {
+    RecCmd     *cmds;
+    size_t      cmd_count, cmd_cap;
+    uint8_t    *vb_data;
+    size_t      vb_used, vb_cap;
+    uint32_t   *ib_data;
+    size_t      ib_used, ib_cap;
+    FfpConsts  *ffp_data;
+    size_t      ffp_used, ffp_cap;
+    ProgConsts *prog_data;
+    size_t      prog_used, prog_cap;
+
+    int         pins;           /* unused here: the replay holds s_lock throughout */
+    int         analyzed, matched;
+    int64_t     show_qpc, show_ticks;   /* when to move to this frame, and for how long (ns) */
+    uint32_t    seq;            /* counts recorded frames */
+    uint32_t    fb_va, pitch, tw, th, w, h;
+    float       fx, fy;
+    int         has_clear;
+    uint32_t    ffp_3d_count;
+    int         scene_cut;
+    int         has_proj_vp;
+    float       proj_vp[4][4];
+    float       proj_vp_inv[4][4];
+    int         cam_ok;
+    float       cam_dv[4][4];
+    float       cam_dv_inv[4][4];
+    float       cam_T[3], cam_q[4];
+    uint32_t    cam_inliers;
+    uint32_t    stat_exact, stat_vlerp, stat_unmatched, stat_2d, stat_cuts, stat_stale_mv;
+    uint32_t    stat_part, stat_part_new;
+
+    /* Surfaces read as textures, copied as they were (rec_stable_view). */
+    Img         keep[REC_KEEPS];
+    VkImageView keep_of[REC_KEEPS];
+    uint32_t    keep_gen[REC_KEEPS];
+    int         nkeep;
+    int         broken;         /* a draw holds a view that may go: not replayed */
+} RecFrame;
+
+/* Recorded frames: the one being recorded and the last three shown or to be
+ * shown (newest first). */
+#define REC_POOL 6
+static RecFrame         s_rec[REC_POOL];
+static int              s_rec_build = 0;        /* -1: none free */
+static int              s_rec_hist[3] = { -1, -1, -1 };
+static uint32_t         s_rec_seq;
+static int              s_rec_committed = 0;
+
+static Img              s_interp_rt, s_interp_ds;
+static uint32_t         s_interp_w, s_interp_h;
+static int              s_ipass;                /* the replay's pass: 1 colour only, 2 with depth */
+static int              s_ipass_fresh;          /* its depth not yet cleared this replay */
+
+static int      *s_match_head, *s_match_next;
+static uint8_t  *s_match_used;
+static size_t    s_match_ht_cap, s_match_item_cap;
+
+static int64_t   s_interp_qpc_freq = 1000000000;    /* the clock counts ns (qpc_now) */
+static int64_t   s_interp_flip_qpc;
+static int64_t   s_interp_dt_ticks;
+static int       s_last_proj_ok;
+static uint32_t  s_last_proj_w, s_last_proj_h;
+static float     s_last_proj_vp[4][4];
+static int       s_interp_diag = -1;
+
+static int64_t qpc_now(void)
+{
+    return (int64_t)(now_ms() * 1e6);
+}
+
+/* Images a recorded draw may still use: destroyed some frames on. */
+#define MAX_LATE 1024
+static struct { Img m; uint32_t frame; } s_late[MAX_LATE];
+static int s_nlate;
+
+static void late_age(int all)
+{
+    int i, j = 0;
+    for (i = 0; i < s_nlate; i++) {
+        if (all || s_frame - s_late[i].frame >= 6)
+            img_retire(&s_late[i].m);
+        else
+            s_late[j++] = s_late[i];
+    }
+    s_nlate = j;
+}
+
+static void rec_clear_history(void);
+
+static void late_retire(Img *m)
+{
+    if (!m->image)
+        return;
+    if (!guest_frame_get_interp()) {
+        img_retire(m);
+        return;
+    }
+    if (s_nlate == MAX_LATE) {      /* no recorded frame may use them after this */
+        rec_clear_history();
+        late_age(1);
+    }
+    s_late[s_nlate].m = *m;
+    s_late[s_nlate].frame = s_frame;
+    s_nlate++;
+    memset(m, 0, sizeof *m);
+}
+
+static void rec_reset(RecFrame *rf)
+{
+    int i;
+    for (i = 0; i < rf->nkeep; i++) {
+        img_retire(&rf->keep[i]);
+        rf->keep_of[i] = VK_NULL_HANDLE;
+    }
+    rf->nkeep = 0;
+    rf->broken = 0;
+    rf->cmd_count = 0;
+    rf->vb_used = 0;
+    rf->ib_used = 0;
+    rf->ffp_used = 0;
+    rf->prog_used = 0;
+    rf->fb_va = 0;
+    rf->pitch = 0;
+    rf->has_clear = 0;
+    rf->ffp_3d_count = 0;
+    rf->analyzed = rf->matched = 0;
+    rf->scene_cut = 0;
+    rf->has_proj_vp = 0;
+    rf->cam_ok = 0;
+    rf->cam_inliers = 0;
+    rf->stat_exact = rf->stat_vlerp = rf->stat_unmatched = rf->stat_2d = rf->stat_cuts = rf->stat_stale_mv = 0;
+}
+
+/* Next frame to record into. */
+static void rec_pick_build(void)
+{
+    int i;
+    s_rec_build = -1;
+    for (i = 0; i < REC_POOL; i++)
+        if (!s_rec[i].pins && i != s_rec_hist[0] && i != s_rec_hist[1] && i != s_rec_hist[2]) {
+            rec_reset(&s_rec[i]);
+            s_rec_build = i;
+            return;
+        }
+}
+
+static int s_interp_busy, s_interp_drop;   /* the window is replaying into them (under s_vk_lock) */
+
+static void rec_free_interp_surfaces(void)
+{
+    if (s_interp_busy) {
+        s_interp_drop = 1;
+        return;
+    }
+    img_retire(&s_interp_rt);
+    img_retire(&s_interp_ds);
+    s_interp_w = s_interp_h = 0;
+}
+
+static void rec_clear_history(void)
+{
+    int i;
+    s_rec_hist[0] = s_rec_hist[1] = s_rec_hist[2] = -1;
+    for (i = 0; i < REC_POOL; i++)
+        if (!s_rec[i].pins)
+            rec_reset(&s_rec[i]);
+    rec_pick_build();
+    s_rec_committed = 0;
+    s_interp_flip_qpc = 0;
+}
+
+/* Only what can be the shown frame: not render-to-texture. */
+static int rec_should_record(const Surf *r)
+{
+    return s_rec_build >= 0 && guest_frame_get_interp() && r && !r->swz && r->bpp == 4
+        && r->w == 640 && r->h == 480;
+}
+
+static int rec_push_vb(RecFrame *rf, const void *src, size_t bytes, size_t *out_off)
+{
+    size_t aligned;
+    if (!bytes) {
+        *out_off = rf->vb_used;
+        return 1;
+    }
+    aligned = (rf->vb_used + 15u) & ~((size_t)15u);
+    if (aligned + bytes > rf->vb_cap) {
+        size_t ncap = rf->vb_cap ? rf->vb_cap * 2 : (4u << 20);
+        uint8_t *p;
+        while (ncap < aligned + bytes)
+            ncap *= 2;
+        p = (uint8_t *)realloc(rf->vb_data, ncap);
+        if (!p) return 0;
+        rf->vb_data = p;
+        rf->vb_cap = ncap;
+    }
+    memcpy(rf->vb_data + aligned, src, bytes);
+    *out_off = aligned;
+    rf->vb_used = aligned + bytes;
+    return 1;
+}
+
+static int rec_push_ib(RecFrame *rf, const uint32_t *src, size_t count, size_t *out_off)
+{
+    if (!count) {
+        *out_off = rf->ib_used;
+        return 1;
+    }
+    if (rf->ib_used + count > rf->ib_cap) {
+        size_t ncap = rf->ib_cap ? rf->ib_cap * 2 : (256u << 10);
+        uint32_t *p;
+        while (ncap < rf->ib_used + count)
+            ncap *= 2;
+        p = (uint32_t *)realloc(rf->ib_data, ncap * sizeof *p);
+        if (!p) return 0;
+        rf->ib_data = p;
+        rf->ib_cap = ncap;
+    }
+    memcpy(rf->ib_data + rf->ib_used, src, count * sizeof *src);
+    *out_off = rf->ib_used;
+    rf->ib_used += count;
+    return 1;
+}
+
+static int rec_push_ffp(RecFrame *rf, const FfpConsts *fc, size_t *out_idx)
+{
+    if (rf->ffp_used + 1 > rf->ffp_cap) {
+        size_t ncap = rf->ffp_cap ? rf->ffp_cap * 2 : 1024u;
+        FfpConsts *p = (FfpConsts *)realloc(rf->ffp_data, ncap * sizeof *p);
+        if (!p) return 0;
+        rf->ffp_data = p;
+        rf->ffp_cap = ncap;
+    }
+    *out_idx = rf->ffp_used;
+    rf->ffp_data[rf->ffp_used++] = *fc;
+    return 1;
+}
+
+static int rec_push_prog(RecFrame *rf, const ProgConsts *pc, size_t *out_idx)
+{
+    if (rf->prog_used + 1 > rf->prog_cap) {
+        size_t ncap = rf->prog_cap ? rf->prog_cap * 2 : 256u;
+        ProgConsts *p = (ProgConsts *)realloc(rf->prog_data, ncap * sizeof *p);
+        if (!p) return 0;
+        rf->prog_data = p;
+        rf->prog_cap = ncap;
+    }
+    *out_idx = rf->prog_used;
+    rf->prog_data[rf->prog_used++] = *pc;
+    return 1;
+}
+
+static int rec_push_cmd(RecFrame *rf, const RecCmd *cmd)
+{
+    if (rf->cmd_count + 1 > rf->cmd_cap) {
+        size_t ncap = rf->cmd_cap ? rf->cmd_cap * 2 : 2048u;
+        RecCmd *p = (RecCmd *)realloc(rf->cmds, ncap * sizeof *p);
+        if (!p) return 0;
+        rf->cmds = p;
+        rf->cmd_cap = ncap;
+    }
+    rf->cmds[rf->cmd_count++] = *cmd;
+    return 1;
+}
+
+/* A texture as it is now, for a draw replayed after the game has gone on: a
+ * surface the game draws into is copied, once for each state it was read in
+ * (Surf.gen). Textures are never rewritten while recorded draws may use them
+ * (tex_get_body, late_retire). */
+static VkImageView rec_stable_view(RecFrame *rf, VkImageView v)
+{
+    uint32_t i;
+    int k;
+
+    for (i = 0; v && i < SURFS; i++) {
+        Surf *r = &s_surf[i];
+        Img *from, *q;
+        VkImageLayout back;
+        VkImageCopy c;
+        uint32_t w, h;
+
+        if (!r->im.image || (v != r->im.view && v != r->snap.view))
+            continue;
+        for (k = 0; k < rf->nkeep; k++)
+            if (rf->keep_of[k] == v && rf->keep_gen[k] == r->gen)
+                return rf->keep[k].view;
+        if (rf->nkeep == REC_KEEPS) {
+            rf->broken = 1;
+            return v;
+        }
+        from = v == r->im.view ? &r->im : &r->snap;
+        w = from == &r->im ? r->tw : r->w;
+        h = from == &r->im ? r->th : r->h;
+        q = &rf->keep[rf->nkeep];
+        if (!img_create(q, VK_FORMAT_B8G8R8A8_UNORM, w, h, 1, 1,
+                        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                        VK_IMAGE_ASPECT_COLOR_BIT)) {
+            img_destroy(q);
+            rf->broken = 1;
+            return v;
+        }
+        end_rendering();
+        cmd_begin();
+        back = from->layout;
+        to_layout(from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        to_layout(q, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        memset(&c, 0, sizeof c);
+        c.srcSubresource.aspectMask = c.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        c.srcSubresource.layerCount = c.dstSubresource.layerCount = 1;
+        c.extent.width = w;
+        c.extent.height = h;
+        c.extent.depth = 1;
+        vkCmdCopyImage(s_cmd, from->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       q->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+        to_layout(q, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        to_layout(from, back == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : back);
+        rf->keep_of[rf->nkeep] = v;
+        rf->keep_gen[rf->nkeep] = r->gen;
+        rf->nkeep++;
+        return q->view;
+    }
+    return v;
+}
+
+static void rec_record_clear(const Surf *r, int has_zeta, uint32_t flags, const float color[4],
+                             float depth, uint8_t stencil)
+{
+    RecFrame *rf = &s_rec[s_rec_build];
+    RecCmd cmd;
+    memset(&cmd, 0, sizeof cmd);
+    cmd.kind = REC_CLEAR;
+    cmd.color_va = r->va;
+    cmd.pitch = r->pitch;
+    cmd.has_zeta = has_zeta;
+    cmd.clear_flags = flags;
+    memcpy(cmd.clear_color, color, 16);
+    cmd.clear_depth = depth;
+    cmd.clear_stencil = stencil;
+    if (rec_push_cmd(rf, &cmd) && (flags & 0xF0))
+        rf->has_clear = 1;
+}
+
+static void rec_record_draw(const Surf *r, const Nv2aBatch *b, const DrawState *st, int has_zeta,
+                            const DrawData *dd)
+{
+    RecFrame *rf = &s_rec[s_rec_build];
+    const Nv2aRenderState *rs = b->state;
+    RecCmd cmd;
+    int i;
+
+    memset(&cmd, 0, sizeof cmd);
+    cmd.color_va = r->va;
+    cmd.pitch = r->pitch;
+    cmd.has_zeta = has_zeta;
+    cmd.match_idx = -1;
+    cmd.vb_bytes = (size_t)dd->vbytes;
+    cmd.blend = rs->blend_enable != 0;
+    cmd.zwrite = rs->depth_write != 0;
+    cmd.ztest = rs->depth_test_enable != 0;
+    if (b->program) {
+        cmd.kind = REC_PROG;
+        cmd.vtx_count = b->program->vertex_count;
+        cmd.ib_count = dd->count;
+    } else if (b->ffp) {
+        cmd.kind = REC_FFP;
+        cmd.vtx_count = b->ffp->vertex_count;
+        cmd.ib_count = dd->count;
+    } else {
+        cmd.kind = b->full ? REC_FULL : REC_SIMPLE;
+        cmd.vtx_count = dd->count;
+    }
+    cmd.vtx_stride = cmd.vtx_count ? (uint32_t)(dd->vbytes / cmd.vtx_count) : 0;
+    if (!rec_push_vb(rf, dd->verts, cmd.vb_bytes, &cmd.vb_off))
+        return;
+    if (dd->indices && !rec_push_ib(rf, dd->indices, dd->count, &cmd.ib_off))
+        return;
+    if (cmd.kind == REC_PROG && !rec_push_prog(rf, (const ProgConsts *)dd->vsc, &cmd.prog_idx))
+        return;
+    if (cmd.kind == REC_FFP && !rec_push_ffp(rf, (const FfpConsts *)dd->vsc, &cmd.ffp_idx))
+        return;
+    cmd.ds = *st;
+    for (i = 0; i < 4; i++) {
+        cmd.ds.v2[i] = rec_stable_view(rf, st->v2[i]);
+        cmd.ds.vc[i] = rec_stable_view(rf, st->vc[i]);
+    }
+    if (cmd.kind == REC_FFP) {
+        /* Material / texture / topology hash (invariant across skinning & camera movement) */
+        const Nv2aFfpBatch *fb = b->ffp;
+        uint64_t sh = 14695981039346656037ull;
+        uint32_t s;
+        sh = fnv1a_u32(sh, fb->vertex_count);
+        sh = fnv1a_u32(sh, fb->index_count);
+        sh = fnv1a_u32(sh, fb->attr_flags);
+        sh = fnv1a_u32(sh, b->stage_valid);
+        for (s = 0; s < 4; s++) {
+            if (!((b->stage_valid >> s) & 1u))
+                continue;
+            sh = fnv1a_u32(sh, b->stage[s].offset);
+            sh = fnv1a_u32(sh, b->stage[s].width);
+            sh = fnv1a_u32(sh, b->stage[s].height);
+            sh = fnv1a_u32(sh, b->stage[s].color);
+        }
+        if (b->combiner) {
+            sh = fnv1a_u32(sh, b->combiner->control);
+            sh = fnv1a_u32(sh, b->combiner->final0);
+            sh = fnv1a_u32(sh, b->combiner->final1);
+            sh = fnv1a_u32(sh, b->combiner->stage_program);
+        }
+        sh = fnv1a_u32(sh, rs->blend_enable | (rs->depth_test_enable << 1)
+                           | (rs->depth_write << 2) | (rs->cull_enable << 3));
+        sh = fnv1a_u32(sh, rs->cull_face);
+        sh = fnv1a_u32(sh, (uint32_t)(uintptr_t)st->pipe);
+        cmd.mat_key = sh;
+    }
+    rec_push_cmd(rf, &cmd);
+}
+
+/* ---- Matching and blending (the window's thread, under s_lock) ----------
+ * nv2a_d3d11_backend.c's, as it is. */
+
+static int interp_diag_on(void)
+{
+    if (s_interp_diag < 0) {
+        const char *e = getenv("RECOMP_INTERP_DIAG");
+        s_interp_diag = (e && e[0] != '0') ? 1 : 0;
+    }
+    return s_interp_diag;
+}
+
+static uint64_t fnv1a_bytes(uint64_t h, const void *data, size_t bytes)
+{
+    const uint8_t *p = (const uint8_t *)data;
+    size_t i;
+    for (i = 0; i < bytes; i++) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+static uint64_t fnv1a_u32(uint64_t h, uint32_t v)
+{
+    return fnv1a_bytes(h, &v, sizeof v);
+}
+
+static void mat4_mul(const float A[4][4], const float B[4][4], float C[4][4])
+{
+    int i, j, k;
+    for (i = 0; i < 4; i++) {
+        for (j = 0; j < 4; j++) {
+            float s = 0.0f;
+            for (k = 0; k < 4; k++)
+                s += A[i][k] * B[k][j];
+            C[i][j] = s;
         }
     }
-    if (!r)
+}
+
+static void mat4_transpose(const float A[4][4], float T[4][4])
+{
+    int i, j;
+    for (i = 0; i < 4; i++)
+        for (j = 0; j < 4; j++)
+            T[i][j] = A[j][i];
+}
+
+static int mat4_invert(const float m_in[4][4], float inv_out[4][4])
+{
+    const float *m = &m_in[0][0];
+    float inv[16], det;
+    int i;
+
+    inv[0] = m[5]*m[10]*m[15] - m[5]*m[11]*m[14] - m[9]*m[6]*m[15]
+           + m[9]*m[7]*m[14] + m[13]*m[6]*m[11] - m[13]*m[7]*m[10];
+    inv[4] = -m[4]*m[10]*m[15] + m[4]*m[11]*m[14] + m[8]*m[6]*m[15]
+           - m[8]*m[7]*m[14] - m[12]*m[6]*m[11] + m[12]*m[7]*m[10];
+    inv[8] = m[4]*m[9]*m[15] - m[4]*m[11]*m[13] - m[8]*m[5]*m[15]
+           + m[8]*m[7]*m[13] + m[12]*m[5]*m[11] - m[12]*m[7]*m[9];
+    inv[12] = -m[4]*m[9]*m[14] + m[4]*m[10]*m[13] + m[8]*m[5]*m[14]
+            - m[8]*m[6]*m[13] - m[12]*m[5]*m[10] + m[12]*m[6]*m[9];
+
+    inv[1] = -m[1]*m[10]*m[15] + m[1]*m[11]*m[14] + m[9]*m[2]*m[15]
+           - m[9]*m[3]*m[14] - m[13]*m[2]*m[11] + m[13]*m[3]*m[10];
+    inv[5] = m[0]*m[10]*m[15] - m[0]*m[11]*m[14] - m[8]*m[2]*m[15]
+           + m[8]*m[3]*m[14] + m[12]*m[2]*m[11] - m[12]*m[3]*m[10];
+    inv[9] = -m[0]*m[9]*m[15] + m[0]*m[11]*m[13] + m[8]*m[1]*m[15]
+           - m[8]*m[3]*m[13] - m[12]*m[1]*m[11] + m[12]*m[3]*m[9];
+    inv[13] = m[0]*m[9]*m[14] - m[0]*m[10]*m[13] - m[8]*m[1]*m[14]
+            + m[8]*m[2]*m[13] + m[12]*m[1]*m[10] - m[12]*m[2]*m[9];
+
+    inv[2] = m[1]*m[6]*m[15] - m[1]*m[7]*m[14] - m[5]*m[2]*m[15]
+           + m[5]*m[3]*m[14] + m[13]*m[2]*m[7] - m[13]*m[3]*m[6];
+    inv[6] = -m[0]*m[6]*m[15] + m[0]*m[7]*m[14] + m[4]*m[2]*m[15]
+           - m[4]*m[3]*m[14] - m[12]*m[2]*m[7] + m[12]*m[3]*m[6];
+    inv[10] = m[0]*m[5]*m[15] - m[0]*m[7]*m[13] - m[4]*m[1]*m[15]
+            + m[4]*m[3]*m[13] + m[12]*m[1]*m[7] - m[12]*m[3]*m[5];
+    inv[14] = -m[0]*m[5]*m[14] + m[0]*m[6]*m[13] + m[4]*m[1]*m[14]
+            - m[4]*m[2]*m[13] - m[12]*m[1]*m[6] + m[12]*m[2]*m[5];
+
+    inv[3] = -m[1]*m[6]*m[11] + m[1]*m[7]*m[10] + m[5]*m[2]*m[11]
+           - m[5]*m[3]*m[10] - m[9]*m[2]*m[7] + m[9]*m[3]*m[6];
+    inv[7] = m[0]*m[6]*m[11] - m[0]*m[7]*m[10] - m[4]*m[2]*m[11]
+           + m[4]*m[3]*m[10] + m[8]*m[2]*m[7] - m[8]*m[3]*m[6];
+    inv[11] = -m[0]*m[5]*m[11] + m[0]*m[7]*m[9] + m[4]*m[1]*m[11]
+            - m[4]*m[3]*m[9] - m[8]*m[1]*m[7] + m[8]*m[3]*m[5];
+    inv[15] = m[0]*m[5]*m[10] - m[0]*m[6]*m[9] - m[4]*m[1]*m[10]
+            + m[4]*m[2]*m[9] + m[8]*m[1]*m[6] - m[8]*m[2]*m[5];
+
+    det = m[0]*inv[0] + m[1]*inv[4] + m[2]*inv[8] + m[3]*inv[12];
+    if (fabsf(det) < 1e-12f || !isfinite(det))
         return 0;
-    bytes = (VkDeviceSize)r->tw * r->th * r->bpp;
-    if (bytes > s_pres_bytes) {
-        VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
-        VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
-        VkMemoryRequirements mr;
-        cmd_finish();
-        if (s_pres_map) vkUnmapMemory(s_dev, s_pres_mem);
-        if (s_pres_buf) vkDestroyBuffer(s_dev, s_pres_buf, NULL);
-        if (s_pres_mem) vkFreeMemory(s_dev, s_pres_mem, NULL);
-        s_pres_buf = VK_NULL_HANDLE; s_pres_mem = VK_NULL_HANDLE; s_pres_map = NULL; s_pres_bytes = 0;
-        bi.size = bytes;
-        bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        if (!vk_ok(vkCreateBuffer(s_dev, &bi, NULL, &s_pres_buf), "vkCreateBuffer (frame)"))
+    det = 1.0f / det;
+    for (i = 0; i < 16; i++) {
+        inv_out[i / 4][i % 4] = inv[i] * det;
+        if (!isfinite(inv_out[i / 4][i % 4]))
             return 0;
-        vkGetBufferMemoryRequirements(s_dev, s_pres_buf, &mr);
-        ai.allocationSize = mr.size;
-        ai.memoryTypeIndex = mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
-                                                        | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
-                                                        | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-        if (ai.memoryTypeIndex == UINT32_MAX)
-            ai.memoryTypeIndex = mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
-                                                            | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        if (!vk_ok(vkAllocateMemory(s_dev, &ai, NULL, &s_pres_mem), "vkAllocateMemory (frame)")
-                || !vk_ok(vkBindBufferMemory(s_dev, s_pres_buf, s_pres_mem, 0), "vkBindBufferMemory")
-                || !vk_ok(vkMapMemory(s_dev, s_pres_mem, 0, VK_WHOLE_SIZE, 0, &s_pres_map), "vkMapMemory"))
-            return 0;
-        s_pres_bytes = bytes;
     }
-    need = r->tw * r->th;
+    return 1;
+}
+
+static int mv_decompose(const float mv[4][4], float T[3], float q[4], float S[3])
+{
+    float r0[3], r1[3], r2[3], cx[3], det, tr, s, d01, len;
+    float R[3][3];
+    int i;
+
+    if (fabsf(mv[3][0]) > 1e-4f || fabsf(mv[3][1]) > 1e-4f
+            || fabsf(mv[3][2]) > 1e-4f || fabsf(mv[3][3] - 1.0f) > 1e-3f)
+        return 0;
+
+    for (i = 0; i < 3; i++) {
+        T[i] = mv[i][3];
+        r0[i] = mv[i][0];
+        r1[i] = mv[i][1];
+        r2[i] = mv[i][2];
+    }
+    S[0] = sqrtf(r0[0]*r0[0] + r0[1]*r0[1] + r0[2]*r0[2]);
+    S[1] = sqrtf(r1[0]*r1[0] + r1[1]*r1[1] + r1[2]*r1[2]);
+    S[2] = sqrtf(r2[0]*r2[0] + r2[1]*r2[1] + r2[2]*r2[2]);
+    if (S[0] < 1e-7f || S[1] < 1e-7f || S[2] < 1e-7f)
+        return 0;
+    for (i = 0; i < 3; i++) {
+        r0[i] /= S[0];
+        r1[i] /= S[1];
+        r2[i] /= S[2];
+    }
+    cx[0] = r1[1]*r2[2] - r1[2]*r2[1];
+    cx[1] = r1[2]*r2[0] - r1[0]*r2[2];
+    cx[2] = r1[0]*r2[1] - r1[1]*r2[0];
+    det = r0[0]*cx[0] + r0[1]*cx[1] + r0[2]*cx[2];
+    if (fabsf(det) < 0.25f)
+        return 0;
+    if (det < 0.0f) {
+        S[0] = -S[0];
+        r0[0] = -r0[0]; r0[1] = -r0[1]; r0[2] = -r0[2];
+    }
+    /* Orthonormalize R gently via Gram-Schmidt */
+    d01 = r0[0]*r1[0] + r0[1]*r1[1] + r0[2]*r1[2];
+    for (i = 0; i < 3; i++)
+        r1[i] -= d01 * r0[i];
+    len = sqrtf(r1[0]*r1[0] + r1[1]*r1[1] + r1[2]*r1[2]);
+    if (len < 1e-6f)
+        return 0;
+    for (i = 0; i < 3; i++)
+        r1[i] /= len;
+    r2[0] = r0[1]*r1[2] - r0[2]*r1[1];
+    r2[1] = r0[2]*r1[0] - r0[0]*r1[2];
+    r2[2] = r0[0]*r1[1] - r0[1]*r1[0];
+    for (i = 0; i < 3; i++) {
+        R[i][0] = r0[i];
+        R[i][1] = r1[i];
+        R[i][2] = r2[i];
+    }
+
+    tr = R[0][0] + R[1][1] + R[2][2];
+    if (tr > 0.0f) {
+        s = sqrtf(tr + 1.0f) * 2.0f;
+        q[0] = 0.25f * s;
+        q[1] = (R[2][1] - R[1][2]) / s;
+        q[2] = (R[0][2] - R[2][0]) / s;
+        q[3] = (R[1][0] - R[0][1]) / s;
+    } else if (R[0][0] > R[1][1] && R[0][0] > R[2][2]) {
+        s = sqrtf(1.0f + R[0][0] - R[1][1] - R[2][2]) * 2.0f;
+        q[0] = (R[2][1] - R[1][2]) / s;
+        q[1] = 0.25f * s;
+        q[2] = (R[0][1] + R[1][0]) / s;
+        q[3] = (R[0][2] + R[2][0]) / s;
+    } else if (R[1][1] > R[2][2]) {
+        s = sqrtf(1.0f + R[1][1] - R[0][0] - R[2][2]) * 2.0f;
+        q[0] = (R[0][2] - R[2][0]) / s;
+        q[1] = (R[0][1] + R[1][0]) / s;
+        q[2] = 0.25f * s;
+        q[3] = (R[1][2] + R[2][1]) / s;
+    } else {
+        s = sqrtf(1.0f + R[2][2] - R[0][0] - R[1][1]) * 2.0f;
+        q[0] = (R[1][0] - R[0][1]) / s;
+        q[1] = (R[0][2] + R[2][0]) / s;
+        q[2] = (R[1][2] + R[2][1]) / s;
+        q[3] = 0.25f * s;
+    }
+    len = sqrtf(q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3]);
+    if (len < 1e-6f)
+        return 0;
+    for (i = 0; i < 4; i++)
+        q[i] /= len;
+    return 1;
+}
+
+static void quat_slerp(const float a[4], const float b_in[4], float t, float out[4])
+{
+    float b[4], cosom, len;
+    int i;
+
+    cosom = a[0]*b_in[0] + a[1]*b_in[1] + a[2]*b_in[2] + a[3]*b_in[3];
+    if (cosom < 0.0f) {
+        cosom = -cosom;
+        for (i = 0; i < 4; i++) b[i] = -b_in[i];
+    } else {
+        for (i = 0; i < 4; i++) b[i] = b_in[i];
+    }
+    if (cosom > 0.9995f) {
+        for (i = 0; i < 4; i++)
+            out[i] = a[i] + t * (b[i] - a[i]);
+    } else {
+        float omega = acosf(cosom > 1.0f ? 1.0f : cosom);
+        float sinom = sinf(omega);
+        float s0 = sinf((1.0f - t) * omega) / sinom;
+        float s1 = sinf(t * omega) / sinom;
+        for (i = 0; i < 4; i++)
+            out[i] = s0 * a[i] + s1 * b[i];
+    }
+    len = sqrtf(out[0]*out[0] + out[1]*out[1] + out[2]*out[2] + out[3]*out[3]);
+    if (len > 1e-8f)
+        for (i = 0; i < 4; i++) out[i] /= len;
+}
+
+static void mv_compose(const float T[3], const float q[4], const float S[3], float mv[4][4])
+{
+    float w = q[0], x = q[1], y = q[2], z = q[3];
+    float R[3][3];
+    int i, j;
+
+    R[0][0] = 1.0f - 2.0f*(y*y + z*z);
+    R[0][1] = 2.0f*(x*y - z*w);
+    R[0][2] = 2.0f*(x*z + y*w);
+    R[1][0] = 2.0f*(x*y + z*w);
+    R[1][1] = 1.0f - 2.0f*(x*x + z*z);
+    R[1][2] = 2.0f*(y*z - x*w);
+    R[2][0] = 2.0f*(x*z - y*w);
+    R[2][1] = 2.0f*(y*z + x*w);
+    R[2][2] = 1.0f - 2.0f*(x*x + y*y);
+
+    for (i = 0; i < 3; i++) {
+        for (j = 0; j < 3; j++)
+            mv[i][j] = R[i][j] * S[j];
+        mv[i][3] = T[i];
+    }
+    mv[3][0] = mv[3][1] = mv[3][2] = 0.0f;
+    mv[3][3] = 1.0f;
+}
+
+static int mat4_is_identity(const float M[4][4])
+{
+    int i, j;
+    for (i = 0; i < 4; i++) {
+        for (j = 0; j < 4; j++) {
+            float want = (i == j) ? 1.0f : 0.0f;
+            if (fabsf(M[i][j] - want) > 1e-4f)
+                return 0;
+        }
+    }
+    return 1;
+}
+
+static void mat4_transform_pt(const float M[4][4], const float p[3], float out[3])
+{
+    int i;
+    for (i = 0; i < 3; i++)
+        out[i] = M[i][0]*p[0] + M[i][1]*p[1] + M[i][2]*p[2] + M[i][3];
+}
+
+static int is_clean_proj_vp(const float P[4][4])
+{
+    float p00 = fabsf(P[0][0]), p11 = fabsf(P[1][1]), p32 = fabsf(P[3][2]);
+    float p2mag = fabsf(P[2][2]) + fabsf(P[2][3]) + 1.0f;
+    if (p00 < 1.0f || p11 < 1.0f || p32 < 0.1f)
+        return 0;
+    if (fabsf(P[3][0]) + fabsf(P[3][1]) + fabsf(P[3][3]) > 1e-2f * p32)
+        return 0;
+    if (fabsf(P[0][1]) + fabsf(P[0][3]) > 1e-2f * p00)
+        return 0;
+    if (fabsf(P[1][0]) + fabsf(P[1][3]) > 1e-2f * p11)
+        return 0;
+    if (fabsf(P[2][0]) + fabsf(P[2][1]) > 1e-2f * p2mag)
+        return 0;
+    return 1;
+}
+
+
+/* ---- Matching (window thread) --------------------------------------------
+ *
+ * Everything from here to the replay runs on the thread that shows frames, on
+ * recorded frames it has pinned: the game's thread only copies its draws. */
+
+/* Keys, centroids and transforms of a frame's fixed-function draws. */
+static uint64_t hash_words(uint64_t h, const void *data, size_t bytes)
+{
+    const uint8_t *p = (const uint8_t *)data;
+    uint64_t v;
+    for (; bytes >= 8; bytes -= 8, p += 8) {
+        memcpy(&v, p, 8);
+        h = (h ^ v) * 0x9FB21C651E98DF25ull;
+        h ^= h >> 32;
+    }
+    return fnv1a_bytes(h, p, bytes);
+}
+
+static void rec_analyze_ffp(const RecFrame *rf, RecCmd *cmd)
+{
+    const FfpConsts *fc = &rf->ffp_data[cmd->ffp_idx];
+    const Nv2aFfpVertex *v = (const Nv2aFfpVertex *)(rf->vb_data + cmd->vb_off);
+    float mv_inv[4][4];
+    uint32_t i;
+
+    cmd->topo_key = hash_words(cmd->mat_key, rf->ib_data + cmd->ib_off,
+                               (size_t)cmd->ib_count * sizeof(uint32_t));
+    cmd->exact_key = hash_words(cmd->topo_key, v, cmd->vb_bytes);
+
+    if (cmd->vtx_count > 0) {
+        uint32_t step = cmd->vtx_count > 16u ? cmd->vtx_count / 16u : 1u, cnt = 0;
+        float c[3] = { 0.0f, 0.0f, 0.0f };
+        for (i = 0; i < cmd->vtx_count; i += step, cnt++) {
+            c[0] += v[i].pos[0];
+            c[1] += v[i].pos[1];
+            c[2] += v[i].pos[2];
+        }
+        for (i = 0; i < 3; i++)
+            cmd->centroid_local[i] = c[i] / (float)cnt;
+    }
+
+    memcpy(cmd->mv_eff, fc->mv, sizeof cmd->mv_eff);
+    cmd->mv_is_identity = mat4_is_identity(fc->mv);
+    cmd->lighting_on = (fc->flags[0] & 1u) != 0u;
+    cmd->mv_ok = mv_decompose(fc->mv, cmd->mv_T, cmd->mv_q, cmd->mv_S);
+    if (mat4_invert(fc->mv, mv_inv)) {
+        float mv_inv_t[4][4], err_raw = 0.0f, err_tr = 0.0f;
+        int r, c;
+        mat4_mul(fc->composite, mv_inv, cmd->proj_vp);
+        cmd->proj_ok = 1;
+        cmd->is_3d = (fabsf(cmd->proj_vp[3][0]) + fabsf(cmd->proj_vp[3][1])
+                      + fabsf(cmd->proj_vp[3][2])) > 1e-4f;
+        mat4_transpose(mv_inv, mv_inv_t);
+        for (r = 0; r < 3; r++) {
+            for (c = 0; c < 3; c++) {
+                err_raw += fabsf(fc->inv_mv[r][c] - mv_inv[r][c]);
+                err_tr  += fabsf(fc->inv_mv[r][c] - mv_inv_t[r][c]);
+            }
+        }
+        cmd->inv_mv_transposed = (err_tr <= err_raw) ? 1 : 0;
+    } else {
+        cmd->proj_ok = 0;
+        cmd->is_3d = (fabsf(fc->composite[3][0]) + fabsf(fc->composite[3][1])
+                      + fabsf(fc->composite[3][2])) > 1e-4f;
+    }
+    mat4_transform_pt(cmd->mv_eff, cmd->centroid_local, cmd->centroid_eye);
+}
+
+/* World particles.
+ *
+ * PSO projects these itself and draws each as a quad of screen-space
+ * (D3DFVF_XYZRHW) vertices with rhw 1, through a vertex program. z is the real
+ * projected depth, for the depth test, so with the frame's projection each
+ * vertex goes back to where it was in front of the camera. The HUD is drawn the
+ * same way but at fixed depths well under PARTICLE_MIN_Z, which in the world is
+ * only a few units from the camera. */
+#define PARTICLE_STRIDE  160u       /* ten float4 attributes: position, -, diffuse, ... */
+#define PARTICLE_COLOR   2
+#define PARTICLE_TC0     6
+#define PARTICLE_MIN_Z   0.93f
+#define PARTICLE_MAX     512
+
+static const float *particle_vtx(const RecFrame *rf, const RecCmd *c, uint32_t v)
+{
+    return (const float *)(rf->vb_data + c->vb_off + (size_t)v * c->vtx_stride);
+}
+
+/* Eye-space point of a screen-space vertex, and back. The projection takes eye
+ * space to surface pixels; depth comes out in z-buffer units (k.vp[2] is one
+ * over the largest). */
+static int particle_unproject(const float P[4][4], float zs, const float *v, float out[3])
+{
+    float a = P[2][2] * zs, b = P[2][3] * zs, c = P[3][2];
+    float d = v[2] * c - a, w;
+
+    if (fabsf(d) < 1e-9f)
+        return 0;
+    out[2] = b / d;
+    w = c * out[2];
+    if (!(w > 0.01f) || !isfinite(w))
+        return 0;
+    out[0] = (v[0] * w - P[0][2] * out[2] - P[0][3]) / P[0][0];
+    out[1] = (v[1] * w - P[1][2] * out[2] - P[1][3]) / P[1][1];
+    return 1;
+}
+
+static int particle_project(const float P[4][4], float zs, const float e[3], float out[3])
+{
+    float w = P[3][2] * e[2];
+    if (!(w > 0.01f))
+        return 0;
+    out[0] = (P[0][0] * e[0] + P[0][2] * e[2] + P[0][3]) / w;
+    out[1] = (P[1][1] * e[1] + P[1][2] * e[2] + P[1][3]) / w;
+    out[2] = (P[2][2] * e[2] + P[2][3]) * zs / w;
+    return out[2] <= 1.0f;
+}
+
+static void rec_analyze_particle(const RecFrame *rf, RecCmd *c)
+{
+    float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f }, e[3];
+    uint32_t i, j;
+
+    if (!rf->has_proj_vp || !c->blend || !c->ztest || c->zwrite
+            || c->vtx_stride != PARTICLE_STRIDE || c->vtx_count < 3 || c->vtx_count > 64)
+        return;
+    for (i = 0; i < c->vtx_count; i++) {
+        const float *v = particle_vtx(rf, c, i);
+        if (v[3] != 1.0f || v[2] < PARTICLE_MIN_Z || v[2] >= 1.0f
+                || !particle_unproject(rf->proj_vp, c->ds.k.vp[2], v, e))
+            return;
+        for (j = 0; j < 3; j++) {
+            if (e[j] < lo[j]) lo[j] = e[j];
+            if (e[j] > hi[j]) hi[j] = e[j];
+        }
+    }
+    for (j = 0; j < 3; j++)
+        c->centroid_eye[j] = 0.5f * (lo[j] + hi[j]);
+    c->size = 0.5f * sqrtf((hi[0]-lo[0])*(hi[0]-lo[0]) + (hi[1]-lo[1])*(hi[1]-lo[1])
+                           + (hi[2]-lo[2])*(hi[2]-lo[2]));
+    c->particle = 1;
+}
+
+static void rec_finalize_frame(RecFrame *rf)
+{
+    size_t i;
+    int found = 0;
+
+    rf->has_proj_vp = 0;
+    rf->stat_stale_mv = 0;
+    for (i = 0; i < rf->cmd_count; i++) {
+        const RecCmd *c = &rf->cmds[i];
+        if (c->kind != REC_FFP || c->color_va != rf->fb_va || c->pitch != rf->pitch)
+            continue;
+        if (c->proj_ok && is_clean_proj_vp(c->proj_vp)) {
+            if (!found || c->lighting_on) {
+                memcpy(rf->proj_vp, c->proj_vp, sizeof rf->proj_vp);
+                found = 1;
+                if (c->lighting_on)
+                    break;
+            }
+        }
+    }
+    if (found) {
+        rf->has_proj_vp = 1;
+        memcpy(s_last_proj_vp, rf->proj_vp, sizeof s_last_proj_vp);
+        s_last_proj_w = rf->w;
+        s_last_proj_h = rf->h;
+        s_last_proj_ok = 1;
+    } else if (s_last_proj_ok && s_last_proj_w == rf->w && s_last_proj_h == rf->h) {
+        memcpy(rf->proj_vp, s_last_proj_vp, sizeof rf->proj_vp);
+        rf->has_proj_vp = 1;
+    }
+
+    if (!rf->has_proj_vp || !mat4_invert(rf->proj_vp, rf->proj_vp_inv))
+        return;
+
+    for (i = 0; i < rf->cmd_count; i++) {
+        RecCmd *c = &rf->cmds[i];
+        const FfpConsts *fc;
+        float MV_true[4][4], T[3], q[4], S[3];
+        if (c->kind != REC_FFP || c->color_va != rf->fb_va || c->pitch != rf->pitch)
+            continue;
+        if (c->proj_ok && is_clean_proj_vp(c->proj_vp))
+            continue;
+        fc = &rf->ffp_data[c->ffp_idx];
+        if ((fabsf(fc->composite[3][0]) + fabsf(fc->composite[3][1])
+                + fabsf(fc->composite[3][2])) <= 1e-4f)
+            continue;
+        mat4_mul(rf->proj_vp_inv, fc->composite, MV_true);
+        if (!mv_decompose(MV_true, T, q, S))
+            continue;
+        memcpy(c->mv_eff, MV_true, sizeof c->mv_eff);
+        memcpy(c->mv_T, T, sizeof T);
+        memcpy(c->mv_q, q, sizeof q);
+        memcpy(c->mv_S, S, sizeof S);
+        c->mv_ok = 1;
+        memcpy(c->proj_vp, rf->proj_vp, sizeof c->proj_vp);
+        c->proj_ok = 1;
+        c->mv_from_composite = 1;
+        c->mv_is_identity = mat4_is_identity(MV_true);
+        mat4_transform_pt(MV_true, c->centroid_local, c->centroid_eye);
+        if (!c->is_3d) {
+            c->is_3d = 1;
+            rf->ffp_3d_count++;
+        }
+        rf->stat_stale_mv++;
+    }
+}
+
+static int rec_pair_cut_guard(const RecFrame *curr, const RecCmd *p, const RecCmd *c)
+{
+    int i, j;
+    if (p->mv_ok && c->mv_ok) {
+        float cT[3], cq[4], cS[3];
+        const float *cq_use = c->mv_q, *cS_use = c->mv_S;
+        float M1_in_0[4][4];
+        if (curr->cam_ok && !p->mv_is_identity && !c->mv_is_identity) {
+            mat4_mul(curr->cam_dv_inv, c->mv_eff, M1_in_0);
+            if (mv_decompose(M1_in_0, cT, cq, cS)) {
+                cq_use = cq;
+                cS_use = cS;
+            }
+        }
+        {
+            float dotq = fabsf(p->mv_q[0]*cq_use[0] + p->mv_q[1]*cq_use[1]
+                               + p->mv_q[2]*cq_use[2] + p->mv_q[3]*cq_use[3]);
+            if (dotq < 0.793f) /* > ~75 deg local rotation between adjacent 30fps frames */
+                return 1;
+        }
+        if ((p->mv_S[0] < 0.0f) != (cS_use[0] < 0.0f))
+            return 1;
+        for (i = 0; i < 3; i++) {
+            float sa = fabsf(p->mv_S[i]), sb = fabsf(cS_use[i]);
+            if (sa > 1e-5f && sb > 1e-5f && (sa > sb * 3.0f || sb > sa * 3.0f))
+                return 1;
+        }
+    }
+    if (p->proj_ok && c->proj_ok) {
+        float diff = 0.0f, mag = 1.0f;
+        for (i = 0; i < 4; i++) {
+            for (j = 0; j < 4; j++) {
+                float d = fabsf(c->proj_vp[i][j] - p->proj_vp[i][j]);
+                float a = fabsf(c->proj_vp[i][j]);
+                if (i == 0 && j == 3) continue; /* ignore small stereo/viewport jitter */
+                if (i == 1 && j == 3) continue;
+                diff += d;
+                mag += a;
+            }
+        }
+        if (diff > mag * 0.25f)
+            return 1;
+    }
+    return 0;
+}
+
+static void rec_estimate_camera_delta(const RecFrame *prev, RecFrame *curr)
+{
+    size_t cands[64], nc = 0, i, k, m;
+    uint32_t best_inliers = 0, best_vtx = 0;
+    float best_dv[4][4], inv_best[4][4], dS[3];
+
+    curr->cam_ok = 0;
+    curr->cam_inliers = 0;
+
+    for (i = 0; i < curr->cmd_count && nc < 64u; i++) {
+        const RecCmd *c = &curr->cmds[i];
+        const RecCmd *p;
+        if (c->match_idx < 0 || c->kind != REC_FFP || !c->is_3d || !c->mv_ok || c->mv_is_identity)
+            continue;
+        p = &prev->cmds[c->match_idx];
+        if (!p->mv_ok || p->mv_is_identity)
+            continue;
+        cands[nc++] = i;
+    }
+    if (!nc)
+        return;
+
+    for (k = 0; k < nc; k++) {
+        const RecCmd *ck = &curr->cmds[cands[k]];
+        const RecCmd *pk = &prev->cmds[ck->match_idx];
+        float pk_inv[4][4], dv[4][4], T[3], q[4], S[3];
+        uint32_t inliers = 0, vtx_sum = 0;
+
+        if (!mat4_invert(pk->mv_eff, pk_inv))
+            continue;
+        mat4_mul(ck->mv_eff, pk_inv, dv);
+        if (!mv_decompose(dv, T, q, S))
+            continue;
+        if (S[0] < 0.97f || S[0] > 1.03f || S[1] < 0.97f || S[1] > 1.03f
+                || S[2] < 0.97f || S[2] > 1.03f)
+            continue;
+
+        for (m = 0; m < nc; m++) {
+            const RecCmd *cm = &curr->cmds[cands[m]];
+            const RecCmd *pm = &prev->cmds[cm->match_idx];
+            float pred[4][4], tol_t;
+            int r, col, ok = 1;
+
+            mat4_mul(dv, pm->mv_eff, pred);
+            for (r = 0; r < 3 && ok; r++) {
+                for (col = 0; col < 3; col++) {
+                    if (fabsf(pred[r][col] - cm->mv_eff[r][col]) >= 0.02f) {
+                        ok = 0;
+                        break;
+                    }
+                }
+            }
+            if (!ok) continue;
+            tol_t = 0.1f + 0.01f * (fabsf(cm->mv_T[0]) + fabsf(cm->mv_T[1]) + fabsf(cm->mv_T[2]));
+            for (r = 0; r < 3; r++) {
+                if (fabsf(pred[r][3] - cm->mv_T[r]) >= tol_t) {
+                    ok = 0;
+                    break;
+                }
+            }
+            if (ok) {
+                inliers++;
+                vtx_sum += cm->vtx_count;
+            }
+        }
+        if (inliers > best_inliers || (inliers == best_inliers && vtx_sum > best_vtx)) {
+            best_inliers = inliers;
+            best_vtx = vtx_sum;
+            memcpy(best_dv, dv, sizeof best_dv);
+        }
+    }
+
+    if (!(best_inliers >= 2u || (best_inliers == 1u && nc == 1u && best_vtx >= 16u)))
+        return;
+    if (!mat4_invert(best_dv, inv_best))
+        return;
+    if (!mv_decompose(inv_best, curr->cam_T, curr->cam_q, dS))
+        return;
+    if (dS[0] < 0.97f || dS[0] > 1.03f || dS[1] < 0.97f || dS[1] > 1.03f
+            || dS[2] < 0.97f || dS[2] > 1.03f)
+        return;
+
+    memcpy(curr->cam_dv, best_dv, sizeof curr->cam_dv);
+    memcpy(curr->cam_dv_inv, inv_best, sizeof curr->cam_dv_inv);
+    curr->cam_ok = 1;
+    curr->cam_inliers = best_inliers;
+}
+
+static void rec_match_rebuild_hash(const RecFrame *prev, size_t ht_cap, int pass)
+{
+    size_t np = prev->cmd_count, mask = ht_cap - 1u, i;
+    memset(s_match_head, -1, ht_cap * sizeof *s_match_head);
+    for (i = 0; i < np; i++) {
+        const RecCmd *p = &prev->cmds[i];
+        uint64_t key;
+        size_t bkt;
+        s_match_next[i] = -1;
+        if (s_match_used[i] || p->kind != REC_FFP || !p->is_3d || p->color_va != prev->fb_va)
+            continue;
+        key = (pass == 0) ? p->exact_key : p->topo_key;
+        bkt = (size_t)(key ^ (key >> 32)) & mask;
+        s_match_next[i] = s_match_head[bkt];
+        s_match_head[bkt] = (int)i;
+    }
+}
+
+/* RECOMP_INTERP_DUMP=<file>: while the file exists, every recorded frame's
+ * draws and how they were matched go to <file>.txt and, if the file isn't
+ * empty, each in-between frame to <file>_<frame>_<t>.bmp. */
+static const char *interp_dump(void)
+{
+    static const char *path = (const char *)-1;
+    if (path == (const char *)-1)
+        path = getenv("RECOMP_INTERP_DUMP");
+    if (path && *path) {
+        FILE *f = fopen(path, "rb");
+        if (f) {
+            fclose(f);
+            return path;
+        }
+    }
+    return NULL;
+}
+
+static void interp_dump_draws(const RecFrame *rf)
+{
+    const char *path = interp_dump();
+    char name[512];
+    size_t i;
+    uint32_t j;
+    FILE *f;
+
+    if (!path)
+        return;
+    snprintf(name, sizeof name, "%s.txt", path);
+    f = fopen(name, "a");
+    if (!f)
+        return;
+    fprintf(f, "FRAME %u ms %.2f cam %d inl %u T %.3f %.3f %.3f q %.5f cut %d\n", s_frame, now_ms(),
+            rf->cam_ok, rf->cam_inliers, rf->cam_T[0], rf->cam_T[1], rf->cam_T[2], rf->cam_q[0],
+            rf->scene_cut);
+    for (i = 0; i < rf->cmd_count; i++) {
+        const RecCmd *c = &rf->cmds[i];
+        fprintf(f, "%d k%d fb%d v%u i%u bl%d zw%d zt%d srv %p", (int)i, c->kind, c->color_va == rf->fb_va,
+                c->vtx_count, c->ib_count, c->blend, c->zwrite, c->ztest,
+                (void *)(c->ds.v2[0] ? c->ds.v2[0] : c->ds.vc[0]));
+        if (c->kind == REC_FFP) {
+            fprintf(f, " 3d%d m%d vl%d ok%d id%d st%d topo %08x ex %08x eye %.2f %.2f %.2f T %.2f %.2f %.2f S %.3f %.3f %.3f",
+                    c->is_3d, c->match_idx, c->match_vlerp, c->mv_ok, c->mv_is_identity,
+                    c->mv_from_composite, (uint32_t)c->topo_key, (uint32_t)c->exact_key,
+                    c->centroid_eye[0], c->centroid_eye[1], c->centroid_eye[2],
+                    c->mv_T[0], c->mv_T[1], c->mv_T[2], c->mv_S[0], c->mv_S[1], c->mv_S[2]);
+            fprintf(f, " q %.4f %.4f %.4f %.4f", c->mv_q[0], c->mv_q[1], c->mv_q[2], c->mv_q[3]);
+            if (c->blend || c->vtx_count <= 8) {
+                const Nv2aFfpVertex *v = (const Nv2aFfpVertex *)(rf->vb_data + c->vb_off);
+                for (j = 0; j < c->vtx_count && j < 4; j++)
+                    fprintf(f, " | %.2f %.2f %.2f uv %.3f %.3f a %.2f", v[j].pos[0], v[j].pos[1],
+                            v[j].pos[2], v[j].tc[0][0], v[j].tc[0][1], v[j].col[3]);
+            }
+        }
+        if (c->kind == REC_PROG) {
+            const float *v = (const float *)(rf->vb_data + c->vb_off);
+            uint32_t n = c->vtx_stride / 16u, a;
+            fprintf(f, " vs %p bs %p ps %p pt%d pm%d eye %.2f %.2f %.2f", (void *)c->ds.pipe, (void *)0,
+                    (void *)0, c->particle, c->match_idx, c->centroid_eye[0], c->centroid_eye[1],
+                    c->centroid_eye[2]);
+            for (j = 0; j < c->vtx_count && j < 4; j++) {
+                fprintf(f, " |");
+                for (a = 0; a < n; a++)
+                    fprintf(f, " [%.3f %.3f %.5f %.5f]", v[(j * n + a) * 4], v[(j * n + a) * 4 + 1],
+                            v[(j * n + a) * 4 + 2], v[(j * n + a) * 4 + 3]);
+            }
+        }
+        fputc('\n', f);
+    }
+    fclose(f);
+}
+
+/* Where a draw of the previous frame should be now: carried by the camera and
+ * by its own motion between the two frames before. */
+static void rec_predict(const RecFrame *curr, const RecCmd *p, int use_vel, float out[3])
+{
+    float q[3];
+    int i;
+    for (i = 0; i < 3; i++)
+        q[i] = p->centroid_eye[i] + (use_vel && p->has_vel ? p->vel[i] : 0.0f);
+    if (curr->cam_ok)
+        mat4_transform_pt(curr->cam_dv, q, out);
+    else
+        memcpy(out, q, sizeof q);
+}
+
+static float dist3(const float a[3], const float b[3])
+{
+    float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
+    return sqrtf(x*x + y*y + z*z);
+}
+
+static void rec_set_match(const RecFrame *prev, RecFrame *curr, RecCmd *c, int pi, int vlerp)
+{
+    const RecCmd *p = &prev->cmds[pi];
+    float was[3];
+    int i;
+
+    s_match_used[pi] = 1;
+    c->match_idx = pi;
+    c->match_vlerp = vlerp;
+    rec_predict(curr, p, 0, was);
+    for (i = 0; i < 3; i++)
+        c->vel[i] = c->centroid_eye[i] - was[i];
+    c->has_vel = 1;
+}
+
+/* Standing still in the world: where the camera's move alone puts it. */
+static int rec_is_still(const RecFrame *curr, const RecCmd *p, const RecCmd *c)
+{
+    float pred[4][4], tol;
+    int r, k;
+
+    if (!p->mv_ok || !c->mv_ok)
+        return 0;
+    if (curr->cam_ok)
+        mat4_mul(curr->cam_dv, p->mv_eff, pred);
+    else
+        memcpy(pred, p->mv_eff, sizeof pred);
+    tol = 0.05f + 0.001f * (fabsf(c->mv_T[0]) + fabsf(c->mv_T[1]) + fabsf(c->mv_T[2]));
+    for (r = 0; r < 3; r++) {
+        if (fabsf(pred[r][3] - c->mv_T[r]) > tol)
+            return 0;
+        for (k = 0; k < 3; k++)
+            if (fabsf(pred[r][k] - c->mv_eff[r][k]) > 0.01f * fabsf(c->mv_S[k]) + 1e-4f)
+                return 0;
+    }
+    return 1;
+}
+
+typedef struct { float cost; int c, p; } RecPair;
+static RecPair *s_pairs;
+static size_t   s_pair_cap;
+
+static int rec_pair_cmp(const void *a, const void *b)
+{
+    float x = ((const RecPair *)a)->cost, y = ((const RecPair *)b)->cost;
+    return x < y ? -1 : x > y;
+}
+
+static size_t rec_bucket(uint64_t key, size_t mask)
+{
+    return (size_t)(key ^ (key >> 32)) & mask;
+}
+
+/* Match identical draws (by exact geometry, then by topology).
+ *
+ * Forests and corridors are the same few models many times over, and when the
+ * camera turns some come into view that the last frame didn't draw. Taking the
+ * nearest free one for each draw in turn let such a newcomer take its
+ * neighbour's, which then took the next one's: they slid from one place to
+ * another for a frame. So what stands still is settled first, and what is left
+ * is matched cheapest pair first and only within reach; anything else is new,
+ * and only moves with the camera. */
+static void rec_match_still(const RecFrame *prev, RecFrame *curr, size_t ht_cap)
+{
+    size_t i, nc = curr->cmd_count;
+
+    rec_match_rebuild_hash(prev, ht_cap, 0);
+    for (i = 0; i < nc; i++) {
+        RecCmd *c = &curr->cmds[i];
+        int pi, best = -1;
+        long long best_d = 0;
+        if (c->kind != REC_FFP || !c->is_3d || c->color_va != curr->fb_va || c->match_idx >= 0)
+            continue;
+        for (pi = s_match_head[rec_bucket(c->exact_key, ht_cap - 1u)]; pi >= 0; pi = s_match_next[pi]) {
+            const RecCmd *p = &prev->cmds[pi];
+            long long d = llabs((long long)pi - (long long)i);
+            if (s_match_used[pi] || p->exact_key != c->exact_key || !p->proj_ok || !c->proj_ok
+                    || (best >= 0 && d >= best_d) || !rec_is_still(curr, p, c))
+                continue;
+            best = pi;
+            best_d = d;
+        }
+        if (best >= 0)
+            rec_set_match(prev, curr, c, best, 0);
+    }
+}
+
+/* How far c is from where p was heading; NAN when out of reach. */
+static float rec_mover_dist(const RecFrame *curr, const RecCmd *p, const RecCmd *c)
+{
+    float pred[3], cost, gate;
+
+    rec_predict(curr, p, 1, pred);
+    cost = dist3(pred, c->centroid_eye);
+    gate = p->has_vel ? 10.0f + 0.75f * sqrtf(p->vel[0]*p->vel[0] + p->vel[1]*p->vel[1]
+                                              + p->vel[2]*p->vel[2])
+                      : 40.0f;
+    return cost <= gate ? cost : NAN;
+}
+
+/* A model draws its parts in the same order every frame. Matching a turning
+ * character's skinned parts by distance alone swapped look-alikes: her hair is
+ * thirty strips under one transform, and a strip often ended nearer its
+ * neighbour's last place than its own, so the vertex blend stretched one strip
+ * into another and opened holes the face showed through. So each draw first
+ * gets the one at the same place in the order, counted from the last draw
+ * matched before it, if it has the same shape and is in reach. */
+static void rec_match_order(const RecFrame *prev, RecFrame *curr)
+{
+    size_t i, nc = curr->cmd_count, np = prev->cmd_count;
+    long long off = 0;
+
+    for (i = 0; i < nc; i++) {
+        RecCmd *c = &curr->cmds[i];
+        const RecCmd *p;
+        long long pi = (long long)i + off;
+        if (c->match_idx >= 0) {
+            off = (long long)c->match_idx - (long long)i;
+            continue;
+        }
+        if (c->kind != REC_FFP || !c->is_3d || c->color_va != curr->fb_va || pi < 0 || pi >= (long long)np
+                || s_match_used[pi])
+            continue;
+        p = &prev->cmds[pi];
+        if (p->kind != REC_FFP || p->topo_key != c->topo_key || p->vtx_count != c->vtx_count
+                || p->ib_count != c->ib_count || isnan(rec_mover_dist(curr, p, c)))
+            continue;
+        rec_set_match(prev, curr, c, (int)pi, 1);
+    }
+}
+
+static void rec_match_movers(const RecFrame *prev, RecFrame *curr, size_t ht_cap, int pass)
+{
+    size_t i, n = 0, nc = curr->cmd_count;
+
+    rec_match_rebuild_hash(prev, ht_cap, pass);
+    for (i = 0; i < nc; i++) {
+        const RecCmd *c = &curr->cmds[i];
+        uint64_t key = pass ? c->topo_key : c->exact_key;
+        int pi;
+        if (c->kind != REC_FFP || !c->is_3d || c->color_va != curr->fb_va || c->match_idx >= 0)
+            continue;
+        for (pi = s_match_head[rec_bucket(key, ht_cap - 1u)]; pi >= 0; pi = s_match_next[pi]) {
+            const RecCmd *p = &prev->cmds[pi];
+            float cost;
+            if (s_match_used[pi] || (pass ? p->topo_key : p->exact_key) != key
+                    || p->vtx_count != c->vtx_count || p->ib_count != c->ib_count)
+                continue;
+            cost = rec_mover_dist(curr, p, c);
+            if (isnan(cost))
+                continue;
+            if (p->mv_ok && c->mv_ok && !c->mv_is_identity) {
+                /* parts in one place, told apart by how they are turned */
+                float M[4][4], T[3], q[4], S[3], dot = 0.0f;
+                int k;
+                if (curr->cam_ok)
+                    mat4_mul(curr->cam_dv, p->mv_eff, M);
+                else
+                    memcpy(M, p->mv_eff, sizeof M);
+                if (mv_decompose(M, T, q, S)) {
+                    for (k = 0; k < 4; k++)
+                        dot += q[k] * c->mv_q[k];
+                    cost += 20.0f * (1.0f - fabsf(dot));
+                }
+            }
+            cost += 1e-3f * (float)llabs((long long)pi - (long long)i);
+            if (n == s_pair_cap) {
+                size_t ncap = s_pair_cap ? s_pair_cap * 2 : 4096;
+                RecPair *np = (RecPair *)realloc(s_pairs, ncap * sizeof *np);
+                if (!np)
+                    break;
+                s_pairs = np;
+                s_pair_cap = ncap;
+            }
+            s_pairs[n].cost = cost;
+            s_pairs[n].c = (int)i;
+            s_pairs[n++].p = pi;
+        }
+    }
+    if (n)
+        qsort(s_pairs, n, sizeof *s_pairs, rec_pair_cmp);
+    for (i = 0; i < n; i++) {
+        RecCmd *c = &curr->cmds[s_pairs[i].c];
+        const RecCmd *p = &prev->cmds[s_pairs[i].p];
+        if (c->match_idx >= 0 || s_match_used[s_pairs[i].p])
+            continue;
+        rec_set_match(prev, curr, c, s_pairs[i].p,
+                      pass == 1 || !p->mv_ok || !c->mv_ok || !p->proj_ok || !c->proj_ok);
+    }
+}
+
+/* The cell of a flipbook texture a particle shows: -1 for a whole texture. */
+static int particle_cell(const RecFrame *rf, const RecCmd *c)
+{
+    float u0 = 1e30f, u1 = -1e30f, v0 = 1e30f, v1 = -1e30f;
+    uint32_t i;
+    int cols;
+    for (i = 0; i < c->vtx_count; i++) {
+        const float *t = particle_vtx(rf, c, i) + PARTICLE_TC0 * 4;
+        if (t[0] < u0) u0 = t[0];
+        if (t[0] > u1) u1 = t[0];
+        if (t[1] < v0) v0 = t[1];
+        if (t[1] > v1) v1 = t[1];
+    }
+    if (u1 - u0 > 0.51f || v1 - v0 > 0.51f || u1 - u0 < 0.02f || v1 - v0 < 0.02f)
+        return -1;
+    cols = (int)lrintf(1.0f / (u1 - u0));
+    return (int)lrintf(v0 / (v1 - v0)) * cols + (int)lrintf(u0 / (u1 - u0));
+}
+
+/* Cost of p having become c, 1 at the edge of what is plausible; more: not it. */
+static float particle_cost(const RecFrame *curr, const RecCmd *p, const RecCmd *c, int cp, int cc)
+{
+    float pred[3], size = p->size > c->size ? p->size : c->size, gate, cost, r;
+
+    rec_predict(curr, p, 1, pred);
+    gate = 4.0f + 0.75f * size;
+    if (p->has_vel)
+        gate += 0.5f * sqrtf(p->vel[0]*p->vel[0] + p->vel[1]*p->vel[1] + p->vel[2]*p->vel[2]);
+    else
+        gate *= 2.0f;
+    cost = dist3(pred, c->centroid_eye) / gate;
+    if (!(cost <= 1.0f))
+        return 10.0f;
+    r = (p->size + 0.01f) / (c->size + 0.01f);
+    if (r < 1.0f) r = 1.0f / r;
+    if (r > 3.0f)
+        return 10.0f;
+    cost += 0.3f * (r - 1.0f);
+    /* The flipbook plays on: the same cell or the next. */
+    if (cp >= 0 && cc >= 0 && cc != cp && cc != cp + 1)
+        cost += 0.5f;
+    return cost;
+}
+
+/* Match particles. An emitter draws its particles in a fixed order, dropping
+ * the dead and adding the new at an end, so each texture's are lined up as two
+ * sequences, keeping the order (the cheapest alignment, by dynamic
+ * programming): nearest-first would pair a steady stream with its neighbours
+ * and have it crawl, stand still or run backwards. */
+static void rec_match_particles(const RecFrame *prev, RecFrame *curr)
+{
+    static float   s_row[2][PARTICLE_MAX + 1];
+    static uint8_t s_step[(PARTICLE_MAX + 1) * (PARTICLE_MAX + 1)];
+    static int     pl[PARTICLE_MAX], cl[PARTICLE_MAX], pcell[PARTICLE_MAX], ccell[PARTICLE_MAX];
+    const float skip = 0.6f;
+    size_t i, k;
+
+    for (i = 0; i < curr->cmd_count; i++)
+        curr->cmds[i].grouped = 0;
+    for (i = 0; i < curr->cmd_count; i++) {
+        const RecCmd *g = &curr->cmds[i];
+        int n = 0, m = 0, a, b;
+
+        if (!g->particle || g->grouped || g->color_va != curr->fb_va)
+            continue;
+#define SAME_EMITTER(x) ((x)->particle && (x)->ds.v2[0] == g->ds.v2[0] && (x)->ds.pipe == g->ds.pipe \
+                         && (x)->vtx_count == g->vtx_count)
+        for (k = i; k < curr->cmd_count; k++) {
+            RecCmd *c = &curr->cmds[k];
+            if (k > i ? !SAME_EMITTER(c) || c->grouped || c->color_va != curr->fb_va : 0)
+                continue;
+            c->grouped = 1;
+            if (m < PARTICLE_MAX) {
+                ccell[m] = particle_cell(curr, c);
+                cl[m++] = (int)k;
+            }
+        }
+        for (k = 0; k < prev->cmd_count; k++) {
+            const RecCmd *p = &prev->cmds[k];
+            if (n < PARTICLE_MAX && SAME_EMITTER(p) && p->color_va == prev->fb_va) {
+                pcell[n] = particle_cell(prev, p);
+                pl[n++] = (int)k;
+            }
+        }
+#undef SAME_EMITTER
+        if (!n)
+            continue;
+        for (b = 0; b <= m; b++) {
+            s_row[0][b] = skip * (float)b;
+            s_step[b] = 2;
+        }
+        for (a = 1; a <= n; a++) {
+            float *was = s_row[(a - 1) & 1], *now = s_row[a & 1];
+            uint8_t *st = &s_step[(size_t)a * (PARTICLE_MAX + 1)];
+            now[0] = skip * (float)a;
+            st[0] = 1;
+            for (b = 1; b <= m; b++) {
+                float both = was[b - 1] + particle_cost(curr, &prev->cmds[pl[a - 1]],
+                                                        &curr->cmds[cl[b - 1]],
+                                                        pcell[a - 1], ccell[b - 1]);
+                float died = was[b] + skip, born = now[b - 1] + skip;
+                if (both <= died && both <= born) { now[b] = both; st[b] = 0; }
+                else if (died <= born)            { now[b] = died; st[b] = 1; }
+                else                              { now[b] = born; st[b] = 2; }
+            }
+        }
+        for (a = n, b = m; a > 0 || b > 0;) {
+            uint8_t s = s_step[(size_t)a * (PARTICLE_MAX + 1) + (size_t)b];
+            if (s == 0) {
+                a--; b--;
+                rec_set_match(prev, curr, &curr->cmds[cl[b]], pl[a], 1);
+            } else if (s == 1) {
+                a--;
+            } else {
+                b--;
+            }
+        }
+    }
+}
+
+#define SHAPE_MAX_VERTS 64
+
+/* Puts c's corners and p's (carried by the camera's move) in eye space, finds
+ * for each of c's corners the nearest of p's, and returns how far that is on
+ * average. Nearest, not the same index: a shape that looks the same turned 90
+ * or 180 degrees comes back with its corners in another order. */
+static float rec_shape_near(const RecFrame *prev, const RecFrame *curr, const RecCmd *p, const RecCmd *c,
+                            float pe[][3], float ce[][3], uint8_t *nearest)
+{
+    const Nv2aFfpVertex *vp = (const Nv2aFfpVertex *)(prev->vb_data + p->vb_off);
+    const Nv2aFfpVertex *vc = (const Nv2aFfpVertex *)(curr->vb_data + c->vb_off);
+    float M[4][4], sum = 0.0f;
+    uint32_t i, j;
+
+    mat4_mul(curr->cam_dv, p->mv_eff, M);
+    for (i = 0; i < c->vtx_count; i++) {
+        mat4_transform_pt(M, vp[i].pos, pe[i]);
+        mat4_transform_pt(c->mv_eff, vc[i].pos, ce[i]);
+    }
+    for (i = 0; i < c->vtx_count; i++) {
+        float best = dist3(ce[i], pe[0]), d;
+        nearest[i] = 0;
+        for (j = 1; j < c->vtx_count; j++) {
+            d = dist3(ce[i], pe[j]);
+            if (d < best) { best = d; nearest[i] = (uint8_t)j; }
+        }
+        sum += best;
+    }
+    return sum / (float)c->vtx_count;
+}
+
+/* Effects that spin. A laser fence's beam is a cross of four arms, each its own
+ * draw, turned about 72 degrees a frame; the cross looks the same every 90, so
+ * what one sees is each arm taking the place of its neighbour, 18 degrees back,
+ * a slow spin. Each arm matched with itself turned 72 degrees forward between
+ * frames (spinning one way, then seeming to jump back), or was cut and stood
+ * still. So an effect that turned far is matched with whichever draw of the
+ * same kind was nearest its shape, and each corner is moved straight from the
+ * nearest of that draw's (interp_record). */
+static void rec_match_shapes(const RecFrame *prev, RecFrame *curr, size_t ht_cap)
+{
+    size_t i, n = 0, nc = curr->cmd_count;
+
+    if (!curr->cam_ok)
+        return;
+    for (i = 0; i < nc; i++) {
+        RecCmd *c = &curr->cmds[i];
+        const RecCmd *p;
+        float M[4][4], T[3], q[4], S[3], dot = 0.0f;
+        int k;
+        if (c->kind != REC_FFP || !c->blend || !c->is_3d || c->match_idx < 0 || !c->mv_ok)
+            continue;
+        p = &prev->cmds[c->match_idx];
+        if (!p->mv_ok)
+            continue;
+        mat4_mul(curr->cam_dv_inv, c->mv_eff, M);
+        if (!mv_decompose(M, T, q, S))
+            continue;
+        for (k = 0; k < 4; k++)
+            dot += q[k] * p->mv_q[k];
+        if (fabsf(dot) < 0.924f) {          /* turned more than 45 degrees */
+            s_match_used[c->match_idx] = 0;
+            c->match_idx = -1;
+            c->match_vlerp = 0;
+            c->has_vel = 0;
+        }
+    }
+    rec_match_rebuild_hash(prev, ht_cap, 1);
+    for (i = 0; i < nc; i++) {
+        const RecCmd *c = &curr->cmds[i];
+        const Nv2aFfpVertex *v;
+        float gate = 0.0f, d;
+        uint32_t k;
+        int pi;
+        if (c->kind != REC_FFP || !c->blend || !c->is_3d || c->match_idx >= 0 || !c->mv_ok
+                || c->color_va != curr->fb_va || !c->vtx_count || c->vtx_count > SHAPE_MAX_VERTS)
+            continue;
+        v = (const Nv2aFfpVertex *)(curr->vb_data + c->vb_off);
+        for (k = 0; k < c->vtx_count; k++) {
+            d = dist3(v[k].pos, c->centroid_local);
+            if (d > gate) gate = d;
+        }
+        gate = 1.0f + 0.25f * gate;
+        for (pi = s_match_head[rec_bucket(c->topo_key, ht_cap - 1u)]; pi >= 0; pi = s_match_next[pi]) {
+            const RecCmd *p = &prev->cmds[pi];
+            float pe[SHAPE_MAX_VERTS][3], ce[SHAPE_MAX_VERTS][3], cost;
+            uint8_t nearest[SHAPE_MAX_VERTS];
+            if (s_match_used[pi] || p->topo_key != c->topo_key || p->vtx_count != c->vtx_count || !p->mv_ok)
+                continue;
+            cost = rec_shape_near(prev, curr, p, c, pe, ce, nearest);
+            if (!(cost <= gate))
+                continue;
+            if (n == s_pair_cap) {
+                size_t ncap = s_pair_cap ? s_pair_cap * 2 : 4096;
+                RecPair *np = (RecPair *)realloc(s_pairs, ncap * sizeof *np);
+                if (!np)
+                    break;
+                s_pairs = np;
+                s_pair_cap = ncap;
+            }
+            s_pairs[n].cost = cost;
+            s_pairs[n].c = (int)i;
+            s_pairs[n++].p = pi;
+        }
+    }
+    if (n)
+        qsort(s_pairs, n, sizeof *s_pairs, rec_pair_cmp);
+    for (i = 0; i < n; i++) {
+        RecCmd *c = &curr->cmds[s_pairs[i].c];
+        if (c->match_idx >= 0 || s_match_used[s_pairs[i].p])
+            continue;
+        s_match_used[s_pairs[i].p] = 1;
+        c->match_idx = s_pairs[i].p;
+        c->match_eye = 1;
+    }
+}
+
+static void rec_match_frames(const RecFrame *prev, RecFrame *curr)
+{
+    size_t np = prev->cmd_count, nc = curr->cmd_count;
+    size_t ht_cap = 16, i;
+    uint32_t cuts = 0, matched = 0, total_3d = 0;
+
+    curr->stat_exact = curr->stat_vlerp = curr->stat_unmatched = curr->stat_2d = curr->stat_cuts = 0;
+    curr->stat_part = curr->stat_part_new = 0;
+    curr->cam_ok = 0;
+    curr->cam_inliers = 0;
+    curr->scene_cut = 0;
+    for (i = 0; i < nc; i++) {
+        curr->cmds[i].match_idx = -1;
+        curr->cmds[i].match_vlerp = 0;
+        curr->cmds[i].has_vel = 0;
+        curr->cmds[i].match_eye = 0;
+    }
+    if (!np || !nc)
+        return;
+
+    while (ht_cap < np * 2u)
+        ht_cap *= 2u;
+    if (ht_cap > s_match_ht_cap) {
+        int *p = (int *)realloc(s_match_head, ht_cap * sizeof *p);
+        if (!p) return;
+        s_match_head = p;
+        s_match_ht_cap = ht_cap;
+    }
+    if (np > s_match_item_cap) {
+        int *nx = (int *)realloc(s_match_next, np * sizeof *nx);
+        uint8_t *us = (uint8_t *)realloc(s_match_used, np * sizeof *us);
+        if (nx) s_match_next = nx;
+        if (us) s_match_used = us;
+        if (!nx || !us)
+            return;
+        s_match_item_cap = np;
+    }
+
+    /* The camera's move, from geometry only one draw in each frame has. */
+    memset(s_match_used, 0, np);
+    rec_match_rebuild_hash(prev, ht_cap, 0);
+    for (i = 0; i < nc; i++) {
+        RecCmd *c = &curr->cmds[i];
+        int pi, found = -1, cnt = 0;
+        if (c->kind != REC_FFP || !c->is_3d || c->color_va != curr->fb_va)
+            continue;
+        for (pi = s_match_head[rec_bucket(c->exact_key, ht_cap - 1u)]; pi >= 0; pi = s_match_next[pi])
+            if (prev->cmds[pi].exact_key == c->exact_key) {
+                found = pi;
+                if (s_match_used[pi] || ++cnt > 1)
+                    break;
+            }
+        if (cnt == 1 && !s_match_used[found]) {
+            s_match_used[found] = 1;
+            c->match_idx = found;
+        }
+    }
+    rec_estimate_camera_delta(prev, curr);
+    if (!curr->cam_ok) {
+        /* Too little that is unique: whatever kept its place in the order. */
+        for (i = 0; i < nc && i < np; i++) {
+            RecCmd *c = &curr->cmds[i];
+            const RecCmd *p = &prev->cmds[i];
+            c->match_idx = c->kind == REC_FFP && p->kind == REC_FFP && c->is_3d
+                           && c->exact_key == p->exact_key ? (int)i : -1;
+        }
+        rec_estimate_camera_delta(prev, curr);
+    }
+    for (i = 0; i < nc; i++)
+        curr->cmds[i].match_idx = -1;
+    if (curr->cam_ok && fabsf(curr->cam_q[0]) < 0.707f) {
+        curr->scene_cut = 1;
+        return;
+    }
+
+    memset(s_match_used, 0, np);
+    rec_match_still(prev, curr, ht_cap);
+    rec_match_movers(prev, curr, ht_cap, 0);
+    rec_match_order(prev, curr);
+    rec_match_movers(prev, curr, ht_cap, 1);
+    rec_match_particles(prev, curr);
+
+    rec_match_shapes(prev, curr, ht_cap);
+
+    /* Cut guards and statistics */
+    for (i = 0; i < nc; i++) {
+        RecCmd *c = &curr->cmds[i];
+        if (c->color_va != curr->fb_va)
+            continue;
+        if (c->particle) {
+            if (c->match_idx >= 0) curr->stat_part++;
+            else                   curr->stat_part_new++;
+            continue;
+        }
+        if (c->kind != REC_FFP)
+            continue;
+        if (!c->is_3d) {
+            curr->stat_2d++;
+            continue;
+        }
+        total_3d++;
+        if (c->match_idx >= 0 && !c->match_eye && rec_pair_cut_guard(curr, &prev->cmds[c->match_idx], c)) {
+            c->match_idx = -1;
+            c->match_vlerp = 0;
+            c->has_vel = 0;
+            cuts++;
+        }
+        if (c->match_idx >= 0) {
+            matched++;
+            if (c->match_vlerp) curr->stat_vlerp++;
+            else                curr->stat_exact++;
+        } else {
+            curr->stat_unmatched++;
+        }
+    }
+    curr->stat_cuts = cuts;
+    if (curr->has_clear != prev->has_clear)
+        curr->scene_cut = 1;
+    else if (total_3d >= 4u && (cuts > matched || matched * 5u < total_3d * 2u))
+        curr->scene_cut = 1;
+}
+
+/* What the replay needs of a frame, worked out once. */
+static void rec_analyze(RecFrame *rf)
+{
+    size_t i;
+    if (rf->analyzed)
+        return;
+    rf->analyzed = 1;
+    for (i = 0; i < rf->cmd_count; i++) {
+        RecCmd *c = &rf->cmds[i];
+        if (c->kind == REC_FFP && c->color_va == rf->fb_va) {
+            rec_analyze_ffp(rf, c);
+            rf->ffp_3d_count += c->is_3d != 0;
+        }
+    }
+    rec_finalize_frame(rf);
+    for (i = 0; i < rf->cmd_count; i++)
+        if (rf->cmds[i].kind == REC_PROG && rf->cmds[i].color_va == rf->fb_va)
+            rec_analyze_particle(rf, &rf->cmds[i]);
+}
+
+static void rec_prepare(RecFrame *prev, RecFrame *curr)
+{
+    rec_analyze(prev);
+    rec_analyze(curr);
+    if (curr->matched)
+        return;
+    curr->matched = 1;
+    if (prev->ffp_3d_count > 0 && curr->ffp_3d_count > 0)
+        rec_match_frames(prev, curr);
+    else
+        curr->scene_cut = 1;
+    interp_dump_draws(curr);
+}
+
+
+static void interp_write_mv(FfpConsts *out, const float mv_t[4][4], int update_mv, int inv_mv_transposed)
+{
+    if (!update_mv)
+        return;
+    memcpy(out->mv, mv_t, sizeof out->mv);
+    {
+        float inv_m[4][4], inv_mt[4][4];
+        if (mat4_invert(mv_t, inv_m)) {
+            if (inv_mv_transposed) {
+                mat4_transpose(inv_m, inv_mt);
+                memcpy(out->inv_mv, inv_mt, sizeof out->inv_mv);
+            } else {
+                memcpy(out->inv_mv, inv_m, sizeof out->inv_mv);
+            }
+        }
+    }
+}
+
+/* Texture coordinates that move less than this in a game frame are a scroll,
+ * and are blended. More is another cell of a flipbook (the smallest seen is an
+ * eighth of the texture), which blended would slide the picture across. */
+#define UV_STEP 0.05f
+
+static void interp_tex_mat(const float a[4][4], const float b[4][4], float t, float out[4][4])
+{
+    float d[4][4];
+    int i, j, turned = 0;
+
+    /* out holds b */
+    for (i = 0; i < 4; i++)
+        for (j = 0; j < 4; j++)
+            d[i][j] = b[i][j] - a[i][j];
+    for (i = 0; i < 2; i++)
+        for (j = 0; j < 2; j++)
+            turned |= fabsf(d[i][j]) > 1e-4f;
+    for (i = 0; i < 2 && !turned; i++)      /* a scroll that started over */
+        for (j = 2; j < 4; j++)
+            d[i][j] -= (float)lrintf(d[i][j]);
+    for (i = 0; i < 4; i++)
+        for (j = 0; j < 4; j++)
+            if (!(fabsf(d[i][j]) < (turned ? 4.0f * UV_STEP : UV_STEP)))
+                return;
+    for (i = 0; i < 4; i++)
+        for (j = 0; j < 4; j++)
+            out[i][j] = b[i][j] - (1.0f - t) * d[i][j];
+}
+
+static void interp_ffp_consts(const RecCmd *p, const RecCmd *c,
+                              const FfpConsts *fp, const FfpConsts *fc_in,
+                              float t, const float V_rel[4][4], const float cam_dv_inv[4][4],
+                              FfpConsts *out)
+{
+    float it = 1.0f - t;
+    uint32_t i, j;
+
+    *out = *fc_in;
+    if (V_rel && cam_dv_inv && p->mv_ok && c->mv_ok && p->proj_ok && c->proj_ok
+            && !p->mv_is_identity && !c->mv_is_identity) {
+        float M1_in_0[4][4], M_t[4][4], mv_t[4][4], P[4][4];
+        float max_diff = 0.0f, T1[3], q1[4], S1[3];
+
+        mat4_mul(cam_dv_inv, c->mv_eff, M1_in_0);
+        for (i = 0; i < 4; i++) {
+            for (j = 0; j < 4; j++) {
+                float d = fabsf(M1_in_0[i][j] - p->mv_eff[i][j]);
+                if (d > max_diff) max_diff = d;
+            }
+        }
+        if (max_diff < 1e-4f) {
+            mat4_mul(V_rel, p->mv_eff, mv_t);
+        } else if (mv_decompose(M1_in_0, T1, q1, S1)) {
+            float T[3], q[4], S[3];
+            for (i = 0; i < 3; i++) {
+                T[i] = it * p->mv_T[i] + t * T1[i];
+                S[i] = it * p->mv_S[i] + t * S1[i];
+            }
+            quat_slerp(p->mv_q, q1, t, q);
+            mv_compose(T, q, S, M_t);
+            mat4_mul(V_rel, M_t, mv_t);
+        } else {
+            for (i = 0; i < 4; i++)
+                for (j = 0; j < 4; j++)
+                    M_t[i][j] = it * p->mv_eff[i][j] + t * M1_in_0[i][j];
+            mat4_mul(V_rel, M_t, mv_t);
+        }
+        for (i = 0; i < 4; i++)
+            for (j = 0; j < 4; j++)
+                P[i][j] = it * p->proj_vp[i][j] + t * c->proj_vp[i][j];
+        mat4_mul(P, mv_t, out->composite);
+        interp_write_mv(out, mv_t, !c->mv_from_composite, c->inv_mv_transposed);
+    } else if (p->mv_ok && c->mv_ok && p->proj_ok && c->proj_ok) {
+        float T[3], q[4], S[3], mv_t[4][4], P[4][4];
+        for (i = 0; i < 3; i++) {
+            T[i] = it * p->mv_T[i] + t * c->mv_T[i];
+            S[i] = it * p->mv_S[i] + t * c->mv_S[i];
+        }
+        quat_slerp(p->mv_q, c->mv_q, t, q);
+        mv_compose(T, q, S, mv_t);
+        for (i = 0; i < 4; i++)
+            for (j = 0; j < 4; j++)
+                P[i][j] = it * p->proj_vp[i][j] + t * c->proj_vp[i][j];
+        mat4_mul(P, mv_t, out->composite);
+        interp_write_mv(out, mv_t, !c->mv_from_composite, c->inv_mv_transposed);
+    } else {
+        for (i = 0; i < 4; i++) {
+            for (j = 0; j < 4; j++) {
+                out->composite[i][j] = it * fp->composite[i][j] + t * fc_in->composite[i][j];
+                if (!c->mv_from_composite) {
+                    out->mv[i][j]     = it * fp->mv[i][j]     + t * fc_in->mv[i][j];
+                    out->inv_mv[i][j] = it * fp->inv_mv[i][j] + t * fc_in->inv_mv[i][j];
+                }
+            }
+        }
+    }
+
+    for (i = 0; i < 4; i++) {
+        out->scene_amb[i] = it * fp->scene_amb[i] + t * fc_in->scene_amb[i];
+        out->mat_emiss[i] = it * fp->mat_emiss[i] + t * fc_in->mat_emiss[i];
+        out->fog_plane[i] = it * fp->fog_plane[i] + t * fc_in->fog_plane[i];
+    }
+    if (fp->pf[0] != 0.0f && fc_in->pf[0] != 0.0f) {
+        out->pf[2] = it * fp->pf[2] + t * fc_in->pf[2];
+        out->pf[3] = it * fp->pf[3] + t * fc_in->pf[3];
+    }
+    for (i = 0; i < 8; i++) {
+        if (((fp->flags[1] >> i) & 1u) == 0u || ((fc_in->flags[1] >> i) & 1u) == 0u)
+            continue;
+        for (j = 0; j < 4; j++) {
+            out->light_amb[i][j] = it * fp->light_amb[i][j] + t * fc_in->light_amb[i][j];
+            out->light_dif[i][j] = it * fp->light_dif[i][j] + t * fc_in->light_dif[i][j];
+            out->light_pos[i][j] = it * fp->light_pos[i][j] + t * fc_in->light_pos[i][j];
+            out->light_att[i][j] = it * fp->light_att[i][j] + t * fc_in->light_att[i][j];
+        }
+    }
+    if ((fp->flags[0] & 0x0F00u) == (fc_in->flags[0] & 0x0F00u) && (fc_in->flags[0] & 0x0F00u)) {
+        for (i = 0; i < 16; i += 4)
+            interp_tex_mat(&fp->tex_mat[i], &fc_in->tex_mat[i], t, &out->tex_mat[i]);
+    }
+}
+
+static void interp_ffp_vertices(const Nv2aFfpVertex *vp, const Nv2aFfpVertex *vc,
+                                Nv2aFfpVertex *vo, uint32_t count, float t)
+{
+    float it = 1.0f - t;
+    uint32_t i, st, j;
+    int uv_ok[4];
+    for (st = 0; st < 4; st++) {
+        uv_ok[st] = 1;
+        for (i = 0; i < count && uv_ok[st]; i++)
+            uv_ok[st] = fabsf(vc[i].tc[st][0] - vp[i].tc[st][0]) < UV_STEP
+                     && fabsf(vc[i].tc[st][1] - vp[i].tc[st][1]) < UV_STEP;
+    }
+    for (i = 0; i < count; i++) {
+        float nx, ny, nz, nlen;
+        vo[i].pos[0] = it * vp[i].pos[0] + t * vc[i].pos[0];
+        vo[i].pos[1] = it * vp[i].pos[1] + t * vc[i].pos[1];
+        vo[i].pos[2] = it * vp[i].pos[2] + t * vc[i].pos[2];
+        vo[i].pos[3] = vc[i].pos[3];
+        nx = it * vp[i].nrm[0] + t * vc[i].nrm[0];
+        ny = it * vp[i].nrm[1] + t * vc[i].nrm[1];
+        nz = it * vp[i].nrm[2] + t * vc[i].nrm[2];
+        nlen = sqrtf(nx*nx + ny*ny + nz*nz);
+        if (nlen > 1e-6f) { nx /= nlen; ny /= nlen; nz /= nlen; }
+        vo[i].nrm[0] = nx; vo[i].nrm[1] = ny; vo[i].nrm[2] = nz;
+        for (j = 0; j < 4; j++) {
+            vo[i].col[j]  = it * vp[i].col[j]  + t * vc[i].col[j];
+            vo[i].spec[j] = it * vp[i].spec[j] + t * vc[i].spec[j];
+        }
+        vo[i].fog_x = it * vp[i].fog_x + t * vc[i].fog_x;
+        for (st = 0; st < 4; st++)
+            for (j = 0; j < 4; j++)
+                vo[i].tc[st][j] = uv_ok[st] ? it * vp[i].tc[st][j] + t * vc[i].tc[st][j]
+                                            : vc[i].tc[st][j];
+    }
+}
+
+
+/* A particle's vertices at t: from where the previous frame had it, if it was
+ * there, and in any case moved with the camera. Its flipbook cell stays this
+ * frame's, for as long as the game shows it. */
+static void interp_particle(const RecFrame *prev, const RecFrame *curr, const RecCmd *c, float t,
+                            int cam, const float V_rel[4][4], const float V_unmatched[4][4],
+                            uint8_t *dst)
+{
+    const RecCmd *p = c->match_idx >= 0 ? &prev->cmds[c->match_idx] : NULL;
+    float P[4][4], e0[3], e1[3], e[3], o[3];
+    uint32_t i, j;
+
+    if (!p && !cam)
+        return;
+    for (i = 0; i < 4; i++)
+        for (j = 0; j < 4; j++)
+            P[i][j] = prev->has_proj_vp ? prev->proj_vp[i][j] + t * (curr->proj_vp[i][j] - prev->proj_vp[i][j])
+                                        : curr->proj_vp[i][j];
+    for (i = 0; i < c->vtx_count; i++) {
+        float *v = (float *)(dst + (size_t)i * c->vtx_stride);
+        if (!particle_unproject(curr->proj_vp, c->ds.k.vp[2], v, e1))
+            continue;
+        if (p) {
+            const float *vp = particle_vtx(prev, p, i);
+            if (!particle_unproject(prev->proj_vp, p->ds.k.vp[2], vp, e0))
+                continue;
+            if (cam) {
+                mat4_transform_pt(curr->cam_dv_inv, e1, e);
+                memcpy(e1, e, sizeof e1);
+            }
+            for (j = 0; j < 3; j++)
+                e1[j] = e0[j] + t * (e1[j] - e0[j]);
+            if (cam)
+                mat4_transform_pt(V_rel, e1, e);
+            else
+                memcpy(e, e1, sizeof e);
+            for (j = 0; j < 4; j++) {
+                float a = vp[PARTICLE_COLOR * 4 + j];
+                v[PARTICLE_COLOR * 4 + j] = a + t * (v[PARTICLE_COLOR * 4 + j] - a);
+            }
+        } else {
+            mat4_transform_pt(V_unmatched, e1, e);
+        }
+        if (particle_project(P, c->ds.k.vp[2], e, o))
+            memcpy(v, o, sizeof o);
+    }
+}
+
+/* How fast what is shown moves, 1 being the game's own speed: for the
+ * diagnostic line. */
+static uint32_t s_speed_n, s_speed_off;
+static double   s_speed_sum;
+
+static void interp_speed(const RecFrame *curr, float t, int64_t now)
+{
+    static double last_pos;
+    static int64_t last_now;
+    double pos = (double)curr->seq + t, speed;
+
+    if (last_now && now > last_now && now - last_now < s_interp_qpc_freq / 10) {
+        speed = (pos - last_pos) * (double)(s_interp_qpc_freq / 30) / (double)(now - last_now);
+        s_speed_n++;
+        s_speed_sum += speed;
+        s_speed_off += speed < 0.75 || speed > 1.25;
+    }
+    last_pos = pos;
+    last_now = now;
+}
+
+/* The two frames to show between now, and how far. Called with the lock held.
+ * 0: none, 1: towards the newest, 2: towards the one before it. */
+static int interp_pick(RecFrame **prev, RecFrame **curr, float *t)
+{
+    struct { int64_t QuadPart; } now;
+    double f;
+    int n = 0;
+
+    if (s_rec_hist[0] < 0 || s_rec_hist[1] < 0)
+        return 0;
+    now.QuadPart = qpc_now();
+    /* The newest came a little early: the pair before it isn't done yet. */
+    if (now.QuadPart < s_rec[s_rec_hist[0]].show_qpc && s_rec_hist[2] >= 0)
+        n = 1;
+    *curr = &s_rec[s_rec_hist[n]];
+    *prev = &s_rec[s_rec_hist[n + 1]];
+    f = (double)(now.QuadPart - (*curr)->show_qpc) / (double)(*curr)->show_ticks;
+    *t = (float)(f < 0.0 ? 0.0 : f > 1.0 ? 1.0 : f);
+    if (interp_diag_on())
+        interp_speed(*curr, *t, now.QuadPart);
+    return n + 1;
+}
+
+static void interp_diag(const RecFrame *curr, float t, double replay_ms, double held_ms)
+{
+    static uint32_t frames, sum[8];
+    static double t_sum, replay, replay_max, held, held_max;
+    double n;
+
+    if (!interp_diag_on())
+        return;
+    frames++;
+    sum[0] += curr->stat_exact;
+    sum[1] += curr->stat_vlerp;
+    sum[2] += curr->stat_unmatched;
+    sum[3] += curr->stat_cuts;
+    sum[4] += curr->stat_part;
+    sum[5] += curr->stat_part_new;
+    sum[6] += curr->cam_ok != 0;
+    t_sum += t;
+    replay += replay_ms;
+    held += held_ms;
+    if (replay_ms > replay_max) replay_max = replay_ms;
+    if (held_ms > held_max) held_max = held_ms;
+    if (frames < 120u)
+        return;
+    n = (double)frames;
+    fprintf(stderr, "[INTERP] %u subframes, each: exact %.1f, vlerp %.1f, unmatched %.1f, cuts %.1f, "
+                    "particles %.1f (%.1f new), cam %u/%u, avg_t %.3f, speed %.2f (%u of %u uneven); replay %.2f ms (max %.1f), "
+                    "lock held %.2f ms (max %.1f), game waited %.1f ms in all (max %.1f)\n",
+            frames, sum[0] / n, sum[1] / n, sum[2] / n, sum[3] / n, sum[4] / n, sum[5] / n,
+            sum[6], frames, t_sum / n, s_speed_n ? s_speed_sum / s_speed_n : 0.0, s_speed_off, s_speed_n, replay / n, replay_max, held / n, held_max,
+            s_diag_wait_ms, s_diag_wait_max);
+    fflush(stderr);
+    frames = 0;
+    memset(sum, 0, sizeof sum);
+    t_sum = replay = replay_max = held = held_max = 0.0;
+    s_diag_wait_ms = s_diag_wait_max = 0.0;
+    s_speed_n = s_speed_off = 0;
+    s_speed_sum = 0.0;
+}
+
+
+/* ---- Replay (the window's thread, under s_lock) ------------------------- */
+
+static int rec_ensure_interp_surfaces(uint32_t w, uint32_t h)
+{
+    if (s_interp_rt.image && s_interp_ds.image && s_interp_w == w && s_interp_h == h)
+        return 1;
+    rec_free_interp_surfaces();
+    if (!img_create(&s_interp_rt, VK_FORMAT_B8G8R8A8_UNORM, w, h, 1, 1,
+                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                    VK_IMAGE_ASPECT_COLOR_BIT)
+            || !img_create(&s_interp_ds, s_depth_fmt, w, h, 1, 1, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                           VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
+        img_destroy(&s_interp_rt);
+        img_destroy(&s_interp_ds);
+        return 0;
+    }
+    s_interp_w = w;
+    s_interp_h = h;
+    return 1;
+}
+
+/* A host-visible buffer for read-backs, of at least `bytes`. The old one
+ * must be finished with. */
+typedef struct { VkBuffer buf; VkDeviceMemory mem; void *map; VkDeviceSize bytes; } HostBuf;
+
+static int host_buf_for(HostBuf *hb, VkDeviceSize bytes, VkBufferUsageFlags usage)
+{
+    VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+    VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    VkMemoryRequirements mr;
+
+    if (bytes <= hb->bytes)
+        return 1;
+    if (hb->map) vkUnmapMemory(s_dev, hb->mem);
+    if (hb->buf) vkDestroyBuffer(s_dev, hb->buf, NULL);
+    if (hb->mem) vkFreeMemory(s_dev, hb->mem, NULL);
+    memset(hb, 0, sizeof *hb);
+    bi.size = bytes;
+    bi.usage = usage;
+    if (!vk_ok(vkCreateBuffer(s_dev, &bi, NULL, &hb->buf), "vkCreateBuffer (frame)"))
+        return 0;
+    vkGetBufferMemoryRequirements(s_dev, hb->buf, &mr);
+    ai.allocationSize = mr.size;
+    ai.memoryTypeIndex = mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+                                                    | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+                                                    | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    if (ai.memoryTypeIndex == UINT32_MAX)
+        ai.memoryTypeIndex = mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+                                                        | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (!vk_ok(vkAllocateMemory(s_dev, &ai, NULL, &hb->mem), "vkAllocateMemory (frame)")
+            || !vk_ok(vkBindBufferMemory(s_dev, hb->buf, hb->mem, 0), "vkBindBufferMemory")
+            || !vk_ok(vkMapMemory(s_dev, hb->mem, 0, VK_WHOLE_SIZE, 0, &hb->map), "vkMapMemory"))
+        return 0;
+    hb->bytes = bytes;
+    return 1;
+}
+
+static int host_buf(HostBuf *hb, VkDeviceSize bytes)
+{
+    return host_buf_for(hb, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+}
+
+/* Record the copy of an image of the drawing size into hb, on cmd. */
+static void copy_to_host_on(VkCommandBuffer cmd, Img *im, uint32_t w, uint32_t h, const HostBuf *hb)
+{
+    VkBufferImageCopy c;
+    to_layout_on(cmd, im, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    memset(&c, 0, sizeof c);
+    c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    c.imageSubresource.layerCount = 1;
+    c.imageExtent.width = w;
+    c.imageExtent.height = h;
+    c.imageExtent.depth = 1;
+    vkCmdCopyImageToBuffer(cmd, im->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, hb->buf, 1, &c);
+}
+
+static void copy_to_host(Img *im, uint32_t w, uint32_t h, const HostBuf *hb)
+{
+    end_rendering();
+    cmd_begin();
+    copy_to_host_on(s_cmd, im, w, h, hb);
+}
+
+/* w x h pixels of a finished read-back into *buf as 0xAARRGGBB. */
+static int host_pixels(const HostBuf *hb, uint32_t w, uint32_t h, uint32_t bpp,
+                       uint32_t **buf, uint32_t *cap, uint32_t *out_w, uint32_t *out_h)
+{
+    uint32_t need = w * h, n;
     if (!*buf || *cap < need) {
         uint32_t *p = (uint32_t *)realloc(*buf, (size_t)need * sizeof(uint32_t));
         if (!p)
@@ -2828,21 +5144,10 @@ static int vk_present_frame(uint32_t fb_va, uint32_t pitch, uint32_t **buf, uint
         *buf = p;
         *cap = need;
     }
-    end_rendering();
-    cmd_begin();
-    to_layout(&r->im, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    memset(&c, 0, sizeof c);
-    c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    c.imageSubresource.layerCount = 1;
-    c.imageExtent.width = r->tw;
-    c.imageExtent.height = r->th;
-    c.imageExtent.depth = 1;
-    vkCmdCopyImageToBuffer(s_cmd, r->im.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s_pres_buf, 1, &c);
-    cmd_finish();
-    if (r->bpp == 4) {
-        memcpy(*buf, s_pres_map, (size_t)need * 4);     /* B8G8R8A8: 0xAARRGGBB */
+    if (bpp == 4) {
+        memcpy(*buf, hb->map, (size_t)need * 4);        /* B8G8R8A8: 0xAARRGGBB */
     } else {
-        const uint16_t *p = (const uint16_t *)s_pres_map;
+        const uint16_t *p = (const uint16_t *)hb->map;
         for (n = 0; n < need; n++) {
             uint16_t v = p[n];
             (*buf)[n] = (((uint32_t)((v >> 11) & 0x1F) * 255u / 31u) << 16)
@@ -2850,20 +5155,508 @@ static int vk_present_frame(uint32_t fb_va, uint32_t pitch, uint32_t **buf, uint
                       | ((uint32_t)(v & 0x1F) * 255u / 31u);
         }
     }
-    *out_w = r->tw;
-    *out_h = r->th;
+    *out_w = w;
+    *out_h = h;
     return 1;
 }
 
+static HostBuf s_pres, s_ihost;     /* the flip's large frame; an in-between frame */
+
+/* An image of the drawing size read back whole, waiting for it. */
+static int read_back(Img *im, uint32_t w, uint32_t h, uint32_t bpp,
+                     uint32_t **buf, uint32_t *cap, uint32_t *out_w, uint32_t *out_h)
+{
+    if ((VkDeviceSize)w * h * bpp > s_pres.bytes) {
+        cmd_finish();           /* the old one may be in use */
+        if (!host_buf(&s_pres, (VkDeviceSize)w * h * bpp))
+            return 0;
+    }
+    copy_to_host(im, w, h, &s_pres);
+    cmd_finish();
+    return host_pixels(&s_pres, w, h, bpp, buf, cap, out_w, out_h);
+}
+
+/* ---- The window's lane: its own command buffer, ring and descriptor sets,
+ * so that recording an in-between frame doesn't hold s_vk_lock. Only the
+ * window's thread uses these, one frame at a time (it waits for each). */
+static VkCommandPool    s_ipool;
+static VkCommandBuffer  s_icmd;
+static VkDescriptorPool s_idpool;
+static uint32_t         s_idpool_sets;
+static HostBuf          s_iring;
+static VkDeviceSize     s_iring_pos;
+static VkPipeline       s_ilast_pipe;
+static int              s_irendering;
+
+static int lane_up(uint32_t sets, VkDeviceSize ring_bytes)
+{
+    if (!s_ipool) {
+        VkCommandPoolCreateInfo pi = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
+        VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+        pi.queueFamilyIndex = s_qfam;
+        if (!vk_ok(vkCreateCommandPool(s_dev, &pi, NULL, &s_ipool), "vkCreateCommandPool (interp)"))
+            return 0;
+        ai.commandPool = s_ipool;
+        ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        ai.commandBufferCount = 1;
+        if (!vk_ok(vkAllocateCommandBuffers(s_dev, &ai, &s_icmd), "vkAllocateCommandBuffers (interp)"))
+            return 0;
+    }
+    if (sets > s_idpool_sets) {
+        VkDescriptorPoolSize ps[3];
+        VkDescriptorPoolCreateInfo dpi = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+        if (s_idpool)
+            vkDestroyDescriptorPool(s_dev, s_idpool, NULL);
+        s_idpool = VK_NULL_HANDLE;
+        s_idpool_sets = 0;
+        sets = sets * 2 > 4096 ? sets * 2 : 4096;
+        ps[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; ps[0].descriptorCount = 3 * sets;
+        ps[1].type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;  ps[1].descriptorCount = 8 * sets;
+        ps[2].type = VK_DESCRIPTOR_TYPE_SAMPLER;        ps[2].descriptorCount = 4 * sets;
+        dpi.maxSets = sets;
+        dpi.poolSizeCount = 3;
+        dpi.pPoolSizes = ps;
+        if (!vk_ok(vkCreateDescriptorPool(s_dev, &dpi, NULL, &s_idpool), "vkCreateDescriptorPool (interp)"))
+            return 0;
+        s_idpool_sets = sets;
+    }
+    if (!host_buf_for(&s_iring, ring_bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
+                                            | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT))
+        return 0;
+    vkResetDescriptorPool(s_dev, s_idpool, 0);
+    vkResetCommandPool(s_dev, s_ipool, 0);
+    s_iring_pos = 0;
+    s_ilast_pipe = VK_NULL_HANDLE;
+    s_irendering = 0;
+    return 1;
+}
+
+static VkDeviceSize lane_put(const void *src, VkDeviceSize bytes, VkDeviceSize align)
+{
+    VkDeviceSize off = (s_iring_pos + align - 1) / align * align;
+    if (src)
+        memcpy((uint8_t *)s_iring.map + off, src, (size_t)bytes);
+    s_iring_pos = off + bytes;
+    return off;
+}
+
+static void lane_end_rendering(void)
+{
+    if (s_irendering)
+        vkCmdEndRendering(s_icmd);
+    s_irendering = 0;
+}
+
+/* The replay's pass over s_interp_rt, with its depth buffer or without (as
+ * the draw's pipeline was made). Its depth starts out far each replay. */
+static void interp_begin(int zeta)
+{
+    VkRenderingAttachmentInfo ca = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+    VkRenderingAttachmentInfo da = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+    VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
+
+    if (s_irendering && s_ipass == zeta + 1)
+        return;
+    lane_end_rendering();
+    to_layout_on(s_icmd, &s_interp_rt, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    ca.imageView = s_interp_rt.view;
+    ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    ri.renderArea.extent.width = s_interp_w;
+    ri.renderArea.extent.height = s_interp_h;
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &ca;
+    if (zeta) {
+        to_layout_on(s_icmd, &s_interp_ds, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        da.imageView = s_interp_ds.view;
+        da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        da.loadOp = s_ipass_fresh ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        da.clearValue.depthStencil.depth = 1.0f;
+        s_ipass_fresh = 0;
+        ri.pDepthAttachment = &da;
+        ri.pStencilAttachment = &da;
+    }
+    vkCmdBeginRendering(s_icmd, &ri);
+    s_irendering = 1;
+    s_ipass = zeta + 1;
+}
+
+/* Record prev -> curr at t into s_interp_rt and its read-back into s_ihost,
+ * on the lane (D3D11's interp_record). prev and curr are pinned. */
+static int interp_replay(const RecFrame *prev, const RecFrame *curr, float t)
+{
+    static FfpConsts fc_buf;
+    VkCommandBufferBeginInfo cbi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    float V_rel[4][4], V_unmatched[4][4];
+    const VkDeviceSize per_draw = 3 * s_ubo_align + sizeof(Consts) + sizeof(FullConsts) + sizeof(FfpConsts)
+                                + sizeof(ProgConsts);
+    VkDeviceSize vbase, ibase;
+    uint8_t *vtx;
+    int cam = 0;
+    size_t i;
+
+    if (!lane_up((uint32_t)curr->cmd_count + 16, curr->vb_used + curr->ib_used * 4u
+                 + curr->cmd_count * per_draw + 65536)
+            || !host_buf(&s_ihost, (VkDeviceSize)curr->tw * curr->th * 4))
+        return 0;
+    if (curr->cam_ok) {
+        static const float q_ident[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
+        static const float ones[3] = { 1.0f, 1.0f, 1.0f };
+        float C_T[3], C_q[4], C_t[4][4];
+        int k;
+        for (k = 0; k < 3; k++)
+            C_T[k] = t * curr->cam_T[k];
+        quat_slerp(q_ident, curr->cam_q, t, C_q);
+        mv_compose(C_T, C_q, ones, C_t);
+        if (mat4_invert(C_t, V_rel)) {
+            mat4_mul(V_rel, curr->cam_dv_inv, V_unmatched);
+            cam = 1;
+        }
+    }
+
+    /* Every vertex and index of the frame in one go, at the offsets they were
+     * recorded at, the moving ones already moved. */
+    vbase = lane_put(curr->vb_data, curr->vb_used, 16);
+    ibase = lane_put(curr->ib_data, curr->ib_used * 4u, 16);
+    vtx = (uint8_t *)s_iring.map + vbase;
+    for (i = 0; i < curr->cmd_count; i++) {
+        const RecCmd *c = &curr->cmds[i];
+        if (c->color_va != curr->fb_va || c->pitch != curr->pitch)
+            continue;
+        if (c->particle) {
+            interp_particle(prev, curr, c, t, cam, V_rel, V_unmatched, vtx + c->vb_off);
+        } else if (c->kind == REC_FFP && c->match_eye && cam) {
+            Nv2aFfpVertex *vo = (Nv2aFfpVertex *)(vtx + c->vb_off);
+            float pe[SHAPE_MAX_VERTS][3], ce[SHAPE_MAX_VERTS][3], inv[4][4], e[3];
+            uint8_t nearest[SHAPE_MAX_VERTS];
+            uint32_t k, j;
+            rec_shape_near(prev, curr, &prev->cmds[c->match_idx], c, pe, ce, nearest);
+            if (mat4_invert(c->mv_eff, inv)) {
+                for (k = 0; k < c->vtx_count; k++) {
+                    for (j = 0; j < 3; j++)
+                        e[j] = ce[k][j] + (1.0f - t) * (pe[nearest[k]][j] - ce[k][j]);
+                    mat4_transform_pt(inv, e, vo[k].pos);
+                }
+            }
+        } else if (c->kind == REC_FFP && c->match_idx >= 0 && c->match_vlerp) {
+            const RecCmd *p = &prev->cmds[c->match_idx];
+            if (p->vb_bytes == c->vb_bytes)
+                interp_ffp_vertices((const Nv2aFfpVertex *)(prev->vb_data + p->vb_off),
+                                    (const Nv2aFfpVertex *)(curr->vb_data + c->vb_off),
+                                    (Nv2aFfpVertex *)(vtx + c->vb_off), c->vtx_count, t);
+        }
+    }
+
+    cbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(s_icmd, &cbi);
+    s_ipass = 0;
+    s_ipass_fresh = 1;
+    for (i = 0; i < curr->cmd_count; i++) {
+        const RecCmd *c = &curr->cmds[i];
+        const void *vsc = NULL;
+        VkDeviceSize coff, foff = 0, poff = 0;
+        int zeta, indexed;
+
+        if (c->color_va != curr->fb_va || c->pitch != curr->pitch)
+            continue;
+        zeta = c->has_zeta ? 1 : 0;
+        if (c->kind == REC_CLEAR) {
+            VkClearAttachment ca[2];
+            VkClearRect cr;
+            uint32_t n = 0;
+            interp_begin(zeta);
+            memset(ca, 0, sizeof ca);
+            if (c->clear_flags & 0xF0u) {
+                ca[n].aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+                memcpy(ca[n].clearValue.color.float32, c->clear_color, 16);
+                n++;
+            }
+            if ((c->clear_flags & 3u) && zeta) {
+                ca[n].aspectMask = ((c->clear_flags & 1u) ? VK_IMAGE_ASPECT_DEPTH_BIT : 0)
+                                 | ((c->clear_flags & 2u) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
+                ca[n].clearValue.depthStencil.depth = c->clear_depth;
+                ca[n].clearValue.depthStencil.stencil = c->clear_stencil;
+                n++;
+            }
+            if (n) {
+                memset(&cr, 0, sizeof cr);
+                cr.rect.extent.width = s_interp_w;
+                cr.rect.extent.height = s_interp_h;
+                cr.layerCount = 1;
+                vkCmdClearAttachments(s_icmd, n, ca, 1, &cr);
+            }
+            continue;
+        }
+        if (c->kind == REC_SIMPLE || c->kind == REC_FULL) {
+            if (!c->vtx_count)
+                continue;
+        } else if (c->kind == REC_PROG) {
+            if (!c->ib_count)
+                continue;
+            vsc = &curr->prog_data[c->prog_idx];
+        } else {
+            const FfpConsts *fc_curr = &curr->ffp_data[c->ffp_idx];
+            if (!c->ib_count)
+                continue;
+            vsc = fc_curr;
+            if (c->match_idx >= 0 && !c->match_eye) {
+                const RecCmd *p = &prev->cmds[c->match_idx];
+                interp_ffp_consts(p, c, &prev->ffp_data[p->ffp_idx], fc_curr, t,
+                                  cam ? V_rel : NULL, cam ? curr->cam_dv_inv : NULL, &fc_buf);
+                vsc = &fc_buf;
+            } else if (c->is_3d && cam && c->mv_ok && c->proj_ok && !c->mv_is_identity) {
+                float mv_t[4][4];
+                fc_buf = *fc_curr;
+                mat4_mul(V_unmatched, c->mv_eff, mv_t);
+                mat4_mul(c->proj_vp, mv_t, fc_buf.composite);
+                interp_write_mv(&fc_buf, mv_t, !c->mv_from_composite, c->inv_mv_transposed);
+                vsc = &fc_buf;
+            }
+        }
+        indexed = c->kind == REC_PROG || c->kind == REC_FFP;
+        interp_begin(zeta);
+        coff = lane_put(&c->ds.k, sizeof c->ds.k, s_ubo_align);
+        if (c->ds.combiner)
+            foff = lane_put(&c->ds.f, sizeof c->ds.f, s_ubo_align);
+        if (c->ds.vsc_bytes)
+            poff = lane_put(vsc, c->ds.vsc_bytes, s_ubo_align);
+        if (!issue_draw(s_icmd, &s_ilast_pipe, s_idpool, s_iring.buf, &c->ds, c->vb_bytes != 0,
+                        vbase + c->vb_off, indexed, ibase + c->ib_off * 4u, coff, foff, poff,
+                        indexed ? c->ib_count : c->vtx_count, s_interp_w, s_interp_h))
+            break;
+    }
+    lane_end_rendering();
+    s_ipass = 0;
+    copy_to_host_on(s_icmd, &s_interp_rt, curr->tw, curr->th, &s_ihost);
+    return vk_ok(vkEndCommandBuffer(s_icmd), "vkEndCommandBuffer (interp)");
+}
+
+/* The shown frame's recording, committed with when to show it (D3D11's, in
+ * be_present_shared_locked). */
+static void rec_commit(const Surf *r, uint32_t fb_va, uint32_t pitch)
+{
+    RecFrame *rf;
+    int64_t now, nominal, dt, ideal;
+
+    if (!guest_frame_get_interp() || s_rec_committed || s_rec_build < 0 || r->bpp != 4)
+        return;
+    rf = &s_rec[s_rec_build];
+    nominal = s_interp_qpc_freq / 30;
+    now = qpc_now();
+    dt = now - s_interp_flip_qpc;
+    if (!s_interp_flip_qpc || dt > s_interp_qpc_freq / 2) {
+        /* Long gap (pause / movie / loading): drop stale history */
+        s_rec_hist[0] = s_rec_hist[1] = s_rec_hist[2] = -1;
+        s_interp_dt_ticks = nominal;
+    } else if (dt >= s_interp_qpc_freq / 120) {
+        s_interp_dt_ticks = (s_interp_dt_ticks * 3 + dt) / 4;
+    }
+    s_interp_flip_qpc = now;
+    rf->seq = s_rec_seq++;
+    rf->fb_va = fb_va;
+    rf->pitch = pitch;
+    rf->tw = r->tw;
+    rf->th = r->th;
+    rf->w = r->w;
+    rf->h = r->h;
+    rf->fx = r->fx;
+    rf->fy = r->fy;
+
+    /* When to start moving to this frame. A frame is done a few ms sooner
+     * or later each time, by how much there was to draw; shown from that
+     * moment, motion sped up and slowed down with it. So each starts where
+     * the one before ends, drawn slowly towards a little after the frames
+     * come; one later than that starts at once. */
+    rf->show_ticks = s_interp_dt_ticks > nominal ? s_interp_dt_ticks : nominal;
+    rf->show_qpc = now;
+    if (s_rec_hist[0] >= 0) {
+        ideal = s_rec[s_rec_hist[0]].show_qpc + s_rec[s_rec_hist[0]].show_ticks;
+        ideal += (now + nominal / 8 - ideal) / 8;
+        if (ideal > now)
+            rf->show_qpc = ideal < now + nominal ? ideal : now + nominal;
+    }
+    s_rec_hist[2] = s_rec_hist[1];
+    s_rec_hist[1] = s_rec_hist[0];
+    s_rec_hist[0] = s_rec_build;
+    s_rec_committed = 1;
+    rec_pick_build();
+}
+
+/* After the flip: the next frame records afresh (D3D11's be_after_flip). */
+static void rec_after_flip(void)
+{
+    late_age(0);
+    if (s_rec_build < 0)
+        rec_pick_build();
+    else if (!s_rec_committed)
+        rec_reset(&s_rec[s_rec_build]);
+    s_rec_committed = 0;
+    if (!guest_frame_get_interp() && (s_rec_hist[0] >= 0 || s_interp_rt.image)) {
+        rec_clear_history();
+        rec_free_interp_surfaces();
+        late_age(1);
+    }
+}
+
+/* An in-between frame for the window, as pixels: 0 to show the newest frame
+ * (none yet, a cut, or the newest is due). s_vk_lock is held only to pick
+ * and pin the two frames, and to submit. */
+static int vk_render_interp(uint32_t **buf, uint32_t *cap, uint32_t *out_w, uint32_t *out_h)
+{
+    RecFrame *prev = NULL, *curr = NULL;
+    float t = 1.0f;
+    double t0, t1, held;
+    int age = 0, ok = 0;
+
+    t0 = now_ms();
+    vk_lock();
+    if (s_state > 0 && guest_frame_get_interp()) {
+        age = interp_pick(&prev, &curr, &t);
+        if (age && (prev->tw != curr->tw || prev->th != curr->th || (age == 1 && t >= 0.999f)
+                    || prev->broken || curr->broken || !rec_ensure_interp_surfaces(curr->tw, curr->th)))
+            age = 0;
+        if (age) {
+            prev->pins++;
+            curr->pins++;
+            s_interp_busy = 1;
+        }
+    }
+    vk_unlock();
+    held = now_ms() - t0;
+    if (!age)
+        return 0;
+
+    rec_prepare(prev, curr);
+    ok = !curr->scene_cut && interp_replay(prev, curr, t);
+    t1 = now_ms();
+    if (ok)
+        interp_diag(curr, t, t1 - t0, held);    /* while it is pinned */
+
+    vk_lock();
+    if (ok) {
+        VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+        if (!s_ifence) {
+            VkFenceCreateInfo fi = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+            ok = vk_ok(vkCreateFence(s_dev, &fi, NULL, &s_ifence), "vkCreateFence");
+        }
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &s_icmd;
+        ok = ok && vk_ok(vkQueueSubmit(s_iqueue, 1, &si, s_ifence), "vkQueueSubmit (interp)");
+        s_ifence_busy = ok;
+    }
+    prev->pins--;
+    curr->pins--;
+    s_interp_busy = 0;
+    if (s_interp_drop) {
+        s_interp_drop = 0;
+        rec_free_interp_surfaces();
+    }
+    vk_unlock();
+    if (!ok)
+        return 0;
+    vkWaitForFences(s_dev, 1, &s_ifence, VK_TRUE, UINT64_MAX);
+    vk_lock();                  /* the game may be waiting for it too (cmd_finish) */
+    vkResetFences(s_dev, 1, &s_ifence);
+    s_ifence_busy = 0;
+    vk_unlock();
+    return host_pixels(&s_ihost, curr->tw, curr->th, 4, buf, cap, out_w, out_h);
+}
+
+/* The window's frame at the drawing size, as D3D11's be_present_frame: the
+ * flip's surface read back whole (called after present_sync, on the same
+ * thread), or 0 to have guest_frame.c take guest memory's. Its recording is
+ * committed here too, as D3D11 does at its shared present. */
+static int vk_present_frame_locked(uint32_t fb_va, uint32_t pitch, uint32_t **buf, uint32_t *cap,
+                                   uint32_t *out_w, uint32_t *out_h)
+{
+    Surf *r = NULL;
+    uint32_t i;
+
+    if (s_state <= 0)
+        return 0;
+    for (i = 0; i < SURFS; i++) {
+        Surf *o = &s_surf[i];
+        if (o->im.image && !o->swz && o->va == fb_va && o->pitch == pitch
+                && o->frame + 1 == s_frame && !o->stale) {
+            r = o;
+            break;
+        }
+    }
+    if (!r)
+        return 0;
+    rec_commit(r, fb_va, pitch);
+    if (!r->big)
+        return 0;
+    return read_back(&r->im, r->tw, r->th, r->bpp, buf, cap, out_w, out_h);
+}
+
+static int vk_present_frame(uint32_t fb_va, uint32_t pitch, uint32_t **buf, uint32_t *cap,
+                            uint32_t *out_w, uint32_t *out_h)
+{
+    int ok;
+    vk_lock_game();
+    ok = vk_present_frame_locked(fb_va, pitch, buf, cap, out_w, out_h);
+    vk_unlock();
+    return ok;
+}
+
+/* The entry points, under s_vk_lock. */
+static void vk_clear_entry(const Nv2aSurface *s, const Nv2aRenderState *rs,
+                           uint32_t flags, uint32_t argb, uint32_t zstencil)
+{
+    vk_lock_game();
+    vk_clear(s, rs, flags, argb, zstencil);
+    vk_unlock();
+}
+
+static void vk_draw_entry(const Nv2aSurface *s, const Nv2aBatch *b)
+{
+    vk_lock_game();
+    vk_draw(s, b);
+    vk_unlock();
+}
+
+static void vk_flip_entry(void)
+{
+    vk_lock_game();
+    vk_flip();
+    vk_unlock();
+}
+
+static void vk_sync_entry(void)
+{
+    vk_lock_game();
+    vk_sync();
+    vk_unlock();
+}
+
+static void vk_cpu_access_entry(uint32_t va, uint32_t bytes, int written)
+{
+    vk_lock_game();
+    vk_cpu_access(va, bytes, written);
+    vk_unlock();
+}
+
+static void vk_present_sync_entry(void)
+{
+    vk_lock_game();
+    vk_present_sync();
+    vk_unlock();
+}
+
 static Nv2aBackend s_backend = {
-    vk_clear, vk_draw, vk_flip, vk_sync, NV2A_BACKEND_CAP_PROGRAM | NV2A_BACKEND_CAP_FFP,
-    vk_cpu_access
+    vk_clear_entry, vk_draw_entry, vk_flip_entry, vk_sync_entry, NV2A_BACKEND_CAP_PROGRAM | NV2A_BACKEND_CAP_FFP,
+    vk_cpu_access_entry
 };
 
 void pso_vk_backend_register(void)
 {
-    nv2a_backend_register_with_present_sync(&s_backend, vk_present_sync);
+    nv2a_backend_register_with_present_sync(&s_backend, vk_present_sync_entry);
     guest_frame_set_provider(vk_present_frame);
+    guest_frame_set_interp_pixels(vk_render_interp);
     scale_xy(&s_fx, &s_fy);
     fprintf(stderr, "[VK] Vulkan back end registered (step 3: vertex work on the GPU)\n");
 }

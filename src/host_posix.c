@@ -10,7 +10,9 @@
  * from pso.ini (frontend/settings.c), which the environment overrides.
  */
 
+#define _GNU_SOURCE 1             /* sched_setaffinity, CPU_SET */
 #include <SDL.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -247,6 +249,51 @@ static int game_saving(void)
     return t && now_ms() - t < SAVE_QUIET_MS;
 }
 
+/* The window's thread (and the ones it makes later: sound, the driver's)
+ * off the core the guest threads are pinned to (RECOMP_GUEST_CPUS=<n>) and
+ * its SMT siblings: in-between frames are a lot of work for it, and sharing
+ * the guest's core made the game miss frames (pass 53). Called once the
+ * game's thread is made, which keeps every core to pin itself to. */
+static void keep_off_guest_core(void)
+{
+    const char *mode = getenv("RECOMP_GUEST_CPUS");
+    char path[96], list[64];
+    cpu_set_t set;
+    FILE *f;
+    long n;
+    int a, b, i;
+    const char *p;
+
+    if (!mode || *mode < '0' || *mode > '9')
+        return;
+    n = strtol(mode, NULL, 10);
+    if (n < 0 || n >= CPU_SETSIZE || sched_getaffinity(0, sizeof set, &set) != 0)
+        return;
+    snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%ld/topology/thread_siblings_list", n);
+    snprintf(list, sizeof list, "%ld", n);
+    if ((f = fopen(path, "r")) != NULL) {
+        if (!fgets(list, sizeof list, f))
+            snprintf(list, sizeof list, "%ld", n);
+        fclose(f);
+    }
+    for (p = list; *p; ) {              /* "0,12" or "0-1" */
+        if (sscanf(p, "%d-%d", &a, &b) == 2) {
+        } else if (sscanf(p, "%d", &a) == 1) {
+            b = a;
+        } else {
+            break;
+        }
+        for (i = a; i <= b && i < CPU_SETSIZE; i++)
+            CPU_CLR(i, &set);
+        while (*p && *p != ',')
+            p++;
+        if (*p == ',')
+            p++;
+    }
+    if (CPU_COUNT(&set) > 0 && sched_setaffinity(0, sizeof set, &set) == 0)
+        fprintf(stderr, "[HOST] the window's thread keeps off cpu %.*s\n", (int)strcspn(list, "\n"), list);
+}
+
 static int run_window(int skip_launch)
 {
     static WindowGame game;
@@ -262,6 +309,9 @@ static int run_window(int skip_launch)
     game.set_resolution = guest_frame_set_target_size;
     game.set_aspect = guest_frame_set_aspect;
     game.stats = guest_frame_stats;
+    game.set_interp = guest_frame_set_interp;
+    game.interp_pixels = guest_frame_render_interp_pixels;
+    game.game_started = keep_off_guest_core;
     game.read_pad = screen_pad;
     o.skip_launch = skip_launch;
     guest_frame_enable();

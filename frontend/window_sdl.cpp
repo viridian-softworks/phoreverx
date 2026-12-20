@@ -71,6 +71,28 @@ static bool setting_on(int setting)
     return *setting_value(setting) != '0';
 }
 
+/* Frame rate: 30 (the game's own), 60, 120, or 0 to match the monitor;
+ * above 30 the frames between come from the renderer (interp_pixels). */
+static int desired_interp_fps()
+{
+    const char *v = setting_value(SET_FRAME_RATE);
+    if (!v || !*v || strcmp(v, "30") == 0)
+        return 30;
+    if (strcasecmp(v, "monitor") == 0)
+        return 0;
+    const int fps = atoi(v);
+    return fps == 60 || fps == 120 ? fps : 30;
+}
+
+static int monitor_refresh_hz()
+{
+    SDL_DisplayMode m;
+    const int display = s_win ? SDL_GetWindowDisplayIndex(s_win) : 0;
+    if (SDL_GetCurrentDisplayMode(display < 0 ? 0 : display, &m) == 0 && m.refresh_rate > 0)
+        return m.refresh_rate;
+    return 60;
+}
+
 static int scale_setting()
 {
     const int scale = atoi(setting_value(SET_WINDOW_SCALE));
@@ -474,6 +496,8 @@ static bool start_game()
         return false;
     pthread_detach(th);
     s_started = true;
+    if (s_game->game_started)
+        s_game->game_started();
     return true;
 }
 
@@ -529,6 +553,12 @@ static bool window_key(const SDL_Event &ev)
 int window_main(const WindowGame *game, const WindowOptions *o)
 {
     std::vector<uint32_t> pixels(GAME_W * GAME_H);
+    uint32_t *ipixels = nullptr, icap = 0;  /* in-between frames (interp_pixels) */
+    uint32_t last_w = 0, last_h = 0;        /* pixels' frame */
+    bool shown_interp = false;              /* the picture is an in-between frame */
+    uint32_t shown = 0;                     /* swaps since the title was set */
+    int sent_interp = -1;
+    uint64_t next_present = 0;              /* SDL_GetPerformanceCounter ticks */
     uint32_t titled = 0;
     int frames = 0, rc = 0;
     bool blocked = false;
@@ -608,7 +638,13 @@ int window_main(const WindowGame *game, const WindowOptions *o)
             SDL_GetWindowSize(s_win, &cw, &ch);
             apply_resolution(cw, ch);
         }
-        uint32_t fw = 0, fh = 0;
+        const int target_fps = desired_interp_fps();
+        const bool interp_on = target_fps != 30 && !o->shot;
+        if (s_started && s_game->set_interp && (int)interp_on != sent_interp) {
+            sent_interp = interp_on;
+            s_game->set_interp(interp_on);
+        }
+        uint32_t fw = 0, fh = 0, iw = 0, ih = 0;
         int copied = 0;
         if (s_started && s_game->copy_frame) {
             copied = s_game->copy_frame(pixels.data(), (uint32_t)pixels.size(), &fw, &fh);
@@ -616,10 +652,22 @@ int window_main(const WindowGame *game, const WindowOptions *o)
                 pixels.resize((size_t)fw * fh);
                 copied = s_game->copy_frame(pixels.data(), (uint32_t)pixels.size(), &fw, &fh);
             }
+            if (copied == 1) {
+                last_w = fw;
+                last_h = fh;
+            }
+        }
+        if (interp_on && copied > 0 && s_game->interp_pixels
+                && s_game->interp_pixels(&ipixels, &icap, &iw, &ih)) {
+            upload_picture(ipixels, iw, ih);
+            shown_interp = true;
+        } else if (copied == 1 || (copied == 2 && shown_interp)) {
+            /* The newest frame, also when it is the one an in-between frame
+             * was showing until now. */
+            upload_picture(pixels.data(), last_w, last_h);
+            shown_interp = false;
         }
         if (copied > 0) {
-            if (copied == 1)
-                upload_picture(pixels.data(), fw, fh);
             if (!s_playing) {
                 s_playing = true;
                 frontend_in_game();
@@ -635,7 +683,16 @@ int window_main(const WindowGame *game, const WindowOptions *o)
         if (s_started && !s_close_asked && SDL_GetTicks() - titled >= 1000) {
             wchar_t title[128] = {};
             s_game->title(title, 128);
-            SDL_SetWindowTitle(s_win, utf8(title).c_str());
+            std::string text = utf8(title);
+            if (interp_on) {            /* what the window shows, in-between frames and all */
+                const uint32_t now = SDL_GetTicks();
+                char shown_text[48];
+                snprintf(shown_text, sizeof shown_text, " | shown: %.0f",
+                         titled ? shown * 1000.0 / (double)(now - titled) : 0.0);
+                text += shown_text;
+            }
+            shown = 0;
+            SDL_SetWindowTitle(s_win, text.c_str());
             titled = SDL_GetTicks();
         }
 
@@ -669,9 +726,31 @@ int window_main(const WindowGame *game, const WindowOptions *o)
             break;
         }
         SDL_GL_SwapWindow(s_win);
-        if (o->shot || !setting_on(SET_VSYNC))
-            SDL_Delay(16);
+        shown++;
+        const bool vsync = setting_on(SET_VSYNC) != 0;
+        if (!interp_on) {
+            next_present = 0;
+            if (o->shot || !vsync)
+                SDL_Delay(16);
+        } else {
+            /* At the chosen rate: below the monitor's, or without vsync. */
+            int cap = target_fps ? target_fps : (vsync ? 0 : monitor_refresh_hz());
+            if (cap > 0 && (!vsync || cap < monitor_refresh_hz())) {
+                const uint64_t freq = SDL_GetPerformanceFrequency(), step = freq / (uint64_t)cap;
+                uint64_t now = SDL_GetPerformanceCounter();
+                if (!next_present || now > next_present + step * 2)
+                    next_present = now + step;
+                else
+                    next_present += step;
+                while ((now = SDL_GetPerformanceCounter()) < next_present) {
+                    const uint64_t left_ms = (next_present - now) * 1000 / freq;
+                    if (left_ms >= 2)
+                        SDL_Delay((Uint32)(left_ms - 1));
+                }
+            }
+        }
     }
+    free(ipixels);
 
     if (s_started && !__atomic_load_n(&s_done, __ATOMIC_ACQUIRE)) {
         /* _exit, not a return: the game's threads are still running, and an

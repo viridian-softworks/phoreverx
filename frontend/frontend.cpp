@@ -92,8 +92,8 @@ public:
 #endif
 
 /* What this platform's window doesn't do yet: the settings screen shows it
- * grayed out, and its value can't be changed there. On Linux: in-between
- * frames (the Direct3D 11 renderer's so far), and the FPS counter (the frame rate is in the title bar). */
+ * grayed out, and its value can't be changed there. On Linux: the FPS
+ * counter (the frame rate is in the title bar). */
 static bool unsupported(int setting)
 {
 #if defined(_WIN32)
@@ -102,7 +102,6 @@ static bool unsupported(int setting)
 #else
     switch (setting) {
     case SET_SHOW_FPS:
-    case SET_FRAME_RATE:
         return true;
     default:
         return false;

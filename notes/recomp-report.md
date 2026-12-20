@@ -1905,3 +1905,43 @@ longer grayed out on Linux.
   geometry, HUD and shadow right and plainly sharper than 1x; frame times as at 1x (title 300/300 in 23-35 ms).
 - Not done: D3D11's area-weighted downsample (memory's copy only matters where PSO reads its frame back) and the
   shared-texture path (Windows only). Not checked: 565 framebuffers at scale, a resize while playing.
+
+## Pass 53: frame interpolation in the Vulkan renderer (2026-12-20)
+
+Frame rate above 30 now works on Linux. A port of the Direct3D 11 renderer's "Frame recording & 3D interpolation":
+- **Recording** (`nv2a_vk_backend.c`): `vk_draw_body` is split into working out a `DrawState` (pipeline, constants,
+  views, samplers, scissor, bias, blend constants, stencil ref) and `issue`/`issue_draw`. Each draw and clear into a
+  640x480 linear 32-bit surface is recorded with its vertices, indices and vertex-stage constants. It is committed at
+  the window's present with its time (`rec_commit`, D3D11's timing), and recording starts afresh at the flip hook.
+- **Matching and blending**: D3D11's code (helpers, `rec_match_frames` and the rest, `interp_ffp_consts`/`_vertices`,
+  particles, `interp_pick`, the diagnostic line), copied as it is apart from the clock and two debug-dump fields.
+- **Lifetimes**: recorded draws keep their views. While interpolation is on, a texture that is rewritten or evicted
+  retires 6 frames late (`late_retire`). A surface read as a texture is copied as it was (`rec_stable_view`, per
+  `Surf.gen`); if a frame runs out of copies it is marked broken and not replayed. Pipelines and samplers are never
+  freed.
+- **Replay** (`vk_render_interp`, the window's thread): it has its own command buffer, ring and descriptor pool, and
+  a second queue where the device has one. `s_vk_lock`, taken at every entry point, is held only to pick and pin the
+  two frames and to submit. The frame is read back into a host buffer, and the window waits on a fence of its own.
+  The game's garbage freeing waits for an in-between frame still in flight on the other queue.
+- **Window**: `guest_frame_render_interp_pixels` hands in-between frames over as pixels; `window_sdl.cpp` shows them,
+  paces to 60, 120 or the monitor's rate, and puts "shown: n" in the title. Frame rate is no longer grayed out.
+- **Core sharing**: once the game's thread exists, the window's thread keeps off the guest core and its SMT siblings
+  (`keep_off_guest_core`; cpu 0 and 12 here). Sharing them made the game miss frames at high rates.
+
+Found on the way:
+- Replaying under the lock with GPU waits slowed the game (Pioneer 2: 200/300 frames in 23-35 ms against 280/300).
+  That is why the replay got its own lane: the game's lock waits dropped from about 3 ms a frame to nothing.
+- When the monitors are in power-save (DPMS off) on KDE Wayland, `SDL_ShowWindow` waits forever for the window to be
+  mapped. Not this code's.
+
+- **Verified:** windowed, 16:9, Nort into Pioneer 2 and a walk. `RECOMP_INTERP_DIAG=1`: about 99% of draws matched
+  (around 700 exact and 600-1000 vertex-lerped per in-between frame, 0-15 unmatched), camera found on every frame, no
+  cuts, speed 0.96-1.00. Shown frame rate from the title, with game frames in 23-35 ms out of 300:
+  - 60 at 2560x1440: shown 60, 286/300 (as with interpolation off).
+  - Match monitor (144 Hz) at 1706x960: shown about 120, about 220/300.
+  - Match monitor at 2560x1440: shown about 92, about 240-270/300.
+  - 30 (off) and a headless run: unchanged.
+- Not reached: the full 144 Hz. Each in-between frame goes GPU to host, is copied, then uploaded to GL (about 15 MB
+  at 1440p). Vulkan-to-GL memory sharing (`GL_EXT_memory_object_fd`) would remove that.
+- Not checked: the Windows build (`nv2a_vk_backend.c` builds there too: SRWLOCK for the lock), a fight's particles,
+  smoothness by eye.

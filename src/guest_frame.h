@@ -34,6 +34,13 @@ int  guest_frame_get_interp(void);
 void guest_frame_set_interp_renderer(GuestInterpRenderer fn);
 int  guest_frame_render_interp(GuestSharedFrame *out);
 
+/* In-between frames as pixels (the Vulkan renderer's, for the Linux window):
+ * 1 if it filled *buf (growing it) with *out_w x *out_h 0xAARRGGBB pixels; 0
+ * to show the newest frame (guest_frame_copy) instead. Window thread only. */
+typedef int (*GuestInterpPixels)(uint32_t **buf, uint32_t *cap, uint32_t *out_w, uint32_t *out_h);
+void guest_frame_set_interp_pixels(GuestInterpPixels fn);
+int  guest_frame_render_interp_pixels(uint32_t **buf, uint32_t *cap, uint32_t *out_w, uint32_t *out_h);
+
 /* Desired internal render size (0,0 = unset; falls back to env/1x). */
 void guest_frame_set_target_size(uint32_t w, uint32_t h);
 int  guest_frame_get_target_size(uint32_t *w, uint32_t *h);

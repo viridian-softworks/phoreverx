@@ -59,6 +59,10 @@ typedef struct WindowGame {
 #if !defined(_WIN32)
     int  (*read_pad)(int port, struct WindowPad *pad);
                                             /* a pad for the screens to move with; 0: none there */
+    void (*game_started)(void);             /* optional: on this thread, once the game's is made */
+    int  (*interp_pixels)(uint32_t **buf, uint32_t *cap, uint32_t *w, uint32_t *h);
+                                            /* optional: an in-between frame as 0xAARRGGBB pixels
+                                               (realloc'd into *buf); 0: show the newest frame */
 #endif
 } WindowGame;
 

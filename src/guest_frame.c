@@ -132,6 +132,22 @@ int guest_frame_render_interp(GuestSharedFrame *out)
     return fn ? fn(out) : 0;
 }
 
+static GuestInterpPixels s_interp_pixels;
+
+void guest_frame_set_interp_pixels(GuestInterpPixels fn)
+{
+    InterlockedExchangePointer((PVOID volatile *)&s_interp_pixels, (PVOID)fn);
+}
+
+int guest_frame_render_interp_pixels(uint32_t **buf, uint32_t *cap, uint32_t *out_w, uint32_t *out_h)
+{
+    GuestInterpPixels fn;
+    if (!buf || !guest_frame_get_interp() || pvideo_is_active())
+        return 0;
+    fn = (GuestInterpPixels)InterlockedCompareExchangePointer((PVOID volatile *)&s_interp_pixels, NULL, NULL);
+    return fn ? fn(buf, cap, out_w, out_h) : 0;
+}
+
 void guest_frame_set_target_size(uint32_t w, uint32_t h)
 {
     LONG64 packed = ((LONG64)w << 32) | (LONG64)h;
