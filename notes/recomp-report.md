@@ -1870,3 +1870,22 @@ controls, gamertags) in an SDL2 window drawn with OpenGL 3.3 (RmlUi's SDL platfo
 - Seen, older than this pass: with Frame rate on "Match monitor (Interpolated)" the value wraps to two lines, pushing
   the next row's arrows left and the last button below a 1280x960 window.
 - Not yet on Linux: typing into chat from the keyboard; the mouse-and-keyboard pad (`RECOMP_MKB`, Win32 raw input).
+
+## Pass 51: widescreen on Linux; the window fed by guest_frame.c (2026-12-20)
+
+Kubuntu, RTX 3080, Vulkan.
+
+**guest_frame.c on Linux.** The Linux window took the guest's 640x480 frame from the SDK's `fb_present_sdl.c`
+(pass 50's hand-off, now removed again). It now gets its frames as the Windows window does, from `src/guest_frame.c`,
+built on Linux over the SDK's Win32 compat layer (three shims: `InterlockedExchangePointer`, `PAGE_GUARD`,
+`_snwprintf`). That file defines the `xbox_FramebufferWindow*` functions, so the SDK's `fb_present_sdl.c` is no longer
+linked (headless runs call `pso_boot` directly; `RECOMP_FRONTEND=0` is gone). It brings the window what Windows has: the
+frame provider a renderer can hand a larger frame through, the display aspect, the vblank latch and the FMV overlay.
+
+**Widescreen.** `window_sdl.cpp` now works out the display aspect from Aspect ratio (fixed, or the window's for "Match
+window"), sizes the window for it, draws the frame at it and tells the game (`guest_frame_set_aspect`), whose widescreen
+code in `src/recomp_manual.c` widens the 3D view and keeps the 2D screens 4:3. Aspect ratio is no longer grayed out.
+- **Verified:** windowed, `RECOMP_DISPLAY_ASPECT=16:9`, Nort into Pioneer 2 by `RECOMP_PAD_LIVE`: the room fills the
+  16:9 window, the title screen is 4:3 between bars, 30 fps in the title bar.
+- Seen: in Pioneer 2 about 1 frame in 10 is slow (35 ms and more) for the first minute, at 4:3 the same, so not the
+  aspect; likely first-visit pipeline compiles (the Deck's slow spots also settle with time). Not looked into.

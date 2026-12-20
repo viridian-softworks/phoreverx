@@ -1,12 +1,11 @@
 /* The game's window on Linux: SDL2 and OpenGL 3.3, as window_win32.cpp is
  * Win32 and Direct3D 11 on Windows, with the same RmlUi screens (frontend.cpp).
  *
- * The picture is the guest's own 640x480 frame, as the SDK's SDL window shows
- * it: the executor's flip copies it out (sdk/src/video/fb_present_sdl.c,
- * xbox_FramebufferWindowAttach/Latest) and this draws it 4:3 in the middle of
- * the window. Internal resolution, aspect ratio and in-between frames are the
- * Direct3D 11 renderer's, so the screens show those settings grayed out here,
- * and the frame rate is in the title bar rather than drawn over the picture.
+ * The picture comes from the game as on Windows (copy_frame: guest_frame.c,
+ * the guest's frame or a larger one the renderer gives), drawn at the display
+ * aspect the Aspect ratio setting asks for, which the game's widescreen code
+ * also follows. Settings this window can't do yet show grayed out on the
+ * screens (frontend.cpp, unsupported()); the frame rate is in the title bar.
  *
  * As on Windows the window owns the process main thread and the game runs on
  * a thread of its own, started by Play (or at once with --play). */
@@ -24,17 +23,16 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <strings.h>
+#include <vector>
 
 #include "frontend.h"
 #include "settings.h"
 #include "window.h"
 
 extern "C" {
-/* sdk/src/video/video_player.h and sdk/src/input/xinput_xbox.h, whose own
- * includes are the SDK's, not ours. */
-void xbox_FramebufferWindowAttach(uint32_t frame_event);
-void xbox_FramebufferWindowDetach(void);
-int  xbox_FramebufferWindowLatest(uint64_t *seq, const uint8_t **px, uint32_t *bpp, uint32_t *pitch);
+/* sdk/src/input/xinput_xbox.h and keyboard_sdl.h, whose own includes are the
+ * SDK's, not ours. */
 void xbox_InputSetMainPump(int on);
 int  xbox_InputAnyOpen(void);
 void xbox_InputSdlInit(void);
@@ -50,13 +48,14 @@ static volatile int s_done;         /* ...and has returned */
 static int s_rc;
 static bool s_playing;              /* it has shown a picture */
 static uint32_t s_close_asked;      /* when closing was asked for while the game saved; 0: not */
-static Uint32 s_wake_event;         /* a frame is ready, or the game returned */
+static Uint32 s_wake_event;         /* the game returned */
 
 #define CLOSE_WAIT_MS 10000         /* a game that never stops saving can still be closed */
 
 static GLuint s_prog, s_vao, s_tex;
 static GLint s_rect_loc;
-static uint32_t s_tex_bpp;
+static uint32_t s_tex_w, s_tex_h;   /* 0: no picture yet */
+static float s_active_aspect = (float)GAME_W / GAME_H;
 
 static int fail(const char *what)
 {
@@ -78,14 +77,57 @@ static int scale_setting()
     return scale < 1 || scale > 8 ? 2 : scale;
 }
 
+/* The display aspect, as window_win32.cpp works it out: a fixed one from the
+ * setting, or the window's own for "window"; never narrower than 4:3. */
+static float clamp_aspect(float a)
+{
+    const float min_a = (float)GAME_W / GAME_H;
+    if (!(a > 0.0f))
+        return min_a;
+    if (a < min_a) return min_a;
+    if (a > 3.6f)  return 3.6f;
+    return a;
+}
+
+static float fixed_aspect_setting()     /* 0: match the window */
+{
+    const char *val = setting_value(SET_ASPECT_RATIO);
+    float ax = 0.0f, ay = 0.0f;
+    if (strcasecmp(val, "window") == 0)
+        return 0.0f;
+    if (sscanf(val, "%f:%f", &ax, &ay) == 2 && ax > 0.0f && ay > 0.0f)
+        return clamp_aspect(ax / ay);
+    const double f = atof(val);
+    return f > 0.0 ? clamp_aspect((float)f) : ((float)GAME_W / GAME_H);
+}
+
+static float desired_aspect(int cw, int ch)
+{
+    const float fixed = fixed_aspect_setting();
+    if (fixed > 0.0f)
+        return fixed;
+    return cw > 0 && ch > 0 ? clamp_aspect((float)cw / (float)ch) : ((float)GAME_W / GAME_H);
+}
+
+static float window_aspect()            /* what a window of a given scale is sized for */
+{
+    const float fixed = fixed_aspect_setting();
+    return fixed > 0.0f ? fixed : (float)GAME_W / GAME_H;
+}
+
+static int base_width(float aspect)
+{
+    return (int)std::lround(GAME_H * clamp_aspect(aspect));
+}
+
 /* The largest scale up to the one asked for that fits the screen. */
-static int fitting_scale(int scale)
+static int fitting_scale(int scale, float aspect)
 {
     SDL_Rect work;
     const int display = s_win ? SDL_GetWindowDisplayIndex(s_win) : 0;
     if (SDL_GetDisplayUsableBounds(display < 0 ? 0 : display, &work) != 0)
         return scale;
-    while (scale > 1 && (GAME_W * scale > work.w || GAME_H * scale > work.h))
+    while (scale > 1 && (base_width(aspect) * scale > work.w || GAME_H * scale > work.h))
         scale--;
     return scale;
 }
@@ -95,14 +137,17 @@ static void apply_settings()
 {
     static bool init, full;
     static int scale, vsync = -1;
+    static float fixed;
 
     const bool want_full = setting_on(SET_FULLSCREEN);
     const int want_scale = scale_setting();
     const int want_vsync = setting_on(SET_VSYNC);
+    const float want_fixed = fixed_aspect_setting();
     if (!init) {                    /* as open_window made it */
         init = true;
         full = want_full;
         scale = want_scale;
+        fixed = want_fixed;
     }
     if (want_vsync != vsync) {
         SDL_GL_SetSwapInterval(want_vsync);
@@ -112,12 +157,15 @@ static void apply_settings()
         SDL_SetWindowFullscreen(s_win, want_full ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
         full = want_full;
     }
-    if (want_scale != scale) {
+    /* A new size, or a new fixed aspect: the window takes its shape. */
+    if (want_scale != scale || (want_fixed > 0.0f && std::fabs(want_fixed - fixed) > 0.001f)) {
         scale = want_scale;
+        fixed = want_fixed;
         if (!full) {
-            const int s = fitting_scale(scale);
+            const float aspect = window_aspect();
+            const int s = fitting_scale(scale, aspect);
             SDL_RestoreWindow(s_win);
-            SDL_SetWindowSize(s_win, GAME_W * s, GAME_H * s);
+            SDL_SetWindowSize(s_win, base_width(aspect) * s, GAME_H * s);
             SDL_SetWindowPosition(s_win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
         }
     }
@@ -159,9 +207,10 @@ static bool open_window(const WindowOptions *o)
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);       /* RmlUi clips with it */
     if (!o->shot && setting_on(SET_FULLSCREEN))
         flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
-    const int scale = o->shot ? 2 : fitting_scale(scale_setting());
+    const float aspect = o->shot ? (float)GAME_W / GAME_H : window_aspect();
+    const int scale = o->shot ? 2 : fitting_scale(scale_setting(), aspect);
     s_win = SDL_CreateWindow("Phantasy Star Online", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                             GAME_W * scale, GAME_H * scale, flags);
+                             base_width(aspect) * scale, GAME_H * scale, flags);
     if (!s_win)
         return false;
     SDL_SetWindowMinimumSize(s_win, GAME_W / 2, GAME_H / 2);
@@ -191,7 +240,7 @@ static const char s_fs_src[] =
     "uniform sampler2D u_tex;\n"
     "in vec2 v_uv;\n"
     "out vec4 o_colour;\n"
-    "void main() { o_colour = vec4(texture(u_tex, v_uv).rgb, 1.0); }\n";  /* X8R8G8B8's X is anything */
+    "void main() { o_colour = vec4(texture(u_tex, v_uv).rgb, 1.0); }\n";  /* the frame's alpha is anything */
 
 static GLuint compile(GLenum type, const char *src)
 {
@@ -239,35 +288,31 @@ static bool open_picture()
     return true;
 }
 
-/* 640x480, R5G6B5 (bpp 2) or X8R8G8B8 (bpp 4), rows pitch bytes apart. */
-static void upload_picture(const uint8_t *px, uint32_t bpp, uint32_t pitch)
+/* A frame of w x h 0xAARRGGBB pixels (copy_frame's). */
+static void upload_picture(const uint32_t *px, uint32_t w, uint32_t h)
 {
-    const GLenum format = bpp == 4 ? GL_BGRA : GL_RGB;
-    const GLenum type = bpp == 4 ? GL_UNSIGNED_BYTE : GL_UNSIGNED_SHORT_5_6_5;
-
     glBindTexture(GL_TEXTURE_2D, s_tex);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, (GLint)(pitch / bpp));
-    if (bpp != s_tex_bpp) {
-        glTexImage2D(GL_TEXTURE_2D, 0, bpp == 4 ? GL_RGBA8 : GL_RGB8, GAME_W, GAME_H, 0, format, type, px);
-        s_tex_bpp = bpp;
-    } else {
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GAME_W, GAME_H, format, type, px);
-    }
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    if (w != s_tex_w || h != s_tex_h) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)w, (GLsizei)h, 0, GL_BGRA, GL_UNSIGNED_BYTE, px);
+        s_tex_w = w;
+        s_tex_h = h;
+    } else {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)w, (GLsizei)h, GL_BGRA, GL_UNSIGNED_BYTE, px);
+    }
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
-/* 4:3, as large as fits, in the middle. */
+/* At the display aspect, as large as fits, in the middle. */
 static void draw_picture(int w, int h)
 {
-    const float aspect = (float)GAME_W / GAME_H;
+    const float aspect = s_active_aspect;
     const float sx = (float)w / h > aspect ? aspect * h / w : 1.0f;
     const float sy = (float)w / h > aspect ? 1.0f : w / (aspect * h);
     const GLint filter = (*setting_value(SET_FILTER) | 32) == 'p' ? GL_NEAREST : GL_LINEAR;
 
-    if (!s_tex_bpp)
+    if (!s_tex_w)
         return;
     glDisable(GL_BLEND);
     glDisable(GL_SCISSOR_TEST);
@@ -330,6 +375,61 @@ static bool save_shot(const wchar_t *wpath, int w, int h)
     return fclose(f) == 0 && ok;
 }
 
+/* The display aspect and the size to draw at, for the game (guest_frame.c):
+ * the widescreen code follows the one, the renderer the other. As
+ * window_win32.cpp's apply_resolution. */
+static void apply_resolution(int cw, int ch)
+{
+    static const bool env_size = getenv("RECOMP_GPUBE_SIZE") != nullptr;
+    static std::string last_scale, last_aspect;
+    static uint32_t sent_w, sent_h;
+    static float sent_aspect;
+
+    if (!s_game)
+        return;
+    const char *scale_val = setting_value(SET_INTERNAL_SCALE);
+    const char *aspect_val = setting_value(SET_ASPECT_RATIO);
+    const bool scale_changed = !last_scale.empty() && last_scale != scale_val;
+    const bool aspect_changed = !last_aspect.empty() && last_aspect != aspect_val;
+    const bool match_window_scale = strcasecmp(scale_val, "window") == 0;
+
+    const float aspect = desired_aspect(cw, ch);
+    s_active_aspect = aspect;
+    if (s_game->set_aspect && std::fabs(aspect - sent_aspect) > 0.0005f) {
+        sent_aspect = aspect;
+        s_game->set_aspect(aspect);
+    }
+    last_aspect = aspect_val;
+    if (!s_game->set_resolution || (env_size && !scale_changed && !aspect_changed && sent_w == 0)) {
+        last_scale = scale_val;
+        return;
+    }
+    uint32_t w = GAME_W, h = GAME_H;
+    if (match_window_scale) {
+        if (cw <= 0 || ch <= 0)
+            return;
+        const float win_a = (float)cw / (float)ch;
+        const float fit_h = win_a > aspect ? (float)ch : (float)cw / aspect;
+        float s = fit_h / (float)GAME_H;
+        if (s < 1.0f) s = 1.0f;
+        if (s > 6.0f) s = 6.0f;
+        h = (uint32_t)std::lround((float)GAME_H * s);
+        w = (uint32_t)std::lround((float)h * aspect);
+    } else {
+        int n = atoi(scale_val);
+        if (n < 1 || n > 8)
+            n = 1;
+        h = GAME_H * (uint32_t)n;
+        w = (uint32_t)std::lround((float)h * aspect);
+    }
+    last_scale = scale_val;
+    if (w != sent_w || h != sent_h) {
+        sent_w = w;
+        sent_h = h;
+        s_game->set_resolution(w, h);
+    }
+}
+
 /* ── Main loop ─────────────────────────────────────────────── */
 
 static void *game_thread(void *)
@@ -357,6 +457,11 @@ static bool start_game()
     }
     frontend_status("Starting...");
     settings_export();
+    if (s_win) {
+        int w = 0, h = 0;
+        SDL_GetWindowSize(s_win, &w, &h);
+        apply_resolution(w, h);
+    }
     /* Recompiled code recurses on the native stack: at least the main
      * thread's, and generously more, as the SDK's SDL window gives it. */
     if (getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur > stack)
@@ -423,7 +528,7 @@ static bool window_key(const SDL_Event &ev)
 
 int window_main(const WindowGame *game, const WindowOptions *o)
 {
-    uint64_t seq = 0;
+    std::vector<uint32_t> pixels(GAME_W * GAME_H);
     uint32_t titled = 0;
     int frames = 0, rc = 0;
     bool blocked = false;
@@ -442,8 +547,6 @@ int window_main(const WindowGame *game, const WindowOptions *o)
     s_wake_event = SDL_RegisterEvents(1);
     if (s_wake_event == (Uint32)-1)
         return fail("Could not register an SDL event.");
-    /* The flips copy into the SDK's slots from here on, and wake this loop. */
-    xbox_FramebufferWindowAttach(s_wake_event);
     /* This thread pumps SDL's events, which also updates the pads; the
      * game's threads then only read them. */
     xbox_InputSetMainPump(1);
@@ -500,10 +603,23 @@ int window_main(const WindowGame *game, const WindowOptions *o)
         if (!o->shot)
             apply_settings();
 
-        const uint8_t *px = nullptr;
-        uint32_t bpp = 0, pitch = 0;
-        if (s_started && xbox_FramebufferWindowLatest(&seq, &px, &bpp, &pitch)) {
-            upload_picture(px, bpp, pitch);
+        if (!o->shot) {
+            int cw = 0, ch = 0;
+            SDL_GetWindowSize(s_win, &cw, &ch);
+            apply_resolution(cw, ch);
+        }
+        uint32_t fw = 0, fh = 0;
+        int copied = 0;
+        if (s_started && s_game->copy_frame) {
+            copied = s_game->copy_frame(pixels.data(), (uint32_t)pixels.size(), &fw, &fh);
+            if (copied < 0 && fw && fh) {           /* a larger frame than the buffer */
+                pixels.resize((size_t)fw * fh);
+                copied = s_game->copy_frame(pixels.data(), (uint32_t)pixels.size(), &fw, &fh);
+            }
+        }
+        if (copied > 0) {
+            if (copied == 1)
+                upload_picture(pixels.data(), fw, fh);
             if (!s_playing) {
                 s_playing = true;
                 frontend_in_game();
@@ -557,7 +673,6 @@ int window_main(const WindowGame *game, const WindowOptions *o)
             SDL_Delay(16);
     }
 
-    xbox_FramebufferWindowDetach();
     if (s_started && !__atomic_load_n(&s_done, __ATOMIC_ACQUIRE)) {
         /* _exit, not a return: the game's threads are still running, and an
          * orderly exit can wait on a lock one of them held. */

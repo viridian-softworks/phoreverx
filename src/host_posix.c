@@ -4,9 +4,9 @@
  *
  * With RECOMP_FB_WINDOW set the window is ours (frontend/window_sdl.cpp): the
  * launch, settings, controls and gamertags screens over the guest's frame,
- * which the SDK's flip hands over (fb_present_sdl.c). The pads and keyboard
- * go through the controls screen's layouts, as in host_win32.c.
- * RECOMP_FRONTEND=0 keeps the SDK's plain SDL window instead. Settings come
+ * kept by guest_frame.c as on Windows (it stands in for the SDK's
+ * fb_present_sdl.c, which is then not linked). The pads and keyboard go
+ * through the controls screen's layouts, as in host_win32.c. Settings come
  * from pso.ini (frontend/settings.c), which the environment overrides.
  */
 
@@ -21,7 +21,6 @@
 #include <wchar.h>
 
 #include "kernel/xbox_memory_layout.h"   /* xbox_PosixMmioFault */
-#include "video/video_player.h"          /* xbox_HostWindowMain, xbox_FramebufferWindow* */
 #include "input/keyboard.h"
 #include "input/keyboard_sdl.h"
 #include "input/xinput_xbox.h"
@@ -44,13 +43,6 @@ static void on_fault(int sig, siginfo_t *si, void *uc)
         return;
     fprintf(stderr, "[HOST] signal %d at %p\n", sig, si->si_addr);
     signal(sig, SIG_DFL);
-}
-
-/* guest_frame.c's, which this host does not build: the widescreen hack's
- * display aspect. The SDL window shows 4:3. */
-float guest_frame_get_aspect(void)
-{
-    return 4.0f / 3.0f;
 }
 
 /* pso.ini [Input] RightStickCamera, as host_win32.c reads it. */
@@ -255,34 +247,24 @@ static int game_saving(void)
     return t && now_ms() - t < SAVE_QUIET_MS;
 }
 
-/* "<XBE title> | FPS: n", as the SDK's window shows it; asked once a second. */
-static void game_title(wchar_t *out, int max)
-{
-    static uint64_t flips_then;
-    static uint32_t then;
-    const uint32_t now = now_ms();
-    uint32_t draws;
-    const uint64_t flips = xbox_FramebufferWindowFlips(&draws);
-    const double fps = then && now != then ? (double)(flips - flips_then) * 1000.0 / (double)(now - then) : 0.0;
-
-    swprintf(out, (size_t)max, L"%s | FPS: %.1f", xbox_FramebufferWindowTitle(), fps);
-    flips_then = flips;
-    then = now;
-}
-
 static int run_window(int skip_launch)
 {
     static WindowGame game;
     WindowOptions o = { 0 };
 
     game.run = pso_boot;
+    game.copy_frame = guest_frame_copy;
     game.input = game_input;
     game.block_input = block_input;
-    game.title = game_title;
+    game.title = guest_frame_title;
     game.closing = game_closing;
     game.saving = game_saving;
+    game.set_resolution = guest_frame_set_target_size;
+    game.set_aspect = guest_frame_set_aspect;
+    game.stats = guest_frame_stats;
     game.read_pad = screen_pad;
     o.skip_launch = skip_launch;
+    guest_frame_enable();
     usb_gamepad_set_source(read_pad);
     return window_main(&game, &o);
 }
@@ -319,9 +301,11 @@ int main(int argc, char **argv)
     sigaction(SIGBUS, &sa, NULL);
     /* With RECOMP_FB_WINDOW set, opens the window on this thread and runs the
      * game on another (--play: at once, without the launch screen); otherwise
-     * runs the game here. */
-    if (getenv("RECOMP_FB_WINDOW") && !env_on("RECOMP_HEADLESS")
-            && (!getenv("RECOMP_FRONTEND") || env_on("RECOMP_FRONTEND")))
+     * runs the game here. Ctrl-C and SIGTERM keep their meaning either way:
+     * SDL, started by the sound and the pads too, would make them an SDL_QUIT
+     * that a headless run never reads. */
+    SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+    if (getenv("RECOMP_FB_WINDOW") && !env_on("RECOMP_HEADLESS"))
         return run_window(play);
-    return xbox_HostWindowMain(pso_boot);
+    return pso_boot();
 }

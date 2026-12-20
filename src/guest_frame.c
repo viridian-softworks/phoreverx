@@ -1,5 +1,6 @@
 /**
- * PSO's finished frames, kept for our own window (frontend/window_win32.cpp).
+ * PSO's finished frames, kept for our own window (frontend/window_win32.cpp,
+ * and window_sdl.cpp on Linux, where this stands in for fb_present_sdl.c).
  *
  * This stands in for the SDK's framebuffer window. The kernel and the
  * pushbuffer executor report frames through the xbox_FramebufferWindow*
@@ -10,7 +11,18 @@
  * being the executor's.
  */
 
+#if defined(_WIN32)
 #include <windows.h>
+#else
+/* Linux: the SDK's Win32 compat layer, and what it lacks. */
+#include "platform/win32_compat.h"
+#include <wchar.h>
+#define InterlockedExchangePointer(p, v) __atomic_exchange_n((p), (v), __ATOMIC_SEQ_CST)
+#ifndef PAGE_GUARD
+#define PAGE_GUARD 0
+#endif
+#define _snwprintf swprintf
+#endif
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>

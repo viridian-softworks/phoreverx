@@ -71,10 +71,11 @@ if(WIN32)
         src/host_net_win32.c     # host sockets
         src/nv2a_d3d11_backend.c)
 else()
-    # Linux: our window and its screens too (frontend/window_sdl.cpp), with
-    # the SDK's SDL window kept for RECOMP_FRONTEND=0.
+    # Linux: our window and its screens too (frontend/window_sdl.cpp), fed
+    # by guest_frame.c as on Windows (it replaces the SDK's fb_present_sdl.c).
     list(APPEND GAME_SOURCES
         src/host_posix.c
+        src/guest_frame.c
         src/host_net_posix.c)    # host sockets
 endif()
 
