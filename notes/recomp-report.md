@@ -1889,3 +1889,19 @@ code in `src/recomp_manual.c` widens the 3D view and keeps the 2D screens 4:3. A
   16:9 window, the title screen is 4:3 between bars, 30 fps in the title bar.
 - Seen: in Pioneer 2 about 1 frame in 10 is slow (35 ms and more) for the first minute, at 4:3 the same, so not the
   aspect; likely first-visit pipeline compiles (the Deck's slow spots also settle with time). Not looked into.
+
+## Pass 52: high resolution in the Vulkan renderer (2026-12-20)
+
+As D3D11's: framebuffer-sized linear surfaces (640x480, unswizzled) are drawn at the window's request
+(`guest_frame_set_target_size`, from Internal resolution and the display aspect) or `RECOMP_GPUBE_SIZE`/`_SCALE`. Their
+depth buffers, viewport, scissor (window clip scaled), clears and polygon-offset slope follow. Each has a title-size
+image beside it: the write-back blits the drawing down into it (linear filter: exact for 2x, a center sample beyond)
+and reads that to memory, and a read from memory goes into it and is blitted up. Render-to-texture targets and swizzled
+surfaces stay at title size. The scale is read once a frame, after the flip; a surface whose scale changed is written
+back and remade. `vk_present_frame` (registered with `guest_frame_set_provider`) reads the flip's large surface back
+whole for the window, if it was drawn that frame; otherwise the window shows guest memory. Internal resolution is no
+longer grayed out on Linux.
+- **Verified:** windowed, 16:9, `RECOMP_GPUBE_SCALE=3` ("[VK] drawing at 2560x1440"), Nort into Pioneer 2 and a walk:
+  geometry, HUD and shadow right and plainly sharper than 1x; frame times as at 1x (title 300/300 in 23-35 ms).
+- Not done: D3D11's area-weighted downsample (memory's copy only matters where PSO reads its frame back) and the
+  shared-texture path (Windows only). Not checked: 565 framebuffers at scale, a resize while playing.

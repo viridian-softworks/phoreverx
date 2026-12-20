@@ -48,6 +48,7 @@
 #include "nv2a_hlsl.h"
 #include "nv2a_tex.h"
 #include "d3d8_swizzle.h"
+#include "guest_frame.h"
 
 extern ptrdiff_t g_xbox_mem_offset;
 #define GUEST(va) ((uint8_t *)g_xbox_mem_offset + (uint32_t)(va))
@@ -95,6 +96,13 @@ typedef struct {
     uint32_t checked_frame;
     uint32_t frame;             /* the frame it was last read in or drawn */
     uint64_t last_use;
+    /* High resolution, as D3D11's: a framebuffer-sized surface is drawn at
+     * tw x th (fx, fy times its own size); lo, at its own size, takes the
+     * drawing down to memory and memory up to it. */
+    uint32_t tw, th;
+    float fx, fy;
+    int big;
+    Img lo;
 } Surf;
 
 typedef struct {
@@ -175,6 +183,11 @@ static Ds      *s_rds;
 static uint32_t s_frame = 1;
 static uint64_t s_use;
 static uint32_t s_draws, s_clears, s_path[7], s_uploads;
+static float    s_fx = 1.0f, s_fy = 1.0f;   /* this frame's high-resolution scale */
+static VkBuffer       s_pres_buf;           /* the large frame, read back for the window */
+static VkDeviceMemory s_pres_mem;
+static void          *s_pres_map;
+static VkDeviceSize   s_pres_bytes;
 
 static void tex_invalidate(uint32_t va, uint32_t bytes);
 static Nv2aBackend s_backend;
@@ -886,6 +899,72 @@ static int dummies_up(void)
     return vk_ok(vkCreateSampler(s_dev, &si, NULL, &s_dummy_smp), "vkCreateSampler");
 }
 
+/* ---- High resolution ---------------------------------------------------- */
+
+/* The scale framebuffer-sized surfaces are drawn at, as D3D11's rt_scale_xy:
+ * the window's request (guest_frame_set_target_size), else RECOMP_GPUBE_SIZE
+ * ("w x h") or RECOMP_GPUBE_SCALE (n, widened to the display aspect). */
+static void scale_xy(float *out_x, float *out_y)
+{
+    static float env_fx = -1.0f, env_fy = -1.0f;
+    static uint32_t last_tw, last_th;
+    uint32_t tw = 0, th = 0;
+
+    if (guest_frame_get_target_size(&tw, &th)) {
+        if ((tw != last_tw || th != last_th) && (tw != 640 || th != 480 || last_tw != 0))
+            fprintf(stderr, "[VK] drawing at %ux%u\n", tw, th);
+        last_tw = tw;
+        last_th = th;
+        *out_x = (float)tw / 640.0f;
+        *out_y = (float)th / 480.0f;
+        return;
+    }
+    if (env_fy < 0.0f) {
+        const char *e = getenv("RECOMP_GPUBE_SCALE"), *sz = getenv("RECOMP_GPUBE_SIZE");
+        unsigned sw = 0, sh = 0;
+        if (sz && sscanf(sz, "%u x %u", &sw, &sh) == 2 && sw >= 320 && sh >= 240 && sw <= 7680 && sh <= 4320) {
+            env_fx = (float)sw / 640.0f;
+            env_fy = (float)sh / 480.0f;
+        } else {
+            float ws = guest_frame_get_aspect() / (4.0f / 3.0f);
+            int sy = e ? atoi(e) : 1;
+            if (ws < 1.0f) ws = 1.0f;
+            if (sy < 1 || sy > 8) sy = 1;
+            env_fy = (float)sy;
+            env_fx = sy > 1 ? (float)lrintf(640.0f * (float)sy * ws) / 640.0f : 1.0f;
+        }
+        if (env_fx != 1.0f || env_fy != 1.0f)
+            fprintf(stderr, "[VK] drawing at %.3fx the title's width and %.3fx its height\n", env_fx, env_fy);
+    }
+    *out_x = env_fx;
+    *out_y = env_fy;
+}
+
+/* Whether a format's images can be scaled by blits (both ways, filtered). */
+static int blit_ok(VkFormat fmt)
+{
+    VkFormatProperties fp;
+    const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT
+                                    | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    vkGetPhysicalDeviceFormatProperties(s_phys, fmt, &fp);
+    return (fp.optimalTilingFeatures & need) == need;
+}
+
+static void blit(Img *src, uint32_t sw, uint32_t sh, Img *dst, uint32_t dw, uint32_t dh)
+{
+    VkImageBlit b;
+
+    to_layout(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    to_layout(dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    memset(&b, 0, sizeof b);
+    b.srcSubresource.aspectMask = b.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    b.srcSubresource.layerCount = b.dstSubresource.layerCount = 1;
+    b.srcOffsets[1].x = (int32_t)sw; b.srcOffsets[1].y = (int32_t)sh; b.srcOffsets[1].z = 1;
+    b.dstOffsets[1].x = (int32_t)dw; b.dstOffsets[1].y = (int32_t)dh; b.dstOffsets[1].z = 1;
+    vkCmdBlitImage(s_cmd, src->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   dst->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
+}
+
 /* ---- Surfaces ----------------------------------------------------------- */
 
 static uint32_t surf_bytes(const Surf *r)
@@ -954,6 +1033,7 @@ static void surf_free(Surf *r)
     if (r->stage_mem) vkFreeMemory(s_dev, r->stage_mem, NULL);
     img_destroy(&r->im);
     img_destroy(&r->snap);
+    img_destroy(&r->lo);
     free(r->was);
     memset(r, 0, sizeof *r);
 }
@@ -965,11 +1045,15 @@ static int surf_alloc(Surf *r)
     VkMemoryRequirements mr;
 
     /* As D3D11's B8G8R8A8 / B5G6R5: the same bytes as guest memory. */
-    if (!img_create(&r->im, r->bpp == 4 ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R5G6B5_UNORM_PACK16,
-                    r->w, r->h, 1, 1,
+    const VkFormat fmt = r->bpp == 4 ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R5G6B5_UNORM_PACK16;
+    if (!img_create(&r->im, fmt, r->tw, r->th, 1, 1,
                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT
                     | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                     VK_IMAGE_ASPECT_COLOR_BIT))
+        return 0;
+    if (r->big && !img_create(&r->lo, fmt, r->w, r->h, 1, 1,
+                              VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                              VK_IMAGE_ASPECT_COLOR_BIT))
         return 0;
     bi.size = (VkDeviceSize)r->w * r->h * r->bpp;
     bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -1013,14 +1097,17 @@ static void write_back(uint32_t va, uint32_t bytes, int force)
             continue;
         end_rendering();
         cmd_begin();
-        to_layout(&r->im, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        if (r->big)             /* down to the title's size first */
+            blit(&r->im, r->tw, r->th, &r->lo, r->w, r->h);
+        to_layout(r->big ? &r->lo : &r->im, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         memset(&c, 0, sizeof c);
         c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         c.imageSubresource.layerCount = 1;
         c.imageExtent.width = r->w;
         c.imageExtent.height = r->h;
         c.imageExtent.depth = 1;
-        vkCmdCopyImageToBuffer(s_cmd, r->im.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, r->stage, 1, &c);
+        vkCmdCopyImageToBuffer(s_cmd, r->big ? r->lo.image : r->im.image,
+                               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, r->stage, 1, &c);
         any = 1;
     }
     if (!any)
@@ -1089,7 +1176,7 @@ static void surf_upload_body(Surf *r)
         for (y = 0; y < r->h; y++)
             memcpy(dst + (size_t)y * row, g + (size_t)y * r->pitch, row);
     }
-    to_layout(&r->im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    to_layout(r->big ? &r->lo : &r->im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     memset(&c, 0, sizeof c);
     c.bufferOffset = off;
     c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -1097,7 +1184,10 @@ static void surf_upload_body(Surf *r)
     c.imageExtent.width = r->w;
     c.imageExtent.height = r->h;
     c.imageExtent.depth = 1;
-    vkCmdCopyBufferToImage(s_cmd, s_ring, r->im.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+    vkCmdCopyBufferToImage(s_cmd, s_ring, r->big ? r->lo.image : r->im.image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+    if (r->big)                 /* and up to the drawing size */
+        blit(&r->lo, r->w, r->h, &r->im, r->tw, r->th);
     s_uploads++;
 }
 
@@ -1110,18 +1200,41 @@ static void surf_upload(Surf *r)
 
 static Surf *surf_get(const Nv2aSurface *s)
 {
-    uint32_t i;
+    static int blit_fmt[2] = { -1, -1 };
+    uint32_t i, tw, th;
+    float fx = 1.0f, fy = 1.0f;
     Surf *r, *victim = NULL;
 
     if (!s->width || !s->height || s->width > 4096 || s->height > 4096
             || (s->bytes_per_pixel != 2 && s->bytes_per_pixel != 4))
         return NULL;
+    /* Only framebuffer-sized linear surfaces scale, as in D3D11: render-to-
+     * texture targets (PSO's 1024x1024 Pioneer 2 one) stay at title size. */
+    if (!s->swizzled && s->width == 640 && s->height == 480 && (s_fx != 1.0f || s_fy != 1.0f)) {
+        int k = s->bytes_per_pixel == 4;
+        if (blit_fmt[k] < 0)
+            blit_fmt[k] = blit_ok(k ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R5G6B5_UNORM_PACK16);
+        if (blit_fmt[k]) {
+            fx = s_fx;
+            fy = s_fy;
+        }
+    }
+    tw = (uint32_t)lrintf((float)s->width * fx);
+    th = (uint32_t)lrintf((float)s->height * fy);
+    if (tw < s->width || th < s->height || tw > 16384 || th > 16384) {
+        tw = s->width;
+        th = s->height;
+    }
     for (i = 0; i < SURFS; i++) {
         r = &s_surf[i];
         if (r->im.image && r->va == s->color_va && r->w == s->width && r->h == s->height
                 && r->bpp == s->bytes_per_pixel && r->pitch == s->pitch && r->swz == s->swizzled
-                && (!r->swz || (r->swz_w == s->swz_w && r->swz_h == s->swz_h)))
-            return r;
+                && (!r->swz || (r->swz_w == s->swz_w && r->swz_h == s->swz_h))) {
+            if (r->tw == tw && r->th == th)
+                return r;
+            victim = r;         /* the scale changed: remade at the new size */
+            break;
+        }
         if (!victim || !r->im.image || (victim->im.image && r->last_use < victim->last_use))
             victim = r;
     }
@@ -1144,6 +1257,11 @@ static Surf *surf_get(const Nv2aSurface *s)
     r->swz = s->swizzled;
     r->swz_w = s->swz_w;
     r->swz_h = s->swz_h;
+    r->tw = tw;
+    r->th = th;
+    r->big = tw != r->w || th != r->h;
+    r->fx = (float)tw / (float)r->w;
+    r->fy = (float)th / (float)r->h;
     if (!surf_alloc(r)) {
         surf_free(r);
         return NULL;
@@ -1275,8 +1393,8 @@ static void begin_rendering(Surf *r, Ds *d)
     ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
     ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    ri.renderArea.extent.width = r->w;
-    ri.renderArea.extent.height = r->h;
+    ri.renderArea.extent.width = r->tw;
+    ri.renderArea.extent.height = r->th;
     ri.layerCount = 1;
     ri.colorAttachmentCount = 1;
     ri.pColorAttachments = &ca;
@@ -2035,17 +2153,18 @@ static void full_consts(const Nv2aBatch *b, FullConsts *pf, VkImageView v2[4],
 static int clip_rect(const Nv2aRenderState *rs, const Surf *r, VkRect2D *sc)
 {
     static int on = -1;
-    long x0 = 0, y0 = 0, x1 = (long)r->w, y1 = (long)r->h;
+    long x0 = 0, y0 = 0, x1 = (long)r->tw, y1 = (long)r->th;
 
     if (on < 0) {
         const char *e = getenv("RECOMP_GPUBE_WINDOW_CLIP");
         on = !(e && e[0] == '0');
     }
-    if (on && rs && rs->window_clip) {
-        x0 = (long)rs->window_x0;
-        y0 = (long)rs->window_y0;
-        if ((long)rs->window_x1 < x1) x1 = (long)rs->window_x1;
-        if ((long)rs->window_y1 < y1) y1 = (long)rs->window_y1;
+    if (on && rs && rs->window_clip) {    /* in title pixels: scaled to the drawing's */
+        long wx1 = lrintf((float)rs->window_x1 * r->fx), wy1 = lrintf((float)rs->window_y1 * r->fy);
+        x0 = lrintf((float)rs->window_x0 * r->fx);
+        y0 = lrintf((float)rs->window_y0 * r->fy);
+        if (wx1 < x1) x1 = wx1;
+        if (wy1 < y1) y1 = wy1;
     }
     if (x1 <= x0 || y1 <= y0)
         return 0;
@@ -2334,7 +2453,7 @@ static void vk_draw_body(const Nv2aSurface *s, const Nv2aBatch *b)
     if (!(r = surf_prepare(s)))
         return;
     if (rs->zeta_va)
-        d = ds_get(rs->zeta_va, r->w, r->h);
+        d = ds_get(rs->zeta_va, r->tw, r->th);
     for (st = 0; st < 4; st++) {
         v2[st] = s_dummy2d.view;
         vc[st] = s_dummycube.view;
@@ -2412,6 +2531,8 @@ static void vk_draw_body(const Nv2aSurface *s, const Nv2aBatch *b)
     if (!clip_rect(rs, r, &sc))
         return;
     has_bias = d && poly_offset(rs, &bias, &slope);
+    /* A large surface's pixel spans less depth change: the larger factor, as D3D11. */
+    slope *= r->fx > r->fy ? r->fx : r->fy;
     pipe_key(&pk, vs, vs_entry, fs, fs_entry, vtx, r, d, rs, has_bias);
     if (!(pipe = pipe_get(&pk)))
         return;
@@ -2482,9 +2603,9 @@ static void vk_draw_body(const Nv2aSurface *s, const Nv2aBatch *b)
         vkCmdBindIndexBuffer(s_cmd, s_ring, ioff, VK_INDEX_TYPE_UINT32);
     /* D3D's y-down clip space: a viewport of negative height. */
     vp.x = 0.0f;
-    vp.y = (float)r->h;
-    vp.width = (float)r->w;
-    vp.height = -(float)r->h;
+    vp.y = (float)r->th;
+    vp.width = (float)r->tw;
+    vp.height = -(float)r->th;
     vp.minDepth = 0.0f;
     vp.maxDepth = 1.0f;
     vkCmdSetViewport(s_cmd, 0, 1, &vp);
@@ -2523,7 +2644,7 @@ static void vk_clear(const Nv2aSurface *s, const Nv2aRenderState *rs,
     if (!up() || !(r = surf_prepare(s)))
         return;
     if (rs && rs->zeta_va)
-        d = ds_get(rs->zeta_va, r->w, r->h);
+        d = ds_get(rs->zeta_va, r->tw, r->th);
     if (!(flags & 0xF0u) && !((flags & 3u) && d))
         return;
     begin_rendering(r, d);
@@ -2550,8 +2671,8 @@ static void vk_clear(const Nv2aSurface *s, const Nv2aRenderState *rs,
         n++;
     }
     memset(&cr, 0, sizeof cr);
-    cr.rect.extent.width = r->w;
-    cr.rect.extent.height = r->h;
+    cr.rect.extent.width = r->tw;
+    cr.rect.extent.height = r->th;
     cr.layerCount = 1;
     vkCmdClearAttachments(s_cmd, n, ca, 1, &cr);
 }
@@ -2567,6 +2688,7 @@ static void vk_present_sync(void)
     cmd_finish();
     s_frame++;
     s_bound = NULL;
+    scale_xy(&s_fx, &s_fy);     /* the next frame's surfaces take a new scale */
     PF_END(PF_PRESENT);
     if (pf_on() && frames % 300 == 299) {
         fprintf(stderr, "[VK-PROF] %u combiner shaders, %u pipelines\n", s_npsh, s_npipe);
@@ -2647,6 +2769,92 @@ static void vk_cpu_access(uint32_t va, uint32_t bytes, int written)
         tex_invalidate(va, bytes);
 }
 
+/* The window's frame at the drawing size, as D3D11's be_present_frame: the
+ * flip's surface read back whole (called after present_sync, on the same
+ * thread), or 0 to have guest_frame.c take guest memory's. */
+static int vk_present_frame(uint32_t fb_va, uint32_t pitch, uint32_t **buf, uint32_t *cap,
+                            uint32_t *out_w, uint32_t *out_h)
+{
+    Surf *r = NULL;
+    VkBufferImageCopy c;
+    VkDeviceSize bytes;
+    uint32_t i, need, n;
+
+    if (s_state <= 0)
+        return 0;
+    for (i = 0; i < SURFS; i++) {
+        Surf *o = &s_surf[i];
+        if (o->im.image && o->big && !o->swz && o->va == fb_va && o->pitch == pitch
+                && o->frame + 1 == s_frame && !o->stale) {
+            r = o;
+            break;
+        }
+    }
+    if (!r)
+        return 0;
+    bytes = (VkDeviceSize)r->tw * r->th * r->bpp;
+    if (bytes > s_pres_bytes) {
+        VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+        VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+        VkMemoryRequirements mr;
+        cmd_finish();
+        if (s_pres_map) vkUnmapMemory(s_dev, s_pres_mem);
+        if (s_pres_buf) vkDestroyBuffer(s_dev, s_pres_buf, NULL);
+        if (s_pres_mem) vkFreeMemory(s_dev, s_pres_mem, NULL);
+        s_pres_buf = VK_NULL_HANDLE; s_pres_mem = VK_NULL_HANDLE; s_pres_map = NULL; s_pres_bytes = 0;
+        bi.size = bytes;
+        bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        if (!vk_ok(vkCreateBuffer(s_dev, &bi, NULL, &s_pres_buf), "vkCreateBuffer (frame)"))
+            return 0;
+        vkGetBufferMemoryRequirements(s_dev, s_pres_buf, &mr);
+        ai.allocationSize = mr.size;
+        ai.memoryTypeIndex = mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+                                                        | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+                                                        | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+        if (ai.memoryTypeIndex == UINT32_MAX)
+            ai.memoryTypeIndex = mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+                                                            | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (!vk_ok(vkAllocateMemory(s_dev, &ai, NULL, &s_pres_mem), "vkAllocateMemory (frame)")
+                || !vk_ok(vkBindBufferMemory(s_dev, s_pres_buf, s_pres_mem, 0), "vkBindBufferMemory")
+                || !vk_ok(vkMapMemory(s_dev, s_pres_mem, 0, VK_WHOLE_SIZE, 0, &s_pres_map), "vkMapMemory"))
+            return 0;
+        s_pres_bytes = bytes;
+    }
+    need = r->tw * r->th;
+    if (!*buf || *cap < need) {
+        uint32_t *p = (uint32_t *)realloc(*buf, (size_t)need * sizeof(uint32_t));
+        if (!p)
+            return 0;
+        *buf = p;
+        *cap = need;
+    }
+    end_rendering();
+    cmd_begin();
+    to_layout(&r->im, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    memset(&c, 0, sizeof c);
+    c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    c.imageSubresource.layerCount = 1;
+    c.imageExtent.width = r->tw;
+    c.imageExtent.height = r->th;
+    c.imageExtent.depth = 1;
+    vkCmdCopyImageToBuffer(s_cmd, r->im.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s_pres_buf, 1, &c);
+    cmd_finish();
+    if (r->bpp == 4) {
+        memcpy(*buf, s_pres_map, (size_t)need * 4);     /* B8G8R8A8: 0xAARRGGBB */
+    } else {
+        const uint16_t *p = (const uint16_t *)s_pres_map;
+        for (n = 0; n < need; n++) {
+            uint16_t v = p[n];
+            (*buf)[n] = (((uint32_t)((v >> 11) & 0x1F) * 255u / 31u) << 16)
+                      | (((uint32_t)((v >> 5) & 0x3F) * 255u / 63u) << 8)
+                      | ((uint32_t)(v & 0x1F) * 255u / 31u);
+        }
+    }
+    *out_w = r->tw;
+    *out_h = r->th;
+    return 1;
+}
+
 static Nv2aBackend s_backend = {
     vk_clear, vk_draw, vk_flip, vk_sync, NV2A_BACKEND_CAP_PROGRAM | NV2A_BACKEND_CAP_FFP,
     vk_cpu_access
@@ -2655,5 +2863,7 @@ static Nv2aBackend s_backend = {
 void pso_vk_backend_register(void)
 {
     nv2a_backend_register_with_present_sync(&s_backend, vk_present_sync);
+    guest_frame_set_provider(vk_present_frame);
+    scale_xy(&s_fx, &s_fy);
     fprintf(stderr, "[VK] Vulkan back end registered (step 3: vertex work on the GPU)\n");
 }
