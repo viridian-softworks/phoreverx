@@ -13,5 +13,6 @@ pso.ini
 shader_cache/
 logs/
 /Phorever.exe
+/Phorever
 /ui/
 toolchain/

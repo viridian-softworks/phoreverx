@@ -1945,3 +1945,28 @@ Found on the way:
   at 1440p). Vulkan-to-GL memory sharing (`GL_EXT_memory_object_fd`) would remove that.
 - Not checked: the Windows build (`nv2a_vk_backend.c` builds there too: SRWLOCK for the lock), a fight's particles,
   smoothness by eye.
+
+## Pass 54: setup-linux.sh builds the native Linux game (2026-12-20)
+
+**What.** The player's Linux setup made only `Phorever.exe` for Proton (pass 41), so a native build meant building
+the checkout by hand. Now `bash setup-linux.sh <iso>` builds a native `Phorever` from the disc image, and
+`--proton` keeps the old path.
+
+**How.**
+- `tools/setup_game.py --native`: configures with the system's compiler (no Zig toolchain file) into
+  `build/player-linux`, then puts `pso_recomp` beside the repo as `Phorever` (a new file renamed over the old, so a
+  running copy doesn't block it) and `ui/`.
+- `setup-linux.sh`: native unless `--proton`; skips the Zig download when native. Before anything else it test-compiles
+  a file that includes `stdio.h`, `<string>`, `SDL.h`, `openssl/evp.h` and `epoxy/gl.h` with `pkg-config` flags.
+  A package check would pass on SteamOS, which keeps packages but strips their headers. If that fails it prints the
+  install command for SteamOS (the `steamos-readonly`, `pacman-key` steps and a reinstall that puts the headers
+  back), Arch, Debian/Ubuntu or Fedora, and points at `--proton`.
+- `/Phorever` is in `.gitignore`, like `/Phorever.exe`.
+
+**Verified** (WSL Ubuntu 22.04, a fresh copy of the tracked files plus the ISO):
+- Without SDL2 on `pkg-config`'s path, it prints the apt command and stops (exit 1).
+- With it, ISO to `Phorever` in 5m22s. A 90 s headless, muted run with a copy of the test save: Vulkan on llvmpipe,
+  about 2350 flips, no `[ICALL] Failed`.
+
+**Not checked:** the frames by eye, the SteamOS/Arch/Fedora package lines on those systems (the Deck is next), and
+`--proton` after the change (its path is unchanged apart from the argument).

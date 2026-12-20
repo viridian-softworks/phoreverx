@@ -1,5 +1,6 @@
 """Build the game from the player's own disc image: unpack it, recompile its
-program to C, and compile that with Zig.
+program to C, and compile that with Zig (or, with --native on Linux, with the
+system's compiler into a Linux executable).
 
 The setup program (frontend/setup_run.cpp) runs this and shows what it prints:
 
@@ -11,8 +12,11 @@ Everything the tools print goes to logs/setup.log. From a clone:
 
     .venv\\Scripts\\python.exe tools\\setup_game.py <pso.iso>
 
-On Linux, setup-linux.sh fetches the tools and runs this. That needs zig, cmake and ninja on PATH where there is no toolchain folder, and
-patches/sdk-local.patch applied to sdk/. Nothing is undone after a failure:
+On Linux, setup-linux.sh fetches the tools and runs this, with --native unless
+told otherwise; --native needs a C/C++ compiler and the SDL2, OpenSSL and
+libepoxy headers. That needs cmake and ninja (and zig, without --native) on
+PATH where there is no toolchain folder, and patches/sdk-local.patch applied
+to sdk/. Nothing is undone after a failure:
 running it again goes on from the files that are there.
 """
 
@@ -31,7 +35,8 @@ SDK = os.path.join(ROOT, "sdk")
 DISC = os.path.join(ROOT, "private", "disc")
 BUILD = os.path.join(ROOT, "build", "player")
 LOG = os.path.join(ROOT, "logs", "setup.log")
-GAME = "Phorever.exe"
+NATIVE = "--native" in sys.argv[1:]
+GAME = "Phorever" if NATIVE else "Phorever.exe"
 
 sys.path.insert(0, SDK)
 from tools.xiso.xdvdfs import Xiso, XisoError  # noqa: E402
@@ -194,10 +199,19 @@ def recompile():
 def compile_game():
     cmake = tool("cmake", ["cmake", "bin", "cmake"])
     ninja = tool("ninja", ["ninja", "ninja"])
-    zig = tool("zig", ["zig", "zig"])
-    # Zig's cache goes with the build, not into the player's profile.
-    env = dict(os.environ, ZIG_GLOBAL_CACHE_DIR=os.path.join(BUILD, "zig-cache"),
-               ZIG_LOCAL_CACHE_DIR=os.path.join(BUILD, "zig-cache"))
+    if NATIVE:
+        # The system's compiler, for Linux itself.
+        build = os.path.join(ROOT, "build", "player-linux")
+        target = []
+        env = None
+    else:
+        build = BUILD
+        zig = tool("zig", ["zig", "zig"])
+        target = ["-DZIG_EXE=" + zig,
+                  "-DCMAKE_TOOLCHAIN_FILE=" + os.path.join(ROOT, "cmake", "zig-windows.cmake")]
+        # Zig's cache goes with the build, not into the player's profile.
+        env = dict(os.environ, ZIG_GLOBAL_CACHE_DIR=os.path.join(BUILD, "zig-cache"),
+                   ZIG_LOCAL_CACHE_DIR=os.path.join(BUILD, "zig-cache"))
 
     def steps(line):
         m = re.match(r"\[(\d+)/(\d+)\]", line)
@@ -205,16 +219,21 @@ def compile_game():
             progress.part(int(m[1]) / int(m[2]))
 
     progress.stage("Getting ready to build the game", CONFIGURE_SECONDS)
-    run([cmake, "-S", ROOT, "-B", BUILD, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-         "-DCMAKE_MAKE_PROGRAM=" + ninja, "-DZIG_EXE=" + zig,
-         "-DCMAKE_TOOLCHAIN_FILE=" + os.path.join(ROOT, "cmake", "zig-windows.cmake")], ROOT, env)
+    run([cmake, "-S", ROOT, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+         "-DCMAKE_MAKE_PROGRAM=" + ninja, *target], ROOT, env)
     progress.stage("Building the game", COMPILE_SECONDS)
-    run([cmake, "--build", BUILD, "--target", "pso_recomp"], ROOT, env, steps)
+    run([cmake, "--build", build, "--target", "pso_recomp"], ROOT, env, steps)
 
     # The game runs from here: it finds private/disc from its working folder.
     try:
-        shutil.copyfile(os.path.join(BUILD, "pso_recomp.exe"), os.path.join(ROOT, GAME))
-        shutil.copytree(os.path.join(BUILD, "ui"), os.path.join(ROOT, "ui"), dirs_exist_ok=True)
+        if NATIVE:
+            # A new file rather than over the running one, which Linux allows
+            # to be replaced but not written.
+            shutil.copy2(os.path.join(build, "pso_recomp"), os.path.join(ROOT, GAME + ".new"))
+            os.replace(os.path.join(ROOT, GAME + ".new"), os.path.join(ROOT, GAME))
+        else:
+            shutil.copyfile(os.path.join(build, "pso_recomp.exe"), os.path.join(ROOT, GAME))
+        shutil.copytree(os.path.join(build, "ui"), os.path.join(ROOT, "ui"), dirs_exist_ok=True)
     except PermissionError:
         raise SetupError("The game is running. Close it and try again.")
 
@@ -222,7 +241,8 @@ def compile_game():
 def main():
     global log_file
 
-    if len(sys.argv) != 2:
+    args = [a for a in sys.argv[1:] if a != "--native"]
+    if len(args) != 1:
         sys.exit(__doc__)
     sys.stdout.reconfigure(encoding="utf-8")
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
@@ -236,7 +256,7 @@ def main():
     try:
         progress.stage("Copying the disc", UNPACK_SECONDS)
         threading.Thread(target=creep, daemon=True).start()
-        unpack(sys.argv[1])
+        unpack(args[0])
         recompile()
         compile_game()
     except (SetupError, XisoError, OSError) as e:

@@ -67,15 +67,22 @@ US version**. Other versions are refused: the fixes in `src/` are made for that 
 
 If the setup fails, its log is `logs\setup.log`. Running it again goes on from where it stopped.
 
-**Linux / Steam Deck:** `Phorever Setup.exe` can't build under Wine or Proton (Zig can't lock
-its cache there). Instead, in a terminal (Desktop Mode on a Deck), in the unpacked folder:
+**Linux / Steam Deck:** in a terminal (Desktop Mode on a Deck), in the unpacked folder:
 
 ```sh
 bash setup-linux.sh ~/path/to/pso.iso
 ```
 
-It fetches the Linux builds of the same tools into `toolchain/linux` and builds the same
-`Phorever.exe`. Add that to Steam as a non-Steam game and set it to use Proton.
+It fetches CMake, Ninja and Python into `toolchain/linux` and builds a native Linux `Phorever`
+with your system's compiler. Start it from that folder, or add it to Steam as a non-Steam game
+(no Proton). It needs a C/C++ compiler and the SDL2, OpenSSL and libepoxy development packages;
+if any is missing, the script prints the command that installs them. On a Steam Deck that means
+making the system partition writable (`sudo steamos-readonly disable`), and a SteamOS update
+undoes it and those packages: the built game keeps working, but rebuilding needs them again.
+
+`bash setup-linux.sh --proton ~/path/to/pso.iso` builds `Phorever.exe` for Proton instead, with
+no packages to install. (`Phorever Setup.exe` itself can't build under Wine or Proton: Zig can't
+lock its cache there.)
 
 Builds from before 2026-12-19 showed no 3D under Proton (Wine's shader compiler refused the game's
 3D shaders). If yours does, run `setup-linux.sh` again with the current download.

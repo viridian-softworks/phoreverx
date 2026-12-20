@@ -1,18 +1,27 @@
 #!/usr/bin/env bash
 # Build the game on Linux (a Steam Deck in Desktop Mode, say) from your own disc
-# image, then play Phorever.exe through Proton:
+# image, as a native Linux game:
 #
 #     bash setup-linux.sh ~/pso.iso
 #
-# "Phorever Setup.exe" can't build under Wine or Proton: zig.exe can't lock its
-# cache there (Wine has no NtLockFile). This fetches the Linux builds of the
-# same tools into toolchain/linux, each checked against its published SHA-256,
-# and runs tools/setup_game.py with them. Zig cross-compiles the Windows game.
+# or, with --proton, as Phorever.exe to play through Proton.
+#
+# This fetches CMake, Ninja and Python (and Zig, for --proton) into
+# toolchain/linux, each checked against its published SHA-256, and runs
+# tools/setup_game.py with them. The native game is built with the system's
+# own compiler, SDL2, OpenSSL and libepoxy: if any is missing, this says what
+# to install. ("Phorever Setup.exe" can't build under Wine or Proton: zig.exe
+# can't lock its cache there, as Wine has no NtLockFile.)
 # From a clone, apply patches/sdk-local.patch to sdk/ first.
 set -euo pipefail
 
+native=--native
+if [ "${1-}" = --proton ]; then
+    native=
+    shift
+fi
 if [ $# -ne 1 ]; then
-    echo "Usage: bash setup-linux.sh <path to your PSO disc image>" >&2
+    echo "Usage: bash setup-linux.sh [--proton] <path to your PSO disc image>" >&2
     exit 2
 fi
 if [ "$(uname -m)" != x86_64 ]; then
@@ -21,6 +30,39 @@ if [ "$(uname -m)" != x86_64 ]; then
 fi
 iso=$(realpath -- "$1")
 cd -- "$(dirname -- "$(realpath -- "$0")")"
+
+# The native build's compiler and libraries. A test compile rather than a look
+# for packages: SteamOS keeps the packages but strips their headers.
+if [ -n "$native" ]; then
+    test_c=$(mktemp --suffix=.cpp)
+    trap 'rm -f "$test_c" "$test_c.o"' EXIT
+    printf '#include <stdio.h>\n#include <string>\n#include <SDL.h>\n#include <openssl/evp.h>\n#include <epoxy/gl.h>\n' > "$test_c"
+    if ! command -v c++ >/dev/null || ! command -v pkg-config >/dev/null ||
+       ! c++ -c "$test_c" -o "$test_c.o" $(pkg-config --cflags sdl2 libcrypto epoxy 2>/dev/null) 2>/dev/null; then
+        . /etc/os-release 2>/dev/null || true
+        echo "The native build needs a C/C++ compiler and the SDL2, OpenSSL and libepoxy headers. Install them with:" >&2
+        case " ${ID-} ${ID_LIKE-} " in
+            *" steamos "*)
+                if steamos-readonly status 2>/dev/null | grep -q enabled; then
+                    echo "    sudo steamos-readonly disable   # SteamOS updates turn it back on" >&2
+                fi
+                echo "    sudo pacman-key --init" >&2
+                echo "    sudo pacman-key --populate archlinux holo" >&2
+                echo "    sudo pacman -S --needed base-devel pkgconf" >&2
+                echo "    sudo pacman -S glibc linux-api-headers sdl2 openssl libepoxy   # puts back the headers SteamOS strips" >&2 ;;
+            *" arch "*)
+                echo "    sudo pacman -S --needed base-devel pkgconf sdl2 openssl libepoxy" >&2 ;;
+            *" debian "* | *" ubuntu "*)
+                echo "    sudo apt install build-essential pkg-config libsdl2-dev libssl-dev libepoxy-dev" >&2 ;;
+            *" fedora "*)
+                echo "    sudo dnf install gcc-c++ pkgconf SDL2-devel openssl-devel libepoxy-devel" >&2 ;;
+            *)
+                echo "    a C/C++ compiler, pkg-config, and the development packages of SDL2, OpenSSL and libepoxy" >&2 ;;
+        esac
+        echo "Or run this with --proton to build Phorever.exe for Proton instead." >&2
+        exit 1
+    fi
+fi
 
 linux=toolchain/linux
 downloads=$linux/downloads
@@ -54,7 +96,7 @@ unpack() {
     echo "$2" > "$dir/.version"
 }
 
-unpack zig 0.16.0 \
+[ -n "$native" ] || unpack zig 0.16.0 \
     https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz \
     70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00
 unpack cmake 4.4.3 \
@@ -83,11 +125,16 @@ if ! "$python" -c "import capstone" 2>/dev/null; then
 fi
 
 # The same messages "Phorever Setup.exe" shows; everything else is in logs/setup.log.
-"$python" -u tools/setup_game.py "$iso" | while IFS= read -r line; do
+"$python" -u tools/setup_game.py $native "$iso" | while IFS= read -r line; do
     case $line in
         "@progress "*) line=${line#@progress }; printf '\r\033[K%3s%% %s' "${line%% *}" "${line#* }" ;;
         "@error "*) printf '\n%s\nSee logs/setup.log.\n' "${line#@error }"; exit 1 ;;
-        "@done") printf '\n\nDone. In Steam, add %s as a non-Steam game and set it to use Proton.\n' "$PWD/Phorever.exe" ;;
+        "@done")
+            if [ -n "$native" ]; then
+                printf '\n\nDone. Start %s, or add it to Steam as a non-Steam game (no Proton).\n' "$PWD/Phorever"
+            else
+                printf '\n\nDone. In Steam, add %s as a non-Steam game and set it to use Proton.\n' "$PWD/Phorever.exe"
+            fi ;;
         *) printf '\n%s\n' "$line" ;;
     esac
 done
