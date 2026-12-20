@@ -2071,3 +2071,15 @@ drawn; no `[ICALL] Failed`. Not yet measured on the Deck.
 
 Left: the 640x480's forced mid-frame write-back (a texture or CPU read of it), the per-draw descriptor sets
 (`issue_draw`, 14% of the thread, mostly RADV), `fetch_attr`.
+
+## Pass 59: the Windows build compiles again (2026-12-20)
+
+**Cause.** Pass 53 named a type `DrawState` in `src/nv2a_vk_backend.c`, which is built on Windows too. `winuser.h`
+defines `DrawState` as `DrawStateA`, so the Zig (player) Windows build failed with "redefinition of 'DrawStateA'".
+No Windows build had run since pass 49.
+
+**Fix.** Renamed to `VkDrawState`.
+
+**Verified.** The player path from the v0.2.0 setup zip (unpacked to a fresh folder, `tools\setup_game.py` with the
+zip's own Zig) builds `Phorever.exe`; 70 s headless and muted on a testsave copy: D3D11, 29.1 fps, no
+`[ICALL] Failed`.

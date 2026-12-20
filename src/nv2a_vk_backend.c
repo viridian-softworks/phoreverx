@@ -176,7 +176,7 @@ typedef struct {
     float bias, slope, bc[4];
     uint32_t sref;
     VkDeviceSize vsc_bytes;     /* the vertex stage's cbuffer b2, 0: none */
-} DrawState;
+} VkDrawState;
 
 /* Everything a pipeline is made from, compared whole: memset before filling. */
 typedef struct {
@@ -2593,7 +2593,7 @@ typedef struct {
 } DrawData;
 
 static int rec_should_record(const Surf *r);
-static void rec_record_draw(const Surf *r, const Nv2aBatch *b, const DrawState *st, int has_zeta,
+static void rec_record_draw(const Surf *r, const Nv2aBatch *b, const VkDrawState *st, int has_zeta,
                             const DrawData *dd);
 static void rec_record_clear(const Surf *r, int has_zeta, uint32_t flags, const float color[4],
                              float depth, uint8_t stencil);
@@ -2601,7 +2601,7 @@ static void rec_record_clear(const Surf *r, int has_zeta, uint32_t flags, const 
 typedef struct { Surf *r; Ds *d; } LiveBegin;
 
 static int issue_draw(VkCommandBuffer cmd, VkPipeline *last_pipe, VkDescriptorPool pool, VkBuffer buf,
-                      const DrawState *st, int has_vb, VkDeviceSize voff, int indexed, VkDeviceSize ioff,
+                      const VkDrawState *st, int has_vb, VkDeviceSize voff, int indexed, VkDeviceSize ioff,
                       VkDeviceSize coff, VkDeviceSize foff, VkDeviceSize poff,
                       uint32_t count, uint32_t tw, uint32_t th);
 
@@ -2614,7 +2614,7 @@ static void live_begin(void *ctx)
 /* One draw into the pass begin(ctx) opens, tw x th: the vertices, indices
  * and vertex-stage constants go into the ring, the rest is st. The ring is
  * reserved first, as a submit there would end the pass. */
-static void issue(const DrawState *st, const void *verts, VkDeviceSize vbytes,
+static void issue(const VkDrawState *st, const void *verts, VkDeviceSize vbytes,
                   const uint32_t *indices, uint32_t count, const void *vsc,
                   uint32_t tw, uint32_t th, void (*begin)(void *), void *ctx)
 {
@@ -2641,7 +2641,7 @@ static void issue(const DrawState *st, const void *verts, VkDeviceSize vbytes,
 /* The draw itself on cmd: its descriptor set from pool, its vertices,
  * indices and constants at those offsets in buf. 0 if no set was left. */
 static int issue_draw(VkCommandBuffer cmd, VkPipeline *last_pipe, VkDescriptorPool pool, VkBuffer buf,
-                      const DrawState *st, int has_vb, VkDeviceSize voff, int indexed, VkDeviceSize ioff,
+                      const VkDrawState *st, int has_vb, VkDeviceSize voff, int indexed, VkDeviceSize ioff,
                       VkDeviceSize coff, VkDeviceSize foff, VkDeviceSize poff,
                       uint32_t count, uint32_t tw, uint32_t th)
 {
@@ -2732,7 +2732,7 @@ static void vk_draw_body(const Nv2aSurface *s, const Nv2aBatch *b)
     FullConsts f;
     union { ProgConsts p; FfpConsts f; } vc_u;
     DrawData dd;
-    DrawState ds;
+    VkDrawState ds;
     LiveBegin lb;
     PipeKey pk;
     VkShaderModule vs, fs;
@@ -3055,7 +3055,7 @@ static void vk_cpu_access(uint32_t va, uint32_t bytes, int written)
 /*
  * A port of nv2a_d3d11_backend.c's. Each draw into a surface that can be the
  * shown frame is recorded: its vertices, indices, vertex-stage constants and
- * DrawState. At the window's present the frame is committed with its time
+ * VkDrawState. At the window's present the frame is committed with its time
  * (rec_commit); the window thread then asks for in-between frames
  * (vk_render_interp), drawn from the two newest at t with matched draws'
  * transforms blended. The matching and blending (rec_match_frames, the
@@ -3099,7 +3099,7 @@ typedef struct {
     size_t ffp_idx;
     size_t prog_idx;
 
-    DrawState ds;               /* views made stable (rec_stable_view) */
+    VkDrawState ds;               /* views made stable (rec_stable_view) */
 
     /* Matching & decomposed 3D transform metadata (REC_FFP) */
     uint64_t exact_key;
@@ -3472,7 +3472,7 @@ static void rec_record_clear(const Surf *r, int has_zeta, uint32_t flags, const 
         rf->has_clear = 1;
 }
 
-static void rec_record_draw(const Surf *r, const Nv2aBatch *b, const DrawState *st, int has_zeta,
+static void rec_record_draw(const Surf *r, const Nv2aBatch *b, const VkDrawState *st, int has_zeta,
                             const DrawData *dd)
 {
     RecFrame *rf = &s_rec[s_rec_build];
