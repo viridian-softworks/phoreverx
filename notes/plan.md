@@ -426,10 +426,10 @@ Path to Android, in order (2026-12-14). Steps 2 and 3 are most of the work:
    has the device Vulkan 1.3, and is it fast enough? Pass 62 (2026-12-21): compiles and links for ARM64 Linux, with the
    `transform_span` and push-buffer ordering done. Passes 63-66: runs on an RG476H through adb (about 30 fps with FrameRate 30, De Rol Le included; a crowded Mine 1 room not measured again). Then 16 KB host pages (more and more Android 15+
    devices; the SDK already handles them for Apple ARM).
-5. Android app: NDK build with SDL2's Android project; pause and resume, rebuilding the Vulkan swapchain when
+5. Android app (planned in `android-app.md`): NDK build with SDL2's Android project; pause and resume, rebuilding the Vulkan swapchain when
    the surface is lost; a touch overlay, with Bluetooth pads as the main input; importing through the file picker.
-6. Game pack: the PC setup cross-compiles the generated code for `aarch64-linux-android` (NDK clang; maybe Zig)
-   into a `.so`, which the app imports with the disc data and loads. Google Play doesn't allow executable code
+6. Setup on the device: the app translates and compiles the game from the player's disc image, with no PC
+   (tried over `adb`, about 16 minutes; see `android-app.md`). Google Play doesn't allow executable code
    from outside Play, so the app would be sideloaded or F-Droid-style, not on the Play Store.
 
 ### Notes: online via newserv
