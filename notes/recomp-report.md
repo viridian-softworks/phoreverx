@@ -2265,3 +2265,23 @@ to run. Mine 1 held 33.4 ms with and without the fix, but without the crowd of G
 animated things differ from the pass 65 build; D3D11 draws it correctly. Vulkan's in-between frames, drawn headless by a temporary test
 edit: over 99% of draws matched, pictures right standing and walking. Not tested: Linux and Deck, the Vulkan validation
 layer (not installed here), frame rates above 30 on the handheld, long sessions.
+
+## Pass 67: the game as a library in an Android app: threads can be suspended again (2026-12-21)
+
+A test app (`private/android-probe`, no window or sound) builds the game on the RG476H and loads it as `libgame.so`. In
+De Rol Le it ran at about 20 fps, against 30 for the same code as a program.
+
+**Cause.** Pass 50's spinner again: `sub_00342720` took about half of the guest core. `SuspendThread` stops a thread at once only
+inside `sub_*` functions, which it looked up in `/proc/self/exe`. In an app that is Android's own launcher, so the list was empty
+and the spinner, which makes no kernel calls, never stopped.
+
+**Fix** (`sdk/src/platform/win32_compat.c`): read the symbol table of the file the code is linked into, found with
+`dl_iterate_phdr`. An executable without a path there (glibc) still uses `/proc/self/exe`. The library must keep its symbol table.
+
+**Result** in the app: average about 30 fps. Frames of 35 ms or more: De Rol Le 8-9%, Mine 1 6-8% (as a program: 4% in both).
+The rest may be the thread-local guest registers, which a library reaches through a call; not confirmed.
+
+**Verified** on the RG476H, from a clean install: the app unpacked, translated, compiled and linked the game from the disc image in one
+run of 15 min 56 s, and its generated code is identical to the earlier one. Pioneer 2, De Rol Le and Mine 1 look right; no failed ICALLs.
+The changed file compiles on Linux (GCC). Not tested: a full Linux or Deck build, sound, the handheld's controls, long sessions.
+Some test captures are black 1024x1024 images: they show an off-screen surface, not the game's picture.

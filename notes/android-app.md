@@ -39,8 +39,9 @@ Each ends with a check on the RG476H.
    peaked about 1 GB above idle; battery 24 to 27 C, no throttling reported.
    To do: speed up finding functions (half the time, one core); trim the tools (100 MB to download, up to 590 MB unpacked);
    survive the screen turning off, and go on after an interruption.
-   Risk: Android won't let an app run programs from its data folder, so the tools must be packed as the app's own native
-   libraries, and loading the compiled game from there needs checking.
+   Tried in a test app as well (pass 67): one run from a clean install took 15 min 56 s, and the result loads and holds about
+   30 fps. Android refuses to run Clang from the app's data folder, so the tools are packed as the app's native libraries (107 MB
+   APK); loading the compiled `libgame.so` from the data folder works (Android 13, target SDK 36; newer versions not tried).
    *Check: a clean install, from disc image to Pioneer 2, without a PC.*
 4. **Other devices.** 16 KB pages, Adreno GPUs, a phone with a Bluetooth pad, then a touch overlay.
 

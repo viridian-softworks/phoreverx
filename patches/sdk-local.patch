@@ -3071,7 +3071,7 @@ index 0000000..e2103f2
 +#endif /* XBOXRECOMP_HOST_BARRIER_H */
 \ No newline at end of file
 diff --git a/src/platform/win32_compat.c b/src/platform/win32_compat.c
-index deeb2c2..c9eb39a 100644
+index deeb2c2..8bb8eb1 100644
 --- a/src/platform/win32_compat.c
 +++ b/src/platform/win32_compat.c
 @@ -40,6 +40,17 @@
@@ -3153,7 +3153,7 @@ index deeb2c2..c9eb39a 100644
      pthread_cond_broadcast(&o->cond);
      o->signaled = 0;
      pthread_mutex_unlock(&o->lock);
-@@ -1133,36 +1157,263 @@ BOOL GetExitCodeThread(HANDLE h, LPDWORD exitCode)
+@@ -1133,36 +1157,272 @@ BOOL GetExitCodeThread(HANDLE h, LPDWORD exitCode)
      return TRUE;
  }
  
@@ -3167,7 +3167,8 @@ index deeb2c2..c9eb39a 100644
 + * share (RECOMP_GUEST_CPUS), and the main thread missed a vblank a frame.
 + *
 + * Linux: SuspendThread signals the thread. If the signal lands in recompiled
-+ * guest code (a sub_* function, found in the executable's symbol table), no
++ * guest code (a sub_* function, found in the symbol table of the file this
++ * is linked into: the executable, or an Android app's library), no
 + * host lock can be held there, so the handler parks the thread in
 + * sigsuspend until ResumeThread brings the count to zero and signals it
 + * again. Anywhere else (a bridge, libc, a fault handler) it might hold a
@@ -3190,17 +3191,20 @@ index deeb2c2..c9eb39a 100644
 +    return (x->s > y->s) - (x->s < y->s);
 +}
 +
-+static int susp_bias_cb(struct dl_phdr_info *info, size_t size, void *data)
++typedef struct { uintptr_t bias; const char *path; } susp_object;
++
++static int susp_object_cb(struct dl_phdr_info *info, size_t size, void *data)
 +{
-+    /* The executable is the object this function is in. glibc lists it first,
-+     * Android lists the linker first. */
-+    uintptr_t here = (uintptr_t)&susp_bias_cb;
++    /* The object this function is in. */
++    uintptr_t here = (uintptr_t)&susp_object_cb;
++    susp_object *o = (susp_object *)data;
 +    int i;
 +    (void)size;
 +    for (i = 0; i < info->dlpi_phnum; i++) {
 +        const ElfW(Phdr) *p = &info->dlpi_phdr[i];
 +        if (p->p_type == PT_LOAD && here - (uintptr_t)(info->dlpi_addr + p->p_vaddr) < p->p_memsz) {
-+            *(uintptr_t *)data = (uintptr_t)info->dlpi_addr;
++            o->bias = (uintptr_t)info->dlpi_addr;
++            o->path = info->dlpi_name;
 +            return 1;
 +        }
 +    }
@@ -3217,8 +3221,14 @@ index deeb2c2..c9eb39a 100644
 +    char *str = NULL;
 +    susp_func *f = NULL;
 +    size_t nsym = 0, nf = 0, i, nr = 0, ngen = 0, strsz = 0;
-+    uintptr_t bias = 0;
-+    int fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
++    susp_object obj = { 0, NULL };
++    int fd = -1;
++    dl_iterate_phdr(susp_object_cb, &obj);
++    /* A library has its path; glibc gives the executable an empty name. */
++    if (obj.path && obj.path[0] == '/')
++        fd = open(obj.path, O_RDONLY | O_CLOEXEC);
++    if (fd < 0)
++        fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
 +    if (fd < 0)
 +        return;
 +    if (pread(fd, &eh, sizeof eh, 0) != (ssize_t)sizeof eh
@@ -3252,7 +3262,6 @@ index deeb2c2..c9eb39a 100644
 +    f = (susp_func *)malloc(nsym * sizeof *f);
 +    if (!f)
 +        goto out;
-+    dl_iterate_phdr(susp_bias_cb, &bias);
 +    for (i = 0; i < nsym; i++) {
 +        const Elf64_Sym *s = &syms[i];
 +        const char *name;
@@ -3260,7 +3269,7 @@ index deeb2c2..c9eb39a 100644
 +                || s->st_shndx == SHN_UNDEF || s->st_name >= strsz)
 +            continue;
 +        name = str + s->st_name;
-+        f[nf].s = bias + (uintptr_t)s->st_value;
++        f[nf].s = obj.bias + (uintptr_t)s->st_value;
 +        f[nf].e = f[nf].s + (uintptr_t)s->st_size;
 +        f[nf].gen = !strncmp(name, "sub_", 4);
 +        ngen += (size_t)f[nf].gen;
@@ -3423,7 +3432,7 @@ index deeb2c2..c9eb39a 100644
      pthread_mutex_unlock(&o->lock);
      return prev;
  }
-@@ -1171,6 +1422,10 @@ BOOL TerminateThread(HANDLE h, DWORD exitCode)
+@@ -1171,6 +1431,10 @@ BOOL TerminateThread(HANDLE h, DWORD exitCode)
  {
      w32_object *o = obj_from_handle(h);
      if (!o || o->kind != K_THREAD) return FALSE;
@@ -3434,7 +3443,7 @@ index deeb2c2..c9eb39a 100644
      pthread_cancel(o->thread);
      pthread_mutex_lock(&o->lock);
      o->exit_code = exitCode;
-@@ -1179,6 +1434,7 @@ BOOL TerminateThread(HANDLE h, DWORD exitCode)
+@@ -1179,6 +1443,7 @@ BOOL TerminateThread(HANDLE h, DWORD exitCode)
      pthread_cond_broadcast(&o->cond);
      pthread_mutex_unlock(&o->lock);
      return TRUE;
@@ -3442,7 +3451,7 @@ index deeb2c2..c9eb39a 100644
  }
  
  BOOL SetThreadPriority(HANDLE h, int priority)
-@@ -1728,6 +1984,10 @@ VOID SecureZeroMemory(PVOID ptr, SIZE_T cnt)
+@@ -1728,6 +1993,10 @@ VOID SecureZeroMemory(PVOID ptr, SIZE_T cnt)
  {
  #if defined(__APPLE__)
      memset_s(ptr, cnt, 0, cnt);
