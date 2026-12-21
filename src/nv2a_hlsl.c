@@ -544,7 +544,8 @@ size_t nv2a_hlsl_psh(const PshKey *k, char *buf, size_t cap)
        np, np, np);
 
     tx(&t, "float4 ps(VO i%s%s%s) : SV_Target {\n",
-       (k->wbuf_mode & 3u) == 2 ? ", float wv : TEXCOORD7" : "",
+       /* with cd too: SPIR-V links by order, and wv comes before it in the vertex shader */
+       (k->wbuf_mode & 3u) == 2 || (k->wbuf_mode & PSH_CLIP) ? ", float wv : TEXCOORD7" : "",
        (k->wbuf_mode & PSH_CLIP) ? ", float2 cd : TEXCOORD8" : "",
        (k->wbuf_mode & 3u) ? ", out float d : SV_Depth" : "");
     if ((k->wbuf_mode & PSH_CLIP))

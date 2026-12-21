@@ -2208,3 +2208,23 @@ gave 1-4 fps. Three causes:
 **Verified.** WSL: `win32_thread_posix`, `win32_handles_posix` and `kernel_events` pass. MSVC build (first since pass
 62): builds, 60 s headless on Vulkan, no failed ICALLs. SDK patch applies to a fresh clone. Not rebuilt: the full Linux
 game, the Deck.
+
+## Pass 65: Pioneer 2 at 30 fps on the RG476H: vertex work on the GPU without clip distances (2026-12-21)
+
+**Cause.** Mali has no `shaderClipDistance`, so the Vulkan renderer transformed every vertex on the CPU.
+
+**Fix** (`src/nv2a_vk_backend.c`, `src/nv2a_hlsl.c`): D3D11's fallback of pass 42. The vertex shaders put the clip
+distances in `TEXCOORD8` and the specialized pixel shaders discard by them (`PSH_CLIP`). SPIR-V links inputs by order,
+not by name, so those pixel shaders always declare `wv` as well, which comes before the distances; D3D11's fallback gets
+that unused input too. As there, the uber-shader has no clipping variant. `RECOMP_GPUBE_NO_CLIPDIST=1` forces it on
+any GPU. GPUs with clip distances are unchanged.
+
+**Result** on the RG476H, frame time before -> after:
+- Pioneer 2, standing at the spawn point: 46-48 -> 33.5-34.6 ms. 3-10% of frames take 35 ms or more.
+- Forest 1, no enemies: 33.7-41 -> 33.4-34.6 ms.
+- GPU busy about 10 ms, as before. The push-buffer thread is still the limit, with little to spare.
+
+**Verified.** Handheld: title to Forest 1, no failed ICALLs, pictures look as in pass 64. Windows (RTX 3080, MSVC, Vulkan),
+normal against forced: in Pioneer 2 only animated things differ (idle pose, screens, lights). The Forest 1 pictures
+can't be compared: the warp landed in different places. Not tested: combat, crowded areas, D3D11's forced fallback with
+the extra input, the Vulkan validation layer (not installed here).

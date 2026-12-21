@@ -518,8 +518,11 @@ static int device_create(void)
     want.samplerAnisotropy = s_aniso_ok = have.samplerAnisotropy;
     /* The combiner shader indexes tx2[s] / sm[s] by its stage argument. */
     want.shaderSampledImageArrayDynamicIndexing = have.shaderSampledImageArrayDynamicIndexing;
-    /* GPU-transformed batches clip at the near plane with SV_ClipDistance. */
-    want.shaderClipDistance = s_clip_dist = have.shaderClipDistance;
+    /* GPU-transformed batches clip at the near plane with SV_ClipDistance, or in
+     * their pixel shaders (PSH_CLIP) where the GPU lacks it, as Mali does.
+     * RECOMP_GPUBE_NO_CLIPDIST=1 tests that on any GPU. */
+    s_clip_dist = have.shaderClipDistance && !getenv("RECOMP_GPUBE_NO_CLIPDIST");
+    want.shaderClipDistance = s_clip_dist;
     qi.queueFamilyIndex = s_qfam;
     qi.queueCount = s_nqueues;
     qi.pQueuePriorities = prio;
@@ -580,7 +583,8 @@ static uint32_t *hlsl_to_spirv(const char *src, const char *entry, int frag, siz
 
     if (!up)
         up = glslang_initialize_process();
-    n = (size_t)snprintf(pre, sizeof pre, "#define ENTRY_%s 1\n#define CLIPDIST SV_ClipDistance0\n", entry);
+    n = (size_t)snprintf(pre, sizeof pre, "#define ENTRY_%s 1\n#define CLIPDIST %s\n", entry,
+                         s_clip_dist ? "SV_ClipDistance0" : "TEXCOORD8");
     full = (char *)malloc(n + strlen(src) + 1);
     if (!full)
         return NULL;
@@ -2263,10 +2267,8 @@ static int up(void)
     s_vs_full = shader_module(nv2a_hlsl_full(), "vs", 0);
     for (i = 0; i < P_COUNT; i++)
         s_ps[i] = shader_module(i < P_FULL ? nv2a_hlsl_fixed : nv2a_hlsl_full(), prog_entry(i), 1);
-    if (!s_clip_dist) {
-        s_backend.caps = 0;     /* the CPU transforms, as before */
-        fprintf(stderr, "[VK] no clip distances: vertex programs and fixed-function stay on the CPU\n");
-    }
+    if (!s_clip_dist)
+        fprintf(stderr, "[VK] no clip distances: clipping in pixel shaders\n");
     if (!s_vs_simple || !s_vs_full || !s_ps[P_TEX] || !s_ps[P_COL] || !s_ps[P_FULL]) {
         fprintf(stderr, "[VK] the fixed shaders did not compile\n");
         return 0;
@@ -2408,7 +2410,8 @@ static VkShaderModule psh_fallback(uint32_t wbuf_mode, const char **entry)
 }
 
 /* The combiner stages compiled as their own pixel shader (D3D11's psh_get);
- * the uber-shader when that fails. wbuf_mode: 0 none, 1 from rw, 2 from wv. */
+ * the uber-shader when that fails. wbuf_mode: 0 none, 1 from rw, 2 from wv;
+ * plus PSH_CLIP (ponytail: the uber-shader has no clipping variant). */
 static VkShaderModule psh_get(const Nv2aRenderState *rs, const FullConsts *f, uint32_t wbuf_mode,
                               const char **entry)
 {
@@ -2861,7 +2864,7 @@ static void vk_draw_body(const Nv2aSurface *s, const Nv2aBatch *b)
     if (combiner) {
         full_consts(b, &f, v2, vc, smp);
         /* GPU-transformed batches take w from their own output (wv). */
-        fs = psh_get(rs, &f, wb ? (b->full ? 1u : 2u) : 0u, &fs_entry);
+        fs = psh_get(rs, &f, (wb ? (b->full ? 1u : 2u) : 0u) | (b->full || s_clip_dist ? 0u : PSH_CLIP), &fs_entry);
     }
     memset(&ds, 0, sizeof ds);
     if (!clip_rect(rs, r, &ds.sc))
