@@ -178,6 +178,27 @@ typedef struct {
     VkDeviceSize vsc_bytes;     /* the vertex stage's cbuffer b2, 0: none */
 } VkDrawState;
 
+/* What issue_draw left set in a command buffer, so it sends only what changed,
+ * and the descriptor sets its pool has made: a draw with the same textures and
+ * samplers reuses one, the constants' places being dynamic offsets. pipe NULL:
+ * nothing is set yet. All zero when the pool is reset. */
+#define BIND_SETS 64u
+typedef struct {
+    VkImageView v2[4], vc[4];
+    VkSampler smp[4];
+    VkDeviceSize vsc_bytes;
+} SetKey;
+typedef struct {
+    VkPipeline pipe;
+    VkDescriptorSet set;
+    uint32_t off[3], tw, th, sref;
+    VkRect2D sc;
+    float bc[4], bias, slope;
+    int indexed;
+    struct { SetKey k; VkDescriptorSet set; } sets[BIND_SETS];
+} DrawBind;
+static DrawBind s_bind;             /* s_cmd's */
+
 /* Everything a pipeline is made from, compared whole: memset before filling. */
 typedef struct {
     uint64_t vs, fs;            /* VkShaderModule */
@@ -256,7 +277,6 @@ static void late_retire(Img *m);
 enum { PF_DRAW, PF_TEX, PF_TEXUP, PF_SURFUP, PF_SNAP, PF_WAIT, PF_WB, PF_PRESENT, PF_GPU, PF_N };
 static double s_pf[PF_N];
 static uint32_t s_pf_binds, s_pf_barriers, s_pf_passes;
-static VkPipeline s_last_pipe;      /* bound in s_cmd */
 static VkQueryPool s_tsq;           /* the GPU's time on each command buffer */
 static float s_ts_period;
 static uint32_t s_ring_gen = 1;     /* counts the ring's emptyings */
@@ -760,7 +780,7 @@ static void cmd_begin(void)
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(s_cmd, &bi);
     s_recording = 1;
-    s_last_pipe = VK_NULL_HANDLE;
+    s_bind.pipe = VK_NULL_HANDLE;
     if (s_tsq) {
         vkCmdResetQueryPool(s_cmd, s_tsq, 2u * (uint32_t)s_ncmd, 2);
         vkCmdWriteTimestamp(s_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, s_tsq, 2u * (uint32_t)s_ncmd);
@@ -836,6 +856,7 @@ static void cmd_finish(void)
     s_ring_gen++;
     if (s_sets) {
         vkResetDescriptorPool(s_dev, s_dpool, 0);
+        memset(&s_bind, 0, sizeof s_bind);
         s_sets = 0;
     }
     /* An in-between frame on the other queue may still read them. */
@@ -956,12 +977,12 @@ static int layouts_up(void)
     int i;
 
     memset(b, 0, sizeof b);
-    b[0].binding = 0; b[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; b[0].descriptorCount = 1;
-    b[1].binding = 1; b[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; b[1].descriptorCount = 1;
+    b[0].binding = 0; b[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; b[0].descriptorCount = 1;
+    b[1].binding = 1; b[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; b[1].descriptorCount = 1;
     b[2].binding = BIND_TEX2D; b[2].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE; b[2].descriptorCount = 4;
     b[3].binding = BIND_TEXCUBE; b[3].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE; b[3].descriptorCount = 4;
     b[4].binding = BIND_SAMPLER; b[4].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER; b[4].descriptorCount = 4;
-    b[5].binding = 2; b[5].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; b[5].descriptorCount = 1;
+    b[5].binding = 2; b[5].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; b[5].descriptorCount = 1;
     for (i = 0; i < 6; i++)
         b[i].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     li.bindingCount = 6;
@@ -972,7 +993,7 @@ static int layouts_up(void)
     pi.pSetLayouts = &s_dsl;
     if (!vk_ok(vkCreatePipelineLayout(s_dev, &pi, NULL, &s_layout), "vkCreatePipelineLayout"))
         return 0;
-    ps[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; ps[0].descriptorCount = 3 * POOL_SETS;
+    ps[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; ps[0].descriptorCount = 3 * POOL_SETS;
     ps[1].type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;  ps[1].descriptorCount = 8 * POOL_SETS;
     ps[2].type = VK_DESCRIPTOR_TYPE_SAMPLER;        ps[2].descriptorCount = 4 * POOL_SETS;
     dpi.maxSets = POOL_SETS;
@@ -1712,7 +1733,7 @@ static int surf_reads_as(const Surf *r, const Nv2aTexture *t)
 static VkImageView tex_get_body(const Nv2aTexture *t, int *cube_out)
 {
     Tex *e = NULL, *victim = NULL;
-    uint32_t i, stride = 0, cube = t->cube ? 1 : 0, levels, pitch, slot, faces;
+    uint32_t i, stride = 0, cube = t->cube ? 1 : 0, levels, pitch, slot, faces, bytes;
     uint64_t h;
 
     *cube_out = 0;
@@ -1725,12 +1746,12 @@ static VkImageView tex_get_body(const Nv2aTexture *t, int *cube_out)
     faces = cube ? 6u : 1u;
     if (cube)
         stride = nv2a_backend_cube_face_stride(t);
+    bytes = stride * (faces - 1) + nv2a_tex_bytes_all(t);
     /* Made from a surface: its image when it reads the same, else its
      * drawing goes to memory first (D3D11's tex_from_surface). */
     for (i = 0; i < SURFS; i++) {
         Surf *r = &s_surf[i];
-        if (!r->im.image || !overlaps(r->va, surf_bytes(r), t->offset,
-                                      stride * (faces - 1) + nv2a_tex_bytes_all(t)))
+        if (!r->im.image || !overlaps(r->va, surf_bytes(r), t->offset, bytes))
             continue;
         if (surf_reads_as(r, t)) {
             if (r == s_bound && r->snap.image)
@@ -1876,9 +1897,14 @@ static uint32_t aniso(void)
 static VkSampler sampler_get(const Nv2aTexture *t)
 {
     VkSamplerCreateInfo d = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+    /* The last sampler for each of these, before building its description. */
+    static struct { uint32_t filter, u, v; VkSampler s; } memo[32], *m;
     uint32_t mag = (t->filter >> 24) & 0xF, min = (t->filter >> 16) & 0xFF;
     int i;
 
+    m = &memo[((t->filter ^ (t->filter >> 16)) + t->addr_u * 7u + t->addr_v * 13u) & 31u];
+    if (m->s && m->filter == t->filter && m->u == t->addr_u && m->v == t->addr_v)
+        return m->s;
     if (nv2a_tex_mips_on()) {
         int min_lin = min == 2 || min == 4 || min == 6 || min == 7;
         int mag_lin = mag == 2 || mag == 4;
@@ -1905,8 +1931,12 @@ static VkSampler sampler_get(const Nv2aTexture *t)
     d.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     d.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
     for (i = 0; i < s_nsamp; i++)
-        if (!memcmp(&s_samp[i].k, &d, sizeof d))
-            return s_samp[i].s;
+        if (!memcmp(&s_samp[i].k, &d, sizeof d)) {
+            m->filter = t->filter;
+            m->u = t->addr_u;
+            m->v = t->addr_v;
+            return m->s = s_samp[i].s;
+        }
     if (s_nsamp == MAX_SAMP)
         return s_samp[0].s;
     s_samp[s_nsamp].k = d;
@@ -2631,7 +2661,7 @@ static void rec_record_clear(const Surf *r, int has_zeta, uint32_t flags, const 
 
 typedef struct { Surf *r; Ds *d; } LiveBegin;
 
-static int issue_draw(VkCommandBuffer cmd, VkPipeline *last_pipe, VkDescriptorPool pool, VkBuffer buf,
+static int issue_draw(VkCommandBuffer cmd, DrawBind *db, VkDescriptorPool pool, VkBuffer buf,
                       const VkDrawState *st, int has_vb, VkDeviceSize voff, int indexed, VkDeviceSize ioff,
                       VkDeviceSize coff, VkDeviceSize foff, VkDeviceSize poff,
                       uint32_t count, uint32_t tw, uint32_t th);
@@ -2664,49 +2694,56 @@ static void issue(const VkDrawState *st, const void *verts, VkDeviceSize vbytes,
         foff = ring_put_same(1, &st->f, sizeof st->f, s_ubo_align);
     if (st->vsc_bytes)
         poff = ring_put_same(2, vsc, st->vsc_bytes, s_ubo_align);
-    if (issue_draw(s_cmd, &s_last_pipe, s_dpool, s_ring, st, vbytes != 0, voff, indices != NULL, ioff,
+    if (issue_draw(s_cmd, &s_bind, s_dpool, s_ring, st, vbytes != 0, voff, indices != NULL, ioff,
                    coff, foff, poff, count, tw, th))
         s_sets++;
 }
 
-/* The draw itself on cmd: its descriptor set from pool, its vertices,
- * indices and constants at those offsets in buf. 0 if no set was left. */
-static int issue_draw(VkCommandBuffer cmd, VkPipeline *last_pipe, VkDescriptorPool pool, VkBuffer buf,
-                      const VkDrawState *st, int has_vb, VkDeviceSize voff, int indexed, VkDeviceSize ioff,
-                      VkDeviceSize coff, VkDeviceSize foff, VkDeviceSize poff,
-                      uint32_t count, uint32_t tw, uint32_t th)
+/* The set for st's textures and samplers, made on first use. */
+static VkDescriptorSet draw_set(DrawBind *db, VkDescriptorPool pool, VkBuffer buf, const VkDrawState *st)
 {
     VkDescriptorBufferInfo bi[3];
     VkDescriptorImageInfo i2[4], ic[4], is[4];
     VkWriteDescriptorSet w[6];
     VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
     VkDescriptorSet set;
-    VkViewport vp;
-    int nw = 0, i;
+    SetKey k;
+    uint64_t h;
+    uint32_t slot;
+    int i;
+
+    memset(&k, 0, sizeof k);
+    memcpy(k.v2, st->v2, sizeof k.v2);
+    memcpy(k.vc, st->vc, sizeof k.vc);
+    memcpy(k.smp, st->smp, sizeof k.smp);
+    k.vsc_bytes = st->vsc_bytes;
+    h = fnv64(&k, sizeof k, 1469598103934665603ull);
+    slot = (uint32_t)(h ^ (h >> 32)) & (BIND_SETS - 1);
+    if (db->sets[slot].set && !memcmp(&db->sets[slot].k, &k, sizeof k))
+        return db->sets[slot].set;
 
     ai.descriptorPool = pool;
     ai.descriptorSetCount = 1;
     ai.pSetLayouts = &s_dsl;
     if (!vk_ok(vkAllocateDescriptorSets(s_dev, &ai, &set), "vkAllocateDescriptorSets"))
-        return 0;
+        return VK_NULL_HANDLE;
     memset(w, 0, sizeof w);
     for (i = 0; i < 6; i++) {
         w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         w[i].dstSet = set;
     }
-    bi[0].buffer = buf; bi[0].offset = coff; bi[0].range = sizeof st->k;
-    w[nw].dstBinding = 0; w[nw].descriptorCount = 1;
-    w[nw].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; w[nw].pBufferInfo = &bi[0]; nw++;
-    if (st->combiner) {
-        bi[1].buffer = buf; bi[1].offset = foff; bi[1].range = sizeof st->f;
-        w[nw].dstBinding = 1; w[nw].descriptorCount = 1;
-        w[nw].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; w[nw].pBufferInfo = &bi[1]; nw++;
+    /* All three, used or not: each dynamic offset needs its buffer. */
+    for (i = 0; i < 3; i++) {
+        bi[i].buffer = buf;
+        bi[i].offset = 0;
+        w[i].dstBinding = (uint32_t)i;
+        w[i].descriptorCount = 1;
+        w[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+        w[i].pBufferInfo = &bi[i];
     }
-    if (st->vsc_bytes) {
-        bi[2].buffer = buf; bi[2].offset = poff; bi[2].range = st->vsc_bytes;
-        w[nw].dstBinding = 2; w[nw].descriptorCount = 1;
-        w[nw].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; w[nw].pBufferInfo = &bi[2]; nw++;
-    }
+    bi[0].range = sizeof st->k;
+    bi[1].range = sizeof st->f;
+    bi[2].range = st->vsc_bytes ? st->vsc_bytes : 16;
     for (i = 0; i < 4; i++) {
         i2[i].sampler = ic[i].sampler = VK_NULL_HANDLE;
         i2[i].imageView = st->v2[i];
@@ -2716,39 +2753,83 @@ static int issue_draw(VkCommandBuffer cmd, VkPipeline *last_pipe, VkDescriptorPo
         is[i].imageView = VK_NULL_HANDLE;
         is[i].imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     }
-    w[nw].dstBinding = BIND_TEX2D; w[nw].descriptorCount = 4;
-    w[nw].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE; w[nw].pImageInfo = i2; nw++;
-    w[nw].dstBinding = BIND_TEXCUBE; w[nw].descriptorCount = 4;
-    w[nw].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE; w[nw].pImageInfo = ic; nw++;
-    w[nw].dstBinding = BIND_SAMPLER; w[nw].descriptorCount = 4;
-    w[nw].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER; w[nw].pImageInfo = is; nw++;
-    vkUpdateDescriptorSets(s_dev, (uint32_t)nw, w, 0, NULL);
+    w[3].dstBinding = BIND_TEX2D; w[3].descriptorCount = 4;
+    w[3].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE; w[3].pImageInfo = i2;
+    w[4].dstBinding = BIND_TEXCUBE; w[4].descriptorCount = 4;
+    w[4].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE; w[4].pImageInfo = ic;
+    w[5].dstBinding = BIND_SAMPLER; w[5].descriptorCount = 4;
+    w[5].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER; w[5].pImageInfo = is;
+    vkUpdateDescriptorSets(s_dev, 6, w, 0, NULL);
+    db->sets[slot].k = k;
+    db->sets[slot].set = set;
+    return set;
+}
 
-    if (st->pipe != *last_pipe) {
+/* The draw itself on cmd: its descriptor set from pool, its vertices,
+ * indices and constants at those offsets in buf. 0 if no set was left. */
+static int issue_draw(VkCommandBuffer cmd, DrawBind *db, VkDescriptorPool pool, VkBuffer buf,
+                      const VkDrawState *st, int has_vb, VkDeviceSize voff, int indexed, VkDeviceSize ioff,
+                      VkDeviceSize coff, VkDeviceSize foff, VkDeviceSize poff,
+                      uint32_t count, uint32_t tw, uint32_t th)
+{
+    const uint32_t off[3] = { (uint32_t)coff, (uint32_t)foff, (uint32_t)poff };     /* in binding order */
+    const float bias = st->has_bias ? st->bias : 0.0f, slope = st->has_bias ? st->slope : 0.0f;
+    const int all = !db->pipe;
+    VkDescriptorSet set = draw_set(db, pool, buf, st);
+
+    if (!set)
+        return 0;
+    if (st->pipe != db->pipe) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, st->pipe);
-        *last_pipe = st->pipe;
+        db->pipe = st->pipe;
         if (cmd == s_cmd)
             s_pf_binds++;
     }
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_layout, 0, 1, &set, 0, NULL);
+    if (all || set != db->set || memcmp(off, db->off, sizeof off)) {
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_layout, 0, 1, &set, 3, off);
+        db->set = set;
+        memcpy(db->off, off, sizeof off);
+    }
     if (has_vb)
         vkCmdBindVertexBuffers(cmd, 0, 1, &buf, &voff);
+    if (all)
+        db->indexed = 0;
+    if (indexed && !db->indexed) {
+        vkCmdBindIndexBuffer(cmd, buf, 0, VK_INDEX_TYPE_UINT32);
+        db->indexed = 1;
+    }
+    if (all || tw != db->tw || th != db->th) {
+        /* D3D's y-down clip space: a viewport of negative height. */
+        VkViewport vp;
+        vp.x = 0.0f;
+        vp.y = (float)th;
+        vp.width = (float)tw;
+        vp.height = -(float)th;
+        vp.minDepth = 0.0f;
+        vp.maxDepth = 1.0f;
+        vkCmdSetViewport(cmd, 0, 1, &vp);
+        db->tw = tw;
+        db->th = th;
+    }
+    if (all || memcmp(&st->sc, &db->sc, sizeof db->sc)) {
+        vkCmdSetScissor(cmd, 0, 1, &st->sc);
+        db->sc = st->sc;
+    }
+    if (all || memcmp(st->bc, db->bc, sizeof db->bc)) {
+        vkCmdSetBlendConstants(cmd, st->bc);
+        memcpy(db->bc, st->bc, sizeof db->bc);
+    }
+    if (all || st->sref != db->sref) {
+        vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, st->sref);
+        db->sref = st->sref;
+    }
+    if (all || bias != db->bias || slope != db->slope) {
+        vkCmdSetDepthBias(cmd, bias, 0.0f, slope);
+        db->bias = bias;
+        db->slope = slope;
+    }
     if (indexed)
-        vkCmdBindIndexBuffer(cmd, buf, ioff, VK_INDEX_TYPE_UINT32);
-    /* D3D's y-down clip space: a viewport of negative height. */
-    vp.x = 0.0f;
-    vp.y = (float)th;
-    vp.width = (float)tw;
-    vp.height = -(float)th;
-    vp.minDepth = 0.0f;
-    vp.maxDepth = 1.0f;
-    vkCmdSetViewport(cmd, 0, 1, &vp);
-    vkCmdSetScissor(cmd, 0, 1, &st->sc);
-    vkCmdSetBlendConstants(cmd, st->bc);
-    vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, st->sref);
-    vkCmdSetDepthBias(cmd, st->has_bias ? st->bias : 0.0f, 0.0f, st->has_bias ? st->slope : 0.0f);
-    if (indexed)
-        vkCmdDrawIndexed(cmd, count, 1, 0, 0, 0);
+        vkCmdDrawIndexed(cmd, count, 1, (uint32_t)(ioff / 4), 0, 0);
     else
         vkCmdDraw(cmd, count, 1, 0, 0);
     return 1;
@@ -5343,7 +5424,7 @@ static VkDescriptorPool s_idpool;
 static uint32_t         s_idpool_sets;
 static HostBuf          s_iring;
 static VkDeviceSize     s_iring_pos;
-static VkPipeline       s_ilast_pipe;
+static DrawBind         s_ibind;
 static int              s_irendering;
 
 static int lane_up(uint32_t sets, VkDeviceSize ring_bytes)
@@ -5368,7 +5449,7 @@ static int lane_up(uint32_t sets, VkDeviceSize ring_bytes)
         s_idpool = VK_NULL_HANDLE;
         s_idpool_sets = 0;
         sets = sets * 2 > 4096 ? sets * 2 : 4096;
-        ps[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; ps[0].descriptorCount = 3 * sets;
+        ps[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; ps[0].descriptorCount = 3 * sets;
         ps[1].type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;  ps[1].descriptorCount = 8 * sets;
         ps[2].type = VK_DESCRIPTOR_TYPE_SAMPLER;        ps[2].descriptorCount = 4 * sets;
         dpi.maxSets = sets;
@@ -5384,7 +5465,7 @@ static int lane_up(uint32_t sets, VkDeviceSize ring_bytes)
     vkResetDescriptorPool(s_dev, s_idpool, 0);
     vkResetCommandPool(s_dev, s_ipool, 0);
     s_iring_pos = 0;
-    s_ilast_pipe = VK_NULL_HANDLE;
+    memset(&s_ibind, 0, sizeof s_ibind);
     s_irendering = 0;
     return 1;
 }
@@ -5581,7 +5662,7 @@ static int interp_replay(const RecFrame *prev, const RecFrame *curr, float t)
             foff = lane_put(&c->ds.f, sizeof c->ds.f, s_ubo_align);
         if (c->ds.vsc_bytes)
             poff = lane_put(vsc, c->ds.vsc_bytes, s_ubo_align);
-        if (!issue_draw(s_icmd, &s_ilast_pipe, s_idpool, s_iring.buf, &c->ds, c->vb_bytes != 0,
+        if (!issue_draw(s_icmd, &s_ibind, s_idpool, s_iring.buf, &c->ds, c->vb_bytes != 0,
                         vbase + c->vb_off, indexed, ibase + c->ib_off * 4u, coff, foff, poff,
                         indexed ? c->ib_count : c->vtx_count, s_interp_w, s_interp_h))
             break;

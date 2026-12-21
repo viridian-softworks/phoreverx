@@ -2235,3 +2235,33 @@ the extra input, the Vulkan validation layer (not installed here).
 - Drawing takes 15-17 ms of the push-buffer thread there, against 5-9 ms in the areas that hold 30 fps. In De Rol Le the
   GPU is busy only 13-14 ms and the main thread mostly waits, so the limit is that thread's CPU work, not the GPU. Its samples are
   spread out: `__memcpy` 6.4 of about 42 points, the clock 3.4, `vk_draw_entry` 2.7, `fetch_attr` 2.0, the rest under 2 each.
+
+## Pass 66: De Rol Le at 30 fps on the RG476H: less work per draw (2026-12-21)
+
+**Correction to passes 63-65.** Their handheld runs used the PC's `pso.ini` (`FrameRate = monitor`), so every draw was also
+recorded for in-between frames that a headless run never shows. The default, 30, records nothing. `RECOMP_VK_PROFILE=1`
+cost about 2 ms more. `private/parity/android_field.sh` now sets 30.
+
+**Fix.**
+- `src/nv2a_vk_backend.c`: the constants are dynamic uniform buffers, so draws with the same textures and samplers share a
+  descriptor set (`draw_set`, 64 kept per pool) instead of building one each. Viewport, scissor, blend constants, stencil
+  reference, depth bias and index buffer are sent only when they change (`DrawBind`). Samplers are remembered by their
+  registers, and `tex_get_body` works out the texture's size once, not once per surface.
+- `sdk/src/kernel/nv2a_pb_exec.c`: a fixed-function batch sent inline has no repeated vertices, so the search for them is skipped.
+
+**Result** in De Rol Le on the RG476H, average frame time over about 40 s:
+
+| Build | Setting | Frame | Frames of 35 ms or more |
+|---|---|---|---|
+| pass 65 | monitor, profiler on | 39.5-41.6 ms | |
+| pass 65 | monitor | 38.7 ms | |
+| pass 65 | 30 | 34.4 ms | 13% |
+| pass 66 | 30 | 33.4 ms (the game's own limit) | 5% |
+
+The push-buffer thread still works about 28 ms of each 33 ms there (estimated from CPU samples). The fight isn't the same from run
+to run. Mine 1 held 33.4 ms with and without the fix, but without the crowd of Gillchics that was slow in pass 65.
+
+**Verified.** Handheld: De Rol Le and Mine 1, no failed ICALLs, pictures look right. Windows (MSVC, RTX 3080): in Pioneer 2 only
+animated things differ from the pass 65 build; D3D11 draws it correctly. Vulkan's in-between frames, drawn headless by a temporary test
+edit: over 99% of draws matched, pictures right standing and walking. Not tested: Linux and Deck, the Vulkan validation
+layer (not installed here), frame rates above 30 on the handheld, long sessions.

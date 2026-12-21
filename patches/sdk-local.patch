@@ -465,7 +465,7 @@ index 87788ed..11da1c9 100644
   * of the semaphore the title reads GPU progress from (for XDK D3D, the
   * pointer at device+0x30). The executor writes each release there once it
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index fa82d87..0afc308 100644
+index fa82d87..f52acad 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
 @@ -34,6 +34,7 @@
@@ -1252,7 +1252,7 @@ index fa82d87..0afc308 100644
          return;
      }
      /* Back to screen space: divide by the (now positive) w. */
-@@ -3600,24 +4042,924 @@ static int transform_vertex(uint32_t index, Nv2aVshOutput *out)
+@@ -3600,24 +4042,931 @@ static int transform_vertex(uint32_t index, Nv2aVshOutput *out)
      return 1;
  }
  
@@ -1940,7 +1940,14 @@ index fa82d87..0afc308 100644
 +        s_ffp_in = p;
 +        s_ffp_in_cap = cap;
 +    }
-+    for (i = 0; i < n; i++) {
++    if (s_gpu.inline_active) {      /* its indices count up from 0: no vertex twice */
++        for (; nv < n; nv++) {
++            if (!ffp_fetch_vertex(nv, col_at, tc0_at, &s_ffp_in[nv],
++                                  &all_nrm, &all_vc, &all_spec))
++                return 0;
++            s_pb_slot[nv] = nv;
++        }
++    } else for (i = 0; i < n; i++) {
 +        uint32_t idx = s_gpu.idx[i];
 +        uint32_t h = (idx * 2654435761u) & (PB_SLOT_TABLE - 1);
 +        while (s_pb_gen[h] == s_pb_cur && s_pb_key[h] != idx)
@@ -2181,7 +2188,7 @@ index fa82d87..0afc308 100644
      xf_set_viewport();
      {
          const VertexAttr *tc = texcoord_attr();
-@@ -3746,11 +5088,20 @@ static void raster_batch_program(void)
+@@ -3746,11 +5095,20 @@ static void raster_batch_program(void)
              raster_xf_clipped(&s_xf[i], &s_xf[i+3], &s_xf[i+2]);
          }
          break;
@@ -2202,7 +2209,7 @@ index fa82d87..0afc308 100644
      if (backend_draws())
          backend_flush(!s_xf_no_tex);
  }
-@@ -3761,7 +5112,7 @@ static void raster_batch(void)
+@@ -3761,7 +5119,7 @@ static void raster_batch(void)
      uint32_t before = s_gpu.tris_drawn;
      int textured = 0;
  
@@ -2211,7 +2218,7 @@ index fa82d87..0afc308 100644
          return;
      if (batch_uses_program() || batch_is_ffp()) {
          raster_batch_program();
-@@ -3906,6 +5257,41 @@ static int exec_verbose(void)
+@@ -3906,6 +5264,41 @@ static int exec_verbose(void)
      return on;
  }
  
@@ -2253,7 +2260,7 @@ index fa82d87..0afc308 100644
  static void draw_primitive(void)
  {
      float v[4];
-@@ -3914,7 +5300,10 @@ static void draw_primitive(void)
+@@ -3914,7 +5307,10 @@ static void draw_primitive(void)
      if (!s_gpu.prim || !s_gpu.idx_count)
          return;
      s_gpu.draws++;
@@ -2265,7 +2272,7 @@ index fa82d87..0afc308 100644
          fprintf(stderr, "  [GPU] draw #%u\n", s_gpu.draws);
      s_gpu.verts += s_gpu.idx_count;
  
-@@ -3938,6 +5327,48 @@ static void draw_primitive(void)
+@@ -3938,6 +5334,48 @@ static void draw_primitive(void)
          uint32_t t0 = s_gpu.tris_drawn;
          uint64_t p0 = s_gpu.pixels;
          raster_batch();
@@ -2314,7 +2321,7 @@ index fa82d87..0afc308 100644
          if (s_ftrace == 2) {
              fprintf(stderr, "[FTRACE] %s prim %u n %u surf %08X %ux%u+%u+%u"
                      " pitch %u | tex %s %08X %ux%u fmt %02X | blend %u %X/%X"
-@@ -4071,6 +5502,7 @@ static void draw_primitive(void)
+@@ -4071,6 +5509,7 @@ static void draw_primitive(void)
              }
          }
      }
@@ -2322,7 +2329,7 @@ index fa82d87..0afc308 100644
  }
  
  /* Draw the vertices the title wrote straight into the pushbuffer.
-@@ -4114,7 +5546,7 @@ static void draw_inline_array(void)
+@@ -4114,7 +5553,7 @@ static void draw_inline_array(void)
          goto out;
  
      count = (s_gpu.inline_count * 4) / vsize;
@@ -2331,7 +2338,7 @@ index fa82d87..0afc308 100644
          goto out;
      for (a = 0; a < NV_VERTEX_ATTRS; a++)
          if (s_gpu.attr[a].size)
-@@ -4152,7 +5584,7 @@ static void draw_immediate(void)
+@@ -4152,7 +5591,7 @@ static void draw_immediate(void)
      VertexAttr saved[NV_VERTEX_ATTRS];
      uint32_t i;
  
@@ -2340,7 +2347,7 @@ index fa82d87..0afc308 100644
          return;
  
      memcpy(saved, s_gpu.attr, sizeof saved);
-@@ -4425,6 +5857,11 @@ static uint32_t flip_clock(uint64_t now_ns, int *ok)
+@@ -4425,6 +5864,11 @@ static uint32_t flip_clock(uint64_t now_ns, int *ok)
  }
  
  /* Once per pass of the ack loop: 1 while a flip is held. */
@@ -2352,7 +2359,7 @@ index fa82d87..0afc308 100644
  int nv2a_pb_exec_flip_poll(void)
  {
      uint64_t now;
-@@ -4435,7 +5872,10 @@ int nv2a_pb_exec_flip_poll(void)
+@@ -4435,7 +5879,10 @@ int nv2a_pb_exec_flip_poll(void)
          return 0;
      now = xbox_HostNowNs();
      c = flip_clock(now, &ok);
@@ -2364,7 +2371,7 @@ index fa82d87..0afc308 100644
  }
  
  /* The hold's line in the periodic [GPU] report, then reset. */
-@@ -4513,6 +5953,44 @@ int nv2a_pb_exec_run(uint32_t method, const uint32_t *p, uint32_t n)
+@@ -4513,6 +5960,44 @@ int nv2a_pb_exec_run(uint32_t method, const uint32_t *p, uint32_t n)
      return 1;
  }
  
@@ -2409,7 +2416,7 @@ index fa82d87..0afc308 100644
  void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
  {
      /* BACK_END_WRITE_SEMAPHORE_RELEASE. The title's pointer already names the
-@@ -4520,6 +5998,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4520,6 +6005,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
       * held 0xFF000000 at times, which put the write outside guest memory). */
      if (subch == 0 && method == 0x1D70 && s_sem_va) {
          uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
@@ -2419,7 +2426,7 @@ index fa82d87..0afc308 100644
          *(volatile uint32_t *)(mem + s_sem_va) = param;
          return;
      }
-@@ -4616,10 +6097,32 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4616,10 +6104,32 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                  param = (param & ~0x7Cu) | ((sem & 0x1Fu) << 2);
              }
          }
@@ -2452,7 +2459,7 @@ index fa82d87..0afc308 100644
          note_unhandled(method, param);
          return;
      }
-@@ -4723,7 +6226,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4723,7 +6233,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                      param, s_gpu.color_offset, s_gpu.clip_w, s_gpu.clip_h,
                      s_gpu.clear_color, 10);
          clear_surface(param);
@@ -2463,7 +2470,7 @@ index fa82d87..0afc308 100644
              zbuf_clear();
          break;
  
-@@ -4868,6 +6373,35 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4868,6 +6380,35 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
              xbox_FramebufferWindowFrameStats(s_gpu.draws - draws_at_flip);
              draws_at_flip = s_gpu.draws;
          }
@@ -2499,7 +2506,7 @@ index fa82d87..0afc308 100644
          if (s_gpu.pitch) {
              extern void xbox_FramebufferWindowPresent(uint32_t, uint32_t);
              uint32_t done = s_gpu.drawn_offset ? s_gpu.drawn_offset
-@@ -4926,6 +6460,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4926,6 +6467,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
              xbox_FlipHoldStall(&s_flip_hold, stall_vbl, stall_ns,
                                 clock_ok && !nv2a_pb_scan_in_call());
          }
@@ -2508,7 +2515,7 @@ index fa82d87..0afc308 100644
          return;
      }
  
-@@ -5208,6 +6744,21 @@ static void peek_chain(void)
+@@ -5208,6 +6751,21 @@ static void peek_chain(void)
      fflush(stderr);
  }
  
@@ -2530,7 +2537,7 @@ index fa82d87..0afc308 100644
  void nv2a_pb_exec_report(void)
  {
      peek_addresses();
-@@ -5230,9 +6781,12 @@ void nv2a_pb_exec_report(void)
+@@ -5230,9 +6788,12 @@ void nv2a_pb_exec_report(void)
          static unsigned long last_ms;
          unsigned long now = (unsigned long)(clock() * 1000.0 / CLOCKS_PER_SEC);
          if (last_ms && now > last_ms)
@@ -2545,7 +2552,7 @@ index fa82d87..0afc308 100644
          last_flips = s_gpu.flips;
          last_ms = now;
      }
-@@ -5267,6 +6821,12 @@ void nv2a_pb_exec_report(void)
+@@ -5267,6 +6828,12 @@ void nv2a_pb_exec_report(void)
      fprintf(stderr, "[GPU] vertex programs: %u batches, %u vertices;"
                      " %u triangles dropped behind the eye\n",
              s_gpu.batches_program, s_gpu.verts_program, s_gpu.tris_behind);
