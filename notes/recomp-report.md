@@ -2228,3 +2228,10 @@ any GPU. GPUs with clip distances are unchanged.
 normal against forced: in Pioneer 2 only animated things differ (idle pose, screens, lights). The Forest 1 pictures
 can't be compared: the warp landed in different places. Not tested: combat, crowded areas, D3D11's forced fallback with
 the extra input, the Vulkan validation layer (not installed here).
+
+**Combat on the RG476H** (same build, invincible, offline, one player; no failed ICALLs). Average frame time over 300-frame windows:
+- 33-35 ms: Dragon, Cave 1 and Ruins 1 with several enemies. Also Forest 2, where no enemies were in the picture.
+- 39.5-41.6 ms (about 25 fps): De Rol Le. 39.8 ms: Mine 1 with several Gillchics (one window).
+- Drawing takes 15-17 ms of the push-buffer thread there, against 5-9 ms in the areas that hold 30 fps. In De Rol Le the
+  GPU is busy only 13-14 ms and the main thread mostly waits, so the limit is that thread's CPU work, not the GPU. Its samples are
+  spread out: `__memcpy` 6.4 of about 42 points, the clock 3.4, `vk_draw_entry` 2.7, `fetch_attr` 2.0, the rest under 2 each.
