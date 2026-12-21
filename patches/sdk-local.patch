@@ -3064,10 +3064,10 @@ index 0000000..e2103f2
 +#endif /* XBOXRECOMP_HOST_BARRIER_H */
 \ No newline at end of file
 diff --git a/src/platform/win32_compat.c b/src/platform/win32_compat.c
-index deeb2c2..81192df 100644
+index deeb2c2..c9eb39a 100644
 --- a/src/platform/win32_compat.c
 +++ b/src/platform/win32_compat.c
-@@ -40,6 +40,12 @@
+@@ -40,6 +40,17 @@
  #else
  #include <sys/sysinfo.h>
  #endif
@@ -3077,10 +3077,15 @@ index deeb2c2..81192df 100644
 +#include <link.h>
 +#include <ucontext.h>
 +#endif
++#if defined(__ANDROID__)
++/* Android's C library has these from API 36 only. */
++#define pthread_setaffinity_np(th, n, set) sched_setaffinity(pthread_gettid_np(th), (n), (set))
++#define pthread_getaffinity_np(th, n, set) sched_getaffinity(pthread_gettid_np(th), (n), (set))
++#endif
  
  /* ===================================================================== */
  /* Last-error (thread-local)                                             */
-@@ -74,6 +80,9 @@ LONGLONG InterlockedCompareExchange64(volatile LONGLONG *p, LONGLONG xchg, LONGL
+@@ -74,6 +85,9 @@ LONGLONG InterlockedCompareExchange64(volatile LONGLONG *p, LONGLONG xchg, LONGL
      return cmp;
  }
  
@@ -3090,7 +3095,15 @@ index deeb2c2..81192df 100644
  PVOID InterlockedCompareExchangePointer(PVOID volatile *p, PVOID xchg, PVOID cmp)
  {
      __atomic_compare_exchange_n(p, &cmp, xchg, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-@@ -291,6 +300,8 @@ typedef struct w32_object {
+@@ -271,6 +285,7 @@ typedef struct w32_object {
+     /* event */
+     int             signaled;
+     int             manual_reset;
++    unsigned        set_count;      /* manual-reset: SetEvent/PulseEvent calls */
+ 
+     /* semaphore */
+     long            sem_count;
+@@ -291,6 +306,8 @@ typedef struct w32_object {
      LPTHREAD_START_ROUTINE start;
      LPVOID          start_param;
      int             priority;
@@ -3099,7 +3112,41 @@ index deeb2c2..81192df 100644
      PAPCFUNC        apc_func[W32_MAX_APC];
      ULONG_PTR       apc_data[W32_MAX_APC];
      int             apc_count;
-@@ -1133,36 +1144,253 @@ BOOL GetExitCodeThread(HANDLE h, LPDWORD exitCode)
+@@ -737,11 +754,16 @@ static DWORD wait_single(w32_object *o, DWORD ms)
+ 
+     pthread_mutex_lock(&o->lock);
+     DWORD result = WAIT_OBJECT_0;
++    /* Setting a manual-reset event releases every thread waiting at that
++     * moment, even if one of them resets it before the others get to run. */
++    const unsigned set_count = o->set_count;
+ 
+     for (;;) {
+         int ready = 0;
+         switch (o->kind) {
+-        case K_EVENT:  ready = o->signaled; break;
++        case K_EVENT:
++            ready = o->signaled || (o->manual_reset && o->set_count != set_count);
++            break;
+         case K_THREAD: ready = o->exited;   break;
+         case K_SEM:    ready = (o->sem_count > 0); break;
+         case K_MUTEX:
+@@ -906,6 +928,7 @@ BOOL SetEvent(HANDLE h)
+     if (!o || o->kind != K_EVENT) return FALSE;
+     pthread_mutex_lock(&o->lock);
+     o->signaled = 1;
++    o->set_count++;
+     pthread_cond_broadcast(&o->cond);
+     pthread_mutex_unlock(&o->lock);
+     return TRUE;
+@@ -927,6 +950,7 @@ BOOL PulseEvent(HANDLE h)
+     if (!o || o->kind != K_EVENT) return FALSE;
+     pthread_mutex_lock(&o->lock);
+     o->signaled = 1;
++    o->set_count++;
+     pthread_cond_broadcast(&o->cond);
+     o->signaled = 0;
+     pthread_mutex_unlock(&o->lock);
+@@ -1133,36 +1157,263 @@ BOOL GetExitCodeThread(HANDLE h, LPDWORD exitCode)
      return TRUE;
  }
  
@@ -3138,9 +3185,19 @@ index deeb2c2..81192df 100644
 +
 +static int susp_bias_cb(struct dl_phdr_info *info, size_t size, void *data)
 +{
++    /* The executable is the object this function is in. glibc lists it first,
++     * Android lists the linker first. */
++    uintptr_t here = (uintptr_t)&susp_bias_cb;
++    int i;
 +    (void)size;
-+    *(uintptr_t *)data = (uintptr_t)info->dlpi_addr;
-+    return 1;   /* the first object is the executable */
++    for (i = 0; i < info->dlpi_phnum; i++) {
++        const ElfW(Phdr) *p = &info->dlpi_phdr[i];
++        if (p->p_type == PT_LOAD && here - (uintptr_t)(info->dlpi_addr + p->p_vaddr) < p->p_memsz) {
++            *(uintptr_t *)data = (uintptr_t)info->dlpi_addr;
++            return 1;
++        }
++    }
++    return 0;
 +}
 +
 +/* The address ranges of the recompiled functions. Runs of consecutive sub_*
@@ -3359,6 +3416,36 @@ index deeb2c2..81192df 100644
      pthread_mutex_unlock(&o->lock);
      return prev;
  }
+@@ -1171,6 +1422,10 @@ BOOL TerminateThread(HANDLE h, DWORD exitCode)
+ {
+     w32_object *o = obj_from_handle(h);
+     if (!o || o->kind != K_THREAD) return FALSE;
++#if defined(__ANDROID__)
++    (void)exitCode;
++    return FALSE;   /* Android has no pthread_cancel */
++#else
+     pthread_cancel(o->thread);
+     pthread_mutex_lock(&o->lock);
+     o->exit_code = exitCode;
+@@ -1179,6 +1434,7 @@ BOOL TerminateThread(HANDLE h, DWORD exitCode)
+     pthread_cond_broadcast(&o->cond);
+     pthread_mutex_unlock(&o->lock);
+     return TRUE;
++#endif
+ }
+ 
+ BOOL SetThreadPriority(HANDLE h, int priority)
+@@ -1728,6 +1984,10 @@ VOID SecureZeroMemory(PVOID ptr, SIZE_T cnt)
+ {
+ #if defined(__APPLE__)
+     memset_s(ptr, cnt, 0, cnt);
++#elif defined(__ANDROID__)
++    /* No explicit_bzero: the asm keeps the memset from being dropped. */
++    memset(ptr, 0, cnt);
++    __asm__ __volatile__("" : : "r"(ptr) : "memory");
+ #else
+     explicit_bzero(ptr, cnt);
+ #endif
 diff --git a/src/platform/win32_compat.h b/src/platform/win32_compat.h
 index 2b7859c..87f65d9 100644
 --- a/src/platform/win32_compat.h
@@ -4006,6 +4093,53 @@ index d3433f0..b8eccfb 100644
  #include <setjmp.h>
  jmp_buf *recomp_setjmp_slot(uint32_t buf_va);
  int recomp_guest_longjmp(uint32_t buf_va, uint32_t value);
+diff --git a/tests/win32_thread_posix/test_main.c b/tests/win32_thread_posix/test_main.c
+index 1a01071..03ac7fb 100644
+--- a/tests/win32_thread_posix/test_main.c
++++ b/tests/win32_thread_posix/test_main.c
+@@ -65,11 +65,42 @@ static void run(int pseudo, const char *what)
+     CloseHandle(h);
+ }
+ 
++static DWORD WINAPI waits_for(LPVOID event)
++{
++    return WaitForSingleObject((HANDLE)event, 2000);
++}
++
++/* A title clears its vblank event right after another thread is woken by it:
++ * setting a manual-reset event must release every thread already waiting. */
++static void set_then_reset(void)
++{
++    HANDLE e = CreateEventA(NULL, TRUE, FALSE, NULL), h[4];
++    DWORD tid, code, released = 0;
++    int i;
++
++    for (i = 0; i < 4; i++)
++        h[i] = CreateThread(NULL, 0, waits_for, e, 0, &tid);
++    sleep_ms(100);
++    SetEvent(e);
++    ResetEvent(e);
++    for (i = 0; i < 4; i++) {
++        WaitForSingleObject(h[i], 5000);
++        if (GetExitCodeThread(h[i], &code) && code == WAIT_OBJECT_0)
++            released++;
++        CloseHandle(h[i]);
++    }
++    check(released == 4, "SetEvent releases all waiters despite ResetEvent",
++          "a waiter missed the event");
++    check(WaitForSingleObject(e, 0) == WAIT_TIMEOUT, "the event is reset afterwards", NULL);
++    CloseHandle(e);
++}
++
+ int main(void)
+ {
+     printf("win32 thread shim (POSIX)\n");
+     run(0, "SuspendThread(own handle) parks the thread");
+     run(1, "SuspendThread(pseudo-handle) parks the thread");
++    set_then_reset();
+     printf("%s: %d failure(s)\n", failures ? "FAIL" : "PASS", failures);
+     return failures ? 1 : 0;
+ }
 diff --git a/tools/recomp/lifter.py b/tools/recomp/lifter.py
 index 02387bf..bf80fd9 100644
 --- a/tools/recomp/lifter.py

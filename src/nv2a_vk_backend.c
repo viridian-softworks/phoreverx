@@ -359,6 +359,37 @@ static uint32_t mem_type(uint32_t bits, VkMemoryPropertyFlags want)
     return UINT32_MAX;
 }
 
+/* Memory the CPU reads GPU results from: cached, or each read goes to RAM. Phone
+ * GPUs (Mali) have it only without COHERENT, so host_read_begin comes before the reads. */
+static uint32_t mem_type_read(uint32_t bits)
+{
+    const VkMemoryPropertyFlags vis = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    uint32_t t = mem_type(bits, vis | VK_MEMORY_PROPERTY_HOST_CACHED_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (t == UINT32_MAX)
+        t = mem_type(bits, vis | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    if (t == UINT32_MAX)
+        t = mem_type(bits, vis | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    return t;
+}
+
+/* After the GPU's copies into read-back buffers, on cmd: make them visible to the CPU. */
+static void host_read_barrier(VkCommandBuffer cmd)
+{
+    VkMemoryBarrier b = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    b.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &b, 0, NULL, 0, NULL);
+}
+
+/* Before the CPU reads mapped memory the GPU has finished with. */
+static void host_read_begin(VkDeviceMemory mem)
+{
+    VkMappedMemoryRange r = { VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE };
+    r.memory = mem;
+    r.size = VK_WHOLE_SIZE;
+    vkInvalidateMappedMemoryRanges(s_dev, 1, &r);
+}
+
 /* RECOMP_VK_VALIDATION=1: the layer's warnings and errors, each once. */
 static VKAPI_ATTR VkBool32 VKAPI_CALL vk_debug(VkDebugUtilsMessageSeverityFlagBitsEXT sev,
                                                VkDebugUtilsMessageTypeFlagsEXT type,
@@ -1148,12 +1179,7 @@ static int surf_alloc(Surf *r)
         return 0;
     vkGetBufferMemoryRequirements(s_dev, r->stage, &mr);
     ai.allocationSize = mr.size;
-    ai.memoryTypeIndex = mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
-                                                    | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
-                                                    | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-    if (ai.memoryTypeIndex == UINT32_MAX)
-        ai.memoryTypeIndex = mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
-                                                        | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    ai.memoryTypeIndex = mem_type_read(mr.memoryTypeBits);
     return vk_ok(vkAllocateMemory(s_dev, &ai, NULL, &r->stage_mem), "vkAllocateMemory (staging)")
         && vk_ok(vkBindBufferMemory(s_dev, r->stage, r->stage_mem, 0), "vkBindBufferMemory")
         && vk_ok(vkMapMemory(s_dev, r->stage_mem, 0, VK_WHOLE_SIZE, 0, &r->map), "vkMapMemory");
@@ -1202,6 +1228,7 @@ static void write_back(uint32_t va, uint32_t bytes, int force)
     }
     if (!any)
         return;
+    host_read_barrier(s_cmd);
     cmd_finish();
     PF_BEGIN;
     for (i = 0; i < SURFS; i++) {
@@ -1211,6 +1238,7 @@ static void write_back(uint32_t va, uint32_t bytes, int force)
         uint32_t row;
         if (!r->wb)
             continue;
+        host_read_begin(r->stage_mem);
         r->wb = 0;
         r->dirty = 0;
         r->kept = 0;
@@ -5218,10 +5246,9 @@ static int host_buf_for(HostBuf *hb, VkDeviceSize bytes, VkBufferUsageFlags usag
         return 0;
     vkGetBufferMemoryRequirements(s_dev, hb->buf, &mr);
     ai.allocationSize = mr.size;
-    ai.memoryTypeIndex = mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
-                                                    | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
-                                                    | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-    if (ai.memoryTypeIndex == UINT32_MAX)
+    if (usage == VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+        ai.memoryTypeIndex = mem_type_read(mr.memoryTypeBits);
+    else        /* the CPU writes it */
         ai.memoryTypeIndex = mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
                                                         | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     if (!vk_ok(vkAllocateMemory(s_dev, &ai, NULL, &hb->mem), "vkAllocateMemory (frame)")
@@ -5249,6 +5276,7 @@ static void copy_to_host_on(VkCommandBuffer cmd, Img *im, uint32_t w, uint32_t h
     c.imageExtent.height = h;
     c.imageExtent.depth = 1;
     vkCmdCopyImageToBuffer(cmd, im->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, hb->buf, 1, &c);
+    host_read_barrier(cmd);
 }
 
 static void copy_to_host(Img *im, uint32_t w, uint32_t h, const HostBuf *hb)
@@ -5270,6 +5298,7 @@ static int host_pixels(const HostBuf *hb, uint32_t w, uint32_t h, uint32_t bpp,
         *buf = p;
         *cap = need;
     }
+    host_read_begin(hb->mem);
     if (bpp == 4) {
         memcpy(*buf, hb->map, (size_t)need * 4);        /* B8G8R8A8: 0xAARRGGBB */
     } else {

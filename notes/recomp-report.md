@@ -2151,3 +2151,60 @@ a fresh clone. Not checked: MSVC, or other threads that share guest memory (soun
 - `susp_load_ranges` reads `/proc/self/exe`: right for a command-line program, wrong for a game pack `.so`.
 - SDL2's Android version expects a Java app, so a command-line test needs SDL2 with dummy drivers, or none.
 - Zig's linker crashes on CMake's `--dependency-file`; the link here was run by hand without it.
+
+## Pass 63: the game compiles and links for Android (2026-12-21)
+
+Built with NDK r30 for `arm64-v8a`, API 30, as a command-line program. Pass 64 runs it.
+
+**Fix** (`sdk/src/platform/win32_compat.c`, Android only):
+- `pthread_setaffinity_np` / `pthread_getaffinity_np` come only with API 36: `sched_setaffinity` / `sched_getaffinity`
+  with the thread's id instead.
+- No `pthread_cancel`: `TerminateThread` returns FALSE. Nothing calls it.
+- No `explicit_bzero`: `memset` and a compiler barrier.
+
+Everything else compiled as it was.
+
+**How it was built.**
+- `android.toolchain.cmake`, `ANDROID_PLATFORM=android-30`, `ANDROID_STL=c++_static`, `XBOXRECOMP_BUILD_D3D8=OFF`, `-g0`.
+- SDL2 2.30.11 with dummy drivers: the NDK's clang under a plain Linux toolchain file with `-U__ANDROID__`, which leaves
+  out SDL's Java side. The game is built with `SDL_MAIN_HANDLED`.
+- `window_sdl.cpp` and RmlUi's renderer are desktop GL. To link, `GLESv3` and an object with glad's table stand in.
+  This build can't open a window.
+
+**Verified.** 45.7 MB, all 25,020 `sub_*` functions, only system libraries needed, segments aligned for 16 KB pages. The
+fences of pass 62 are in the machine code (`transform_span` is inlined, not looked at). The changed file still compiles for
+ARM64 Linux; the SDK patch applies to a fresh clone.
+
+**To run:** `private/parity/android_run.ps1` copies the program, disc files and test save to the device and plays to
+Pioneer 2 with `RECOMP_VK_PROFILE=1`, the guest threads on its fastest core.
+
+**To watch for:** a GPU without `shaderClipDistance`, as Mali may be. The Vulkan renderer then transforms every vertex on
+the CPU: right, but slower. The D3D11 renderer has a fallback that clips in the pixel shaders (pass 42); Vulkan doesn't.
+
+## Pass 64: the game runs on an Android handheld (2026-12-21)
+
+Anbernic RG476H (Unisoc T820, Mali-G57, Vulkan 1.3, Android 13), run through `adb`, headless and muted. The first run
+gave 1-4 fps. Three causes:
+
+- **The sound spinner was never paused** (`win32_compat.c`). Pass 50 pauses it only when its pc is in recompiled code,
+  with addresses taken from the first object `dl_iterate_phdr` lists. On Android that is `linker64`, not the program, so
+  no pc ever matched and the spinner held the guest threads' core. Now it takes the object the function itself is in.
+- **The main thread missed vblanks** (`win32_compat.c`). It and the sound tick thread wait on the same notification event
+  (`0x003AD0E4`, `BlockUntilVerticalBlank`), and each clears it before waiting. Our `SetEvent` woke both, but each
+  checked the flag again, so if the tick thread ran and cleared it first, the main thread went back to sleep. Setting a
+  manual-reset event now releases every thread waiting at that moment, as on Windows (`set_count`). All POSIX builds had
+  this. New check in `sdk/tests/win32_thread_posix`: fails with the old code, passes now.
+- **Reading frames back was slow** (`nv2a_vk_backend.c`). Mali's CPU-cached memory is not coherent, so the search for
+  cached and coherent memory fell back to uncached. Cached memory is now taken without coherence too, invalidated before
+  the CPU reads it, with a transfer-to-host barrier after the copies. Copy: 11.4 -> 0.7 ms a frame.
+
+**Result** (frame time from `[VK-PROF]`; the `[GPU] n fps` figure is process CPU time):
+- Title and menus: 33.3 ms, 30 fps.
+- Pioneer 2, standing at the spawn point: 46-48 ms, about 21 fps. GPU busy 11 ms. The push-buffer thread and the game
+  thread each run about 74% of the time; most of the game thread's is the wait for the other (`sub_0039E4A0`).
+- Forest 1, no enemies: 33.7-41 ms, 24-30 fps by view.
+- No `shaderClipDistance`, so all vertex work is on the CPU. The pictures look right; not compared with another build.
+
+**Verified.** WSL: `win32_thread_posix`, `win32_handles_posix` and `kernel_events` pass. MSVC build (first since pass
+62): builds, 60 s headless on Vulkan, no failed ICALLs. SDK patch applies to a fresh clone. Not rebuilt: the full Linux
+game, the Deck.
