@@ -46,6 +46,9 @@ typedef uint16_t WORD;
 class UiFiles : public Rml::FileInterface {
     std::string dir;
 public:
+    /* In an Android app the exe is Android's own: there the screens are in the
+     * working folder, where the app unpacks them. */
+#if !defined(__ANDROID__)
     UiFiles()
     {
         char exe[4096];
@@ -56,6 +59,7 @@ public:
             dir.resize(dir.find_last_of('/') + 1);
         }
     }
+#endif
     Rml::FileHandle Open(const Rml::String &path) override
     {
         return (Rml::FileHandle)fopen((dir + path).c_str(), "rb");
@@ -102,6 +106,10 @@ static bool unsupported(int setting)
 #else
     switch (setting) {
     case SET_SHOW_FPS:
+#if defined(__ANDROID__)
+    case SET_FULLSCREEN:            /* always */
+    case SET_WINDOW_SCALE:
+#endif
         return true;
     default:
         return false;
@@ -114,7 +122,11 @@ static const bool s_unsupported_saves = false;
 #else
 static const bool s_unsupported_saves = true;     /* gamertags.c moves them only on Windows */
 #endif
+#if defined(__ANDROID__)
+static const char s_not_here[] = " Not available on Android.";
+#else
 static const char s_not_here[] = " Not available on Linux yet.";
+#endif
 
 static FrontendAction s_action;
 static void open_controls();

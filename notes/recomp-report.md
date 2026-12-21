@@ -2285,3 +2285,54 @@ The rest may be the thread-local guest registers, which a library reaches throug
 run of 15 min 56 s, and its generated code is identical to the earlier one. Pioneer 2, De Rol Le and Mine 1 look right; no failed ICALLs.
 The changed file compiles on Linux (GCC). Not tested: a full Linux or Deck build, sound, the handheld's controls, long sessions.
 Some test captures are black 1024x1024 images: they show an off-screen surface, not the game's picture.
+
+## Pass 68: a playable Android app (2026-12-21)
+
+`android/` is the app and its build script (`build.py`, no Gradle; it lists the tools it needs). `Setup.java` runs
+`build_game.py`, which translates and compiles the game on the device from `pso.iso` in the app's folder; `Game.java` is SDL's activity
+with the resulting `libgame.so`. The APK (110 MB) has no game code. After an app update only linking is repeated (about 1 s).
+
+**Changes to the window** (`frontend/window_sdl.cpp`, `frontend.cpp`): on Android an OpenGL ES 3.2 context, shaders to match, and the
+picture uploaded as RGBA with red and blue swapped in the shader, as ES has no `GL_BGRA`. It is always full screen. The screens
+load from the working folder, as `/proc/self/exe` is Android's launcher there.
+
+**Verified** on the RG476H, muted, with a copy of the test save: launch screen, title, Pioneer 2, De Rol Le and Mine 1 on
+screen, colours right, no failed ICALLs. Average about 30 fps; frames of 35 ms or more: Pioneer 2 under 1%, De Rol Le 9%, Mine 1 6%.
+Touch and Android's keyboard work on the screens. Home and back, and sleep and wake, return to the running game. The whole setup from `pso.iso` took
+15 min 46 s in the app, which then opened the launch screen. Windows builds; the
+window's files pass GCC's syntax check for Linux.
+
+**Not tested:** the handheld's own buttons (`adb` may not press them), sound, long sessions, Linux and Deck at run time.
+**Known:** the game goes on running while the app is in the background.
+
+## Pass 69: 60 fps interpolation keeps up on the handheld (2026-12-21)
+
+With Frame rate 60 at 1280x960 the RG476H slowed down in Pioneer 2 and at times in Forest 1. At 30 it did not.
+
+**Cause.** The game's thread waited for the GPU three times a frame, and the in-between frames made each wait longer. One wait was
+the game's own copy of the back buffer (pass 13's image blit), done in guest memory in the middle of every frame.
+
+**Fix** (`src/nv2a_vk_backend.c`, Vulkan only, so Linux and Android):
+- The blit is done on the GPU, through a new optional `copy` callback in the SDK's `nv2a_backend.h`. The copy goes to guest memory only if
+  something reads it there, or if the game stops making it. It now keeps the higher resolution. `RECOMP_GPUBE_LAZY_WB=0` brings the old way back.
+- The two read-backs at the end of a frame share one submit.
+- Shown times go in whole steps, so at 60 every other shown frame is the game's own finished picture, not a second drawing of it.
+- Draws are recorded in place instead of being copied twice.
+
+**Result** on the RG476H at 1280x960, frame rate 60, frames of 35 ms or more in windows of about 300 flips:
+
+| | Before | After |
+|---|---|---|
+| Pioneer 2, average frame | 38.6 ms | 33.4-33.6 ms |
+| Pioneer 2, slow frames | 60-70% | 6-13% |
+| Forest 1, average frame | 34.6 ms | 33.5 ms |
+| Forest 1, slow frames | not noted | 5-11% |
+
+There is one GPU wait a frame instead of three. At 640x480 slow frames are 2-7% in Pioneer 2 and under 1% in Forest 1; at 30 fps, 0-5% and
+1%. Forest 2 varied more: 0-37%.
+
+**L1 opening the menu is the game's own doing.** Its pad code (`sub_00308D70`) sets the same flag, `0x800`, for Black (L1) and White (R1).
+
+**Verified.** Handheld: Pioneer 2, Forest 1 and 2, Cave 2; no failed ICALLs. Windows (RTX 3080): Vulkan and D3D11 play to Forest 2. In
+Cave 2 on Vulkan the old and new copy were switched from frame to frame: the footstep ripples, which use it, look the same. `window_sdl.cpp`
+passes GCC's syntax check for Linux. Not tested: Linux and Deck builds and play, 90 or 120 fps, long sessions, motion smoothness by eye.

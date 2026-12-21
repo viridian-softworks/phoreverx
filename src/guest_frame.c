@@ -95,9 +95,9 @@ void guest_frame_disable_shared(void)
     InterlockedExchange(&s_shared_disabled, 1);
 }
 
-void guest_frame_set_interp(int enabled)
+void guest_frame_set_interp(int fps)
 {
-    InterlockedExchange(&s_interp_on, enabled ? 1 : 0);
+    InterlockedExchange(&s_interp_on, fps);
     InterlockedExchange(&s_interp_set, 1);
 }
 
@@ -113,6 +113,11 @@ int guest_frame_get_interp(void)
         InterlockedExchange(&env_init, 1);
     }
     return env_on;
+}
+
+int guest_frame_interp_fps(void)
+{
+    return (int)InterlockedCompareExchange(&s_interp_on, 0, 0);
 }
 
 void guest_frame_set_interp_renderer(GuestInterpRenderer fn)

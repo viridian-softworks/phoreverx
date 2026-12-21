@@ -25,6 +25,7 @@ Each ends with a check on the RG476H.
    Risks: the app sandbox may refuse something `adb` allows (`memfd_create` for the 28 RAM mirrors), and Android's runtime
    has its own SIGSEGV handler in front of ours, which the game's memory traps rely on.
    *Check: launch screen, then Pioneer 2, with picture and the handheld's own controls, at 30 fps.*
+   Done except the handheld's own controls, which need a person (pass 68): the app is in `android/`.
 2. **Plays properly.** Sound through SDL; leaving and returning to the app (the game must stop, its sound too, and
    the OpenGL context may be gone on return); a save in progress finishes before the app stops; the Back button; full screen;
    the guest core picked by speed, as `android_field.sh` does; hide settings that make no sense there.

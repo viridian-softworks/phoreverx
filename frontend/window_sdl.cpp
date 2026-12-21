@@ -1,5 +1,6 @@
-/* The game's window on Linux: SDL2 and OpenGL 3.3, as window_win32.cpp is
- * Win32 and Direct3D 11 on Windows, with the same RmlUi screens (frontend.cpp).
+/* The game's window on Linux and Android: SDL2 and OpenGL 3.3 (ES 3.2 on
+ * Android), as window_win32.cpp is Win32 and Direct3D 11 on Windows, with the
+ * same RmlUi screens (frontend.cpp).
  *
  * The picture comes from the game as on Windows (copy_frame: guest_frame.c,
  * the guest's frame or a larger one the renderer gives), drawn at the display
@@ -16,7 +17,19 @@
 
 #include <RmlUi/Core.h>
 #include "RmlUi_Renderer_GL3.h"
+#if defined(__ANDROID__)
+#include <GLES3/gl32.h>
+#define GL_NAME "OpenGL ES 3.2"
+#define GLSL_VERSION "#version 320 es\nprecision highp float;\n"
+#define FRAME_FORMAT GL_RGBA        /* no GL_BGRA here: the shader swaps red and blue */
+#define FRAME_RGB "bgr"
+#else
 #include "RmlUi_Include_GL3.h"      /* glad's GL 3.3, loaded by RmlGL3::Initialize */
+#define GL_NAME "OpenGL 3.3"
+#define GLSL_VERSION "#version 330\n"
+#define FRAME_FORMAT GL_BGRA
+#define FRAME_RGB "rgb"
+#endif
 
 #include <cmath>
 #include <cstdio>
@@ -161,7 +174,11 @@ static void apply_settings()
     static int scale, vsync = -1;
     static float fixed;
 
+#if defined(__ANDROID__)
+    const bool want_full = true;    /* an app always fills the screen; this hides the system's bars */
+#else
     const bool want_full = setting_on(SET_FULLSCREEN);
+#endif
     const int want_scale = scale_setting();
     const int want_vsync = setting_on(SET_VSYNC);
     const float want_fixed = fixed_aspect_setting();
@@ -221,9 +238,15 @@ static bool open_window(const WindowOptions *o)
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMECONTROLLER) != 0)
         return false;
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, 0);
+#if defined(__ANDROID__)
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
+#else
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+#endif
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);       /* RmlUi clips with it */
@@ -248,7 +271,7 @@ static bool open_window(const WindowOptions *o)
 /* ── OpenGL ────────────────────────────────────────────────── */
 
 static const char s_vs_src[] =
-    "#version 330\n"
+    GLSL_VERSION
     "uniform vec4 u_rect;\n"                        /* x0 y0 x1 y1, clip space */
     "out vec2 v_uv;\n"
     "void main() {\n"
@@ -258,11 +281,11 @@ static const char s_vs_src[] =
     "}\n";
 
 static const char s_fs_src[] =
-    "#version 330\n"
+    GLSL_VERSION
     "uniform sampler2D u_tex;\n"
     "in vec2 v_uv;\n"
     "out vec4 o_colour;\n"
-    "void main() { o_colour = vec4(texture(u_tex, v_uv).rgb, 1.0); }\n";  /* the frame's alpha is anything */
+    "void main() { o_colour = vec4(texture(u_tex, v_uv)." FRAME_RGB ", 1.0); }\n";  /* the frame's alpha is anything */
 
 static GLuint compile(GLenum type, const char *src)
 {
@@ -317,11 +340,11 @@ static void upload_picture(const uint32_t *px, uint32_t w, uint32_t h)
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     if (w != s_tex_w || h != s_tex_h) {
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)w, (GLsizei)h, 0, GL_BGRA, GL_UNSIGNED_BYTE, px);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)w, (GLsizei)h, 0, FRAME_FORMAT, GL_UNSIGNED_BYTE, px);
         s_tex_w = w;
         s_tex_h = h;
     } else {
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)w, (GLsizei)h, GL_BGRA, GL_UNSIGNED_BYTE, px);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)w, (GLsizei)h, FRAME_FORMAT, GL_UNSIGNED_BYTE, px);
     }
     glBindTexture(GL_TEXTURE_2D, 0);
 }
@@ -378,7 +401,7 @@ static bool save_shot(const wchar_t *wpath, int w, int h)
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glReadBuffer(GL_BACK);
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
-    glReadPixels(0, 0, w, h, GL_BGRA, GL_UNSIGNED_BYTE, &px[0]);
+    glReadPixels(0, 0, w, h, FRAME_FORMAT, GL_UNSIGNED_BYTE, &px[0]);
     FILE *f = fopen(path, "wb");
     if (!f)
         return false;
@@ -565,10 +588,10 @@ int window_main(const WindowGame *game, const WindowOptions *o)
 
     s_game = game;
     if (!open_window(o))
-        return fail((std::string("Could not open a window with OpenGL 3.3: ") + SDL_GetError()).c_str());
+        return fail((std::string("Could not open a window with " GL_NAME ": ") + SDL_GetError()).c_str());
     Rml::String gl_message;
     if (!RmlGL3::Initialize(&gl_message) || !open_picture())
-        return fail("Could not start OpenGL 3.3. The game needs a graphics driver that supports it.");
+        return fail("Could not start " GL_NAME ". The game needs a graphics driver that supports it.");
     fprintf(stderr, "[WINDOW] %s %s\n", gl_message.c_str(), (const char *)glGetString(GL_RENDERER));
     if (!frontend_init(s_win, game ? game->read_pad : nullptr))
         return fail("Could not load the screens from the \"ui\" folder beside the program.");
@@ -640,9 +663,11 @@ int window_main(const WindowGame *game, const WindowOptions *o)
         }
         const int target_fps = desired_interp_fps();
         const bool interp_on = target_fps != 30 && !o->shot;
-        if (s_started && s_game->set_interp && (int)interp_on != sent_interp) {
-            sent_interp = interp_on;
-            s_game->set_interp(interp_on);
+        const int hz = monitor_refresh_hz();
+        const int interp_fps = !interp_on ? 0 : !target_fps || (setting_on(SET_VSYNC) && hz < target_fps) ? hz : target_fps;
+        if (s_started && s_game->set_interp && interp_fps != sent_interp) {
+            sent_interp = interp_fps;
+            s_game->set_interp(interp_fps);
         }
         uint32_t fw = 0, fh = 0, iw = 0, ih = 0;
         int copied = 0;
@@ -657,9 +682,11 @@ int window_main(const WindowGame *game, const WindowOptions *o)
                 last_h = fh;
             }
         }
-        if (interp_on && copied > 0 && s_game->interp_pixels
-                && s_game->interp_pixels(&ipixels, &icap, &iw, &ih)) {
-            upload_picture(ipixels, iw, ih);
+        const int got = interp_on && copied > 0 && s_game->interp_pixels
+                            ? s_game->interp_pixels(&ipixels, &icap, &iw, &ih) : 0;
+        if (got) {
+            if (got == 1)
+                upload_picture(ipixels, iw, ih);
             shown_interp = true;
         } else if (copied == 1 || (copied == 2 && shown_interp)) {
             /* The newest frame, also when it is the one an in-between frame

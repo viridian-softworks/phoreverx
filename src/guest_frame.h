@@ -29,14 +29,16 @@ int  guest_frame_acquire_shared(GuestSharedFrame *out);
 void guest_frame_disable_shared(void);
 
 typedef int (*GuestInterpRenderer)(GuestSharedFrame *out);
-void guest_frame_set_interp(int enabled);
+void guest_frame_set_interp(int fps);   /* what the window shows a second, or 0 for off (1: on, rate unknown) */
 int  guest_frame_get_interp(void);
+int  guest_frame_interp_fps(void);
 void guest_frame_set_interp_renderer(GuestInterpRenderer fn);
 int  guest_frame_render_interp(GuestSharedFrame *out);
 
 /* In-between frames as pixels (the Vulkan renderer's, for the Linux window):
- * 1 if it filled *buf (growing it) with *out_w x *out_h 0xAARRGGBB pixels; 0
- * to show the newest frame (guest_frame_copy) instead. Window thread only. */
+ * 1 if it filled *buf (growing it) with *out_w x *out_h 0xAARRGGBB pixels; 2
+ * to go on showing the last ones; 0 to show the newest frame (guest_frame_copy)
+ * instead. Window thread only. */
 typedef int (*GuestInterpPixels)(uint32_t **buf, uint32_t *cap, uint32_t *out_w, uint32_t *out_h);
 void guest_frame_set_interp_pixels(GuestInterpPixels fn);
 int  guest_frame_render_interp_pixels(uint32_t **buf, uint32_t *cap, uint32_t *out_w, uint32_t *out_h);

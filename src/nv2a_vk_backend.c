@@ -146,6 +146,7 @@ typedef struct {
     int big;
     Img lo;
     uint32_t gen;               /* counts changes to what it holds (rec_stable_view) */
+    int copy;                   /* an image blit's destination (vk_copy) */
 } Surf;
 
 typedef struct {
@@ -268,6 +269,9 @@ static uint32_t s_frame = 1;
 static uint64_t s_use;
 static uint32_t s_draws, s_clears, s_path[7], s_uploads;
 static float    s_fx = 1.0f, s_fy = 1.0f;   /* this frame's high-resolution scale */
+
+/* A host-visible buffer (host_buf). */
+typedef struct { VkBuffer buf; VkDeviceMemory mem; void *map; VkDeviceSize bytes; } HostBuf;
 
 static void tex_invalidate(uint32_t va, uint32_t bytes);
 static Nv2aBackend s_backend;
@@ -1219,6 +1223,17 @@ static void swz_tables(const Surf *r)
     for (i = 0; i < r->h; i++) s_yo[i] = swizzle_deposit(i, my);
 }
 
+/* A blit's copy may go to memory only while memory is as it was: the title may
+ * have put something else there since. */
+static int copy_gone(Surf *r)
+{
+    if (r->copy && r->kept) {
+        r->checked_frame = s_frame - 1;
+        surf_check(r);
+    }
+    return !r->dirty;
+}
+
 /* Write the GPU's drawing over [va, va + bytes) back to guest memory. Unless
  * forced, a lazy write-back keeps swizzled targets on the GPU. */
 static void write_back(uint32_t va, uint32_t bytes, int force)
@@ -1230,7 +1245,8 @@ static void write_back(uint32_t va, uint32_t bytes, int force)
         Surf *r = &s_surf[i];
         VkBufferImageCopy c;
         r->wb = r->im.image && r->dirty && overlaps(r->va, surf_bytes(r), va, bytes)
-             && (force || !lazy_wb() || !r->swz || !surf_keep(r));
+             && (force || !lazy_wb() || !(r->swz || (r->copy && r->frame == s_frame)) || !surf_keep(r))
+             && !copy_gone(r);
         if (!r->wb)
             continue;
         if (surf_trace())
@@ -1538,6 +1554,7 @@ static Surf *surf_prepare(const Nv2aSurface *s)
     if (!r)
         return NULL;
     r->last_use = ++s_use;
+    r->copy = 0;
     if (r->frame != s_frame)
         surf_check(r);
     if (r->stale) {
@@ -1758,6 +1775,8 @@ static VkImageView tex_get_body(const Nv2aTexture *t, int *cube_out)
                 return r->snap.view;
             if (r != s_bound && r->frame == s_frame) {
                 surf_need(r);
+                if (r->copy && surf_trace())
+                    fprintf(stderr, "[SURF] frame %u %08X, a blit's copy, read as a texture\n", s_frame, r->va);
                 if (r->im.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
                     end_rendering();
                     cmd_begin();
@@ -1769,6 +1788,9 @@ static VkImageView tex_get_body(const Nv2aTexture *t, int *cube_out)
         /* The target itself, read otherwise, reads memory as it is: D3D11
          * cannot sample what it draws into either. */
         if (r->dirty && r != s_bound) {
+            if (surf_trace())
+                fprintf(stderr, "[SURF] frame %u %08X read as %08X %ux%u format %02X pitch %u\n", s_frame, r->va,
+                        t->offset, t->width, t->height, t->color, t->pitch);
             write_back(r->va, surf_bytes(r), 1);
             break;
         }
@@ -3067,6 +3089,43 @@ static void vk_clear(const Nv2aSurface *s, const Nv2aRenderState *rs,
     r->gen++;
 }
 
+static int  host_buf(HostBuf *hb, VkDeviceSize bytes);
+static void copy_to_host(Img *im, uint32_t w, uint32_t h, const HostBuf *hb);
+static HostBuf *present_buf(int committed);
+
+static uint32_t s_shown_va[4];      /* where the last flips showed from */
+static const Surf *s_early;         /* the surface read back ahead, and into what */
+static const HostBuf *s_early_buf;
+
+/* The large frame about to be shown, read back whole with the same submit as
+ * the write-back, so that vk_present_frame needn't wait for one of its own. */
+static void read_back_early(void)
+{
+    uint32_t i, k;
+
+    s_early = NULL;
+    for (i = 0; i < SURFS; i++) {
+        Surf *r = &s_surf[i];
+        HostBuf *hb;
+        if (!r->im.image || !r->big || r->swz || r->bpp != 4 || r->stale || r->frame != s_frame)
+            continue;
+        for (k = 0; k < 4 && s_shown_va[k] != r->va; k++)
+            ;
+        if (k == 4)
+            continue;
+        hb = present_buf(0);
+        if ((VkDeviceSize)r->tw * r->th * 4 > hb->bytes) {
+            cmd_finish();       /* the old one may be in use */
+            if (!host_buf(hb, (VkDeviceSize)r->tw * r->th * 4))
+                return;
+        }
+        copy_to_host(&r->im, r->tw, r->th, hb);
+        s_early = r;
+        s_early_buf = hb;
+        return;
+    }
+}
+
 /* present_sync: the frame has to be in guest memory before the window copies it. */
 static void vk_present_sync(void)
 {
@@ -3074,6 +3133,7 @@ static void vk_present_sync(void)
     PF_BEGIN;
     if (s_state <= 0)
         return;
+    read_back_early();
     write_back(0, 0xFFFFFFFFu, 0);
     cmd_finish();
     s_frame++;
@@ -3132,6 +3192,78 @@ static void vk_sync(void)
         write_back(0, 0xFFFFFFFFu, 1);
     else
         cmd_flush();        /* a natural point to let the GPU start */
+}
+
+/* An image blit of a whole surface, on the GPU: PSO copies the back buffer to a
+ * texture each frame, for water that bends what is behind it. The destination
+ * becomes a surface, which tex_get reads and which goes to memory only if
+ * something reads it otherwise, or if it isn't copied to again by the next flip. */
+static int vk_copy(uint32_t src, uint32_t src_pitch, uint32_t dst, uint32_t dst_pitch,
+                   uint32_t w, uint32_t h, uint32_t bpp)
+{
+    Nv2aSurface ds;
+    Surf *from = NULL, *to;
+    VkImageCopy c;
+    uint32_t i;
+
+    if (s_state <= 0 || !lazy_wb() || bpp != 4 || dst_pitch != w * bpp
+            || overlaps(src, src_pitch * h, dst, dst_pitch * h))
+        return 0;
+    for (i = 0; i < SURFS; i++) {
+        Surf *r = &s_surf[i];
+        if (!r->im.image)
+            continue;
+        if (r->va == src && r->pitch == src_pitch && r->w == w && r->h == h && r->bpp == bpp && !r->swz
+                && r->frame == s_frame && !r->stale && !r->need_load)
+            from = r;
+    }
+    if (!from)
+        return 0;
+    for (i = 0; i < SURFS; i++) {       /* others there lose what the copy covers */
+        Surf *r = &s_surf[i];
+        if (!r->im.image || !overlaps(r->va, surf_bytes(r), dst, dst_pitch * h)
+                || (r->copy && r->va == dst && r->w == w && r->h == h && r->pitch == dst_pitch))
+            continue;
+        if (r == s_bound)
+            return 0;
+        surf_check(r);
+        if (r->dirty)
+            write_back(r->va, surf_bytes(r), 1);
+        r->stale = 1;
+    }
+    memset(&ds, 0, sizeof ds);
+    ds.color_va = dst;
+    ds.width = w;
+    ds.height = h;
+    ds.pitch = dst_pitch;
+    ds.bytes_per_pixel = bpp;
+    from->last_use = ++s_use;
+    if (!(to = surf_get(&ds)) || to == from || to->tw != from->tw || to->th != from->th)
+        return 0;
+    if (!to->copy)
+        to->kept = 0;
+    to->copy = 1;
+    copy_gone(to);
+    if (!surf_keep(to))
+        return 0;
+    end_rendering();
+    cmd_begin();
+    to_layout(&from->im, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    to_layout(&to->im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    memset(&c, 0, sizeof c);
+    c.srcSubresource.aspectMask = c.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    c.srcSubresource.layerCount = c.dstSubresource.layerCount = 1;
+    c.extent.width = to->tw;
+    c.extent.height = to->th;
+    c.extent.depth = 1;
+    vkCmdCopyImage(s_cmd, from->im.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   to->im.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+    to->dirty = 1;
+    to->stale = to->need_load = to->clear_only = 0;
+    to->frame = s_frame;
+    to->last_use = ++s_use;
+    to->gen++;
+    return 1;
 }
 
 static void vk_cpu_access(uint32_t va, uint32_t bytes, int written)
@@ -3279,6 +3411,8 @@ typedef struct {
     uint32_t    keep_gen[REC_KEEPS];
     int         nkeep;
     int         broken;         /* a draw holds a view that may go: not replayed */
+    HostBuf     pix;            /* the frame itself, read back for the window (tw x th) */
+    int         has_pix;
 } RecFrame;
 
 /* Recorded frames: the one being recorded and the last three shown or to be
@@ -3358,6 +3492,7 @@ static void rec_reset(RecFrame *rf)
     }
     rf->nkeep = 0;
     rf->broken = 0;
+    rf->has_pix = 0;
     rf->cmd_count = 0;
     rf->vb_used = 0;
     rf->ib_used = 0;
@@ -3494,17 +3629,18 @@ static int rec_push_prog(RecFrame *rf, const ProgConsts *pc, size_t *out_idx)
     return 1;
 }
 
-static int rec_push_cmd(RecFrame *rf, const RecCmd *cmd)
+/* The next command's place, cleared; it counts once cmd_count goes up. */
+static RecCmd *rec_new_cmd(RecFrame *rf)
 {
     if (rf->cmd_count + 1 > rf->cmd_cap) {
         size_t ncap = rf->cmd_cap ? rf->cmd_cap * 2 : 2048u;
         RecCmd *p = (RecCmd *)realloc(rf->cmds, ncap * sizeof *p);
-        if (!p) return 0;
+        if (!p) return NULL;
         rf->cmds = p;
         rf->cmd_cap = ncap;
     }
-    rf->cmds[rf->cmd_count++] = *cmd;
-    return 1;
+    memset(&rf->cmds[rf->cmd_count], 0, sizeof *rf->cmds);
+    return &rf->cmds[rf->cmd_count];
 }
 
 /* A texture as it is now, for a draw replayed after the game has gone on: a
@@ -3570,17 +3706,20 @@ static void rec_record_clear(const Surf *r, int has_zeta, uint32_t flags, const 
                              float depth, uint8_t stencil)
 {
     RecFrame *rf = &s_rec[s_rec_build];
-    RecCmd cmd;
-    memset(&cmd, 0, sizeof cmd);
-    cmd.kind = REC_CLEAR;
-    cmd.color_va = r->va;
-    cmd.pitch = r->pitch;
-    cmd.has_zeta = has_zeta;
-    cmd.clear_flags = flags;
-    memcpy(cmd.clear_color, color, 16);
-    cmd.clear_depth = depth;
-    cmd.clear_stencil = stencil;
-    if (rec_push_cmd(rf, &cmd) && (flags & 0xF0))
+    RecCmd *cmd = rec_new_cmd(rf);
+
+    if (!cmd)
+        return;
+    cmd->kind = REC_CLEAR;
+    cmd->color_va = r->va;
+    cmd->pitch = r->pitch;
+    cmd->has_zeta = has_zeta;
+    cmd->clear_flags = flags;
+    memcpy(cmd->clear_color, color, 16);
+    cmd->clear_depth = depth;
+    cmd->clear_stencil = stencil;
+    rf->cmd_count++;
+    if (flags & 0xF0)
         rf->has_clear = 1;
 }
 
@@ -3589,45 +3728,46 @@ static void rec_record_draw(const Surf *r, const Nv2aBatch *b, const VkDrawState
 {
     RecFrame *rf = &s_rec[s_rec_build];
     const Nv2aRenderState *rs = b->state;
-    RecCmd cmd;
+    RecCmd *cmd = rec_new_cmd(rf);
     int i;
 
-    memset(&cmd, 0, sizeof cmd);
-    cmd.color_va = r->va;
-    cmd.pitch = r->pitch;
-    cmd.has_zeta = has_zeta;
-    cmd.match_idx = -1;
-    cmd.vb_bytes = (size_t)dd->vbytes;
-    cmd.blend = rs->blend_enable != 0;
-    cmd.zwrite = rs->depth_write != 0;
-    cmd.ztest = rs->depth_test_enable != 0;
+    if (!cmd)
+        return;
+    cmd->color_va = r->va;
+    cmd->pitch = r->pitch;
+    cmd->has_zeta = has_zeta;
+    cmd->match_idx = -1;
+    cmd->vb_bytes = (size_t)dd->vbytes;
+    cmd->blend = rs->blend_enable != 0;
+    cmd->zwrite = rs->depth_write != 0;
+    cmd->ztest = rs->depth_test_enable != 0;
     if (b->program) {
-        cmd.kind = REC_PROG;
-        cmd.vtx_count = b->program->vertex_count;
-        cmd.ib_count = dd->count;
+        cmd->kind = REC_PROG;
+        cmd->vtx_count = b->program->vertex_count;
+        cmd->ib_count = dd->count;
     } else if (b->ffp) {
-        cmd.kind = REC_FFP;
-        cmd.vtx_count = b->ffp->vertex_count;
-        cmd.ib_count = dd->count;
+        cmd->kind = REC_FFP;
+        cmd->vtx_count = b->ffp->vertex_count;
+        cmd->ib_count = dd->count;
     } else {
-        cmd.kind = b->full ? REC_FULL : REC_SIMPLE;
-        cmd.vtx_count = dd->count;
+        cmd->kind = b->full ? REC_FULL : REC_SIMPLE;
+        cmd->vtx_count = dd->count;
     }
-    cmd.vtx_stride = cmd.vtx_count ? (uint32_t)(dd->vbytes / cmd.vtx_count) : 0;
-    if (!rec_push_vb(rf, dd->verts, cmd.vb_bytes, &cmd.vb_off))
+    cmd->vtx_stride = cmd->vtx_count ? (uint32_t)(dd->vbytes / cmd->vtx_count) : 0;
+    if (!rec_push_vb(rf, dd->verts, cmd->vb_bytes, &cmd->vb_off))
         return;
-    if (dd->indices && !rec_push_ib(rf, dd->indices, dd->count, &cmd.ib_off))
+    if (dd->indices && !rec_push_ib(rf, dd->indices, dd->count, &cmd->ib_off))
         return;
-    if (cmd.kind == REC_PROG && !rec_push_prog(rf, (const ProgConsts *)dd->vsc, &cmd.prog_idx))
+    if (cmd->kind == REC_PROG && !rec_push_prog(rf, (const ProgConsts *)dd->vsc, &cmd->prog_idx))
         return;
-    if (cmd.kind == REC_FFP && !rec_push_ffp(rf, (const FfpConsts *)dd->vsc, &cmd.ffp_idx))
+    if (cmd->kind == REC_FFP && !rec_push_ffp(rf, (const FfpConsts *)dd->vsc, &cmd->ffp_idx))
         return;
-    cmd.ds = *st;
+    cmd->ds = *st;
     for (i = 0; i < 4; i++) {
-        cmd.ds.v2[i] = rec_stable_view(rf, st->v2[i]);
-        cmd.ds.vc[i] = rec_stable_view(rf, st->vc[i]);
+        cmd->ds.v2[i] = rec_stable_view(rf, st->v2[i]);
+        cmd->ds.vc[i] = rec_stable_view(rf, st->vc[i]);
     }
-    if (cmd.kind == REC_FFP) {
+    if (cmd->kind == REC_FFP) {
         /* Material / texture / topology hash (invariant across skinning & camera movement) */
         const Nv2aFfpBatch *fb = b->ffp;
         uint64_t sh = 14695981039346656037ull;
@@ -3654,9 +3794,9 @@ static void rec_record_draw(const Surf *r, const Nv2aBatch *b, const VkDrawState
                            | (rs->depth_write << 2) | (rs->cull_enable << 3));
         sh = fnv1a_u32(sh, rs->cull_face);
         sh = fnv1a_u32(sh, (uint32_t)(uintptr_t)st->pipe);
-        cmd.mat_key = sh;
+        cmd->mat_key = sh;
     }
-    rec_push_cmd(rf, &cmd);
+    rf->cmd_count++;
 }
 
 /* ---- Matching and blending (the window's thread, under s_lock) ----------
@@ -5208,6 +5348,8 @@ static void interp_particle(const RecFrame *prev, const RecFrame *curr, const Re
 static uint32_t s_speed_n, s_speed_off;
 static double   s_speed_sum;
 
+static double   s_step;             /* interp_step's, 0: not stepped */
+
 static void interp_speed(const RecFrame *curr, float t, int64_t now)
 {
     static double last_pos;
@@ -5216,12 +5358,45 @@ static void interp_speed(const RecFrame *curr, float t, int64_t now)
 
     if (last_now && now > last_now && now - last_now < s_interp_qpc_freq / 10) {
         speed = (pos - last_pos) * (double)(s_interp_qpc_freq / 30) / (double)(now - last_now);
+        if (s_step > 0.0)           /* whole steps, one a refresh: the time of the call says little */
+            speed = (pos - last_pos) / s_step;
         s_speed_n++;
         s_speed_sum += speed;
         s_speed_off += speed < 0.75 || speed > 1.25;
     }
     last_pos = pos;
     last_now = now;
+}
+
+/* Where the window's rate is a multiple of the game's 30, the times shown are
+ * whole steps of it: one of each frame's steps is then the frame itself, which
+ * needs no drawing (vk_render_interp). They follow the clock's position (a
+ * frame's number + t), one step a call for as long as they stay close to it. */
+static void interp_step(RecFrame **prev, RecFrame **curr, float *t, int *n)
+{
+    static double shown;
+    const int steps = (guest_frame_interp_fps() + 1) / 30;
+    const double step = steps ? 1.0 / steps : 0.0, pos = (double)(*curr)->seq + *t;
+    const double newest = s_rec[s_rec_hist[0]].seq;
+    double next = shown + step;
+    int i;
+
+    s_step = 0.0;
+    if (steps < 2 || abs(guest_frame_interp_fps() - steps * 30) > 1)
+        return;
+    if (fabs(next - (pos + 0.5 * step)) > 0.9 * step)
+        next = (floor(pos * steps) + 1.0) * step;
+    if (next > newest + 1.0)
+        next = newest + 1.0;
+    i = next > newest + 1e-6 ? 0 : 1;
+    if (s_rec_hist[i + 1] < 0 || next < newest - i + 1e-6)
+        return;
+    shown = next;
+    s_step = step;
+    *n = i;
+    *curr = &s_rec[s_rec_hist[i]];
+    *prev = &s_rec[s_rec_hist[i + 1]];
+    *t = (float)(next - (newest - i));
 }
 
 /* The two frames to show between now, and how far. Called with the lock held.
@@ -5242,6 +5417,7 @@ static int interp_pick(RecFrame **prev, RecFrame **curr, float *t)
     *prev = &s_rec[s_rec_hist[n + 1]];
     f = (double)(now.QuadPart - (*curr)->show_qpc) / (double)(*curr)->show_ticks;
     *t = (float)(f < 0.0 ? 0.0 : f > 1.0 ? 1.0 : f);
+    interp_step(prev, curr, t, &n);
     if (interp_diag_on())
         interp_speed(*curr, *t, now.QuadPart);
     return n + 1;
@@ -5310,7 +5486,14 @@ static int rec_ensure_interp_surfaces(uint32_t w, uint32_t h)
 
 /* A host-visible buffer for read-backs, of at least `bytes`. The old one
  * must be finished with. */
-typedef struct { VkBuffer buf; VkDeviceMemory mem; void *map; VkDeviceSize bytes; } HostBuf;
+
+static void host_buf_free(HostBuf *hb)
+{
+    if (hb->map) vkUnmapMemory(s_dev, hb->mem);
+    if (hb->buf) vkDestroyBuffer(s_dev, hb->buf, NULL);
+    if (hb->mem) vkFreeMemory(s_dev, hb->mem, NULL);
+    memset(hb, 0, sizeof *hb);
+}
 
 static int host_buf_for(HostBuf *hb, VkDeviceSize bytes, VkBufferUsageFlags usage)
 {
@@ -5320,10 +5503,7 @@ static int host_buf_for(HostBuf *hb, VkDeviceSize bytes, VkBufferUsageFlags usag
 
     if (bytes <= hb->bytes)
         return 1;
-    if (hb->map) vkUnmapMemory(s_dev, hb->mem);
-    if (hb->buf) vkDestroyBuffer(s_dev, hb->buf, NULL);
-    if (hb->mem) vkFreeMemory(s_dev, hb->mem, NULL);
-    memset(hb, 0, sizeof *hb);
+    host_buf_free(hb);
     bi.size = bytes;
     bi.usage = usage;
     if (!vk_ok(vkCreateBuffer(s_dev, &bi, NULL, &hb->buf), "vkCreateBuffer (frame)"))
@@ -5401,18 +5581,27 @@ static int host_pixels(const HostBuf *hb, uint32_t w, uint32_t h, uint32_t bpp,
 
 static HostBuf s_pres, s_ihost;     /* the flip's large frame; an in-between frame */
 
-/* An image of the drawing size read back whole, waiting for it. */
-static int read_back(Img *im, uint32_t w, uint32_t h, uint32_t bpp,
+/* Where the flip's large frame is read back to: its recording's own (RecFrame.pix),
+ * before or after rec_commit, or s_pres. */
+static HostBuf *present_buf(int committed)
+{
+    if (committed)
+        return s_rec_committed && s_rec_hist[0] >= 0 ? &s_rec[s_rec_hist[0]].pix : &s_pres;
+    return guest_frame_get_interp() && !s_rec_committed && s_rec_build >= 0 ? &s_rec[s_rec_build].pix : &s_pres;
+}
+
+/* An image of the drawing size read back whole into hb, waiting for it. */
+static int read_back(Img *im, uint32_t w, uint32_t h, uint32_t bpp, HostBuf *hb,
                      uint32_t **buf, uint32_t *cap, uint32_t *out_w, uint32_t *out_h)
 {
-    if ((VkDeviceSize)w * h * bpp > s_pres.bytes) {
+    if ((VkDeviceSize)w * h * bpp > hb->bytes) {
         cmd_finish();           /* the old one may be in use */
-        if (!host_buf(&s_pres, (VkDeviceSize)w * h * bpp))
+        if (!host_buf(hb, (VkDeviceSize)w * h * bpp))
             return 0;
     }
-    copy_to_host(im, w, h, &s_pres);
+    copy_to_host(im, w, h, hb);
     cmd_finish();
-    return host_pixels(&s_pres, w, h, bpp, buf, cap, out_w, out_h);
+    return host_pixels(hb, w, h, bpp, buf, cap, out_w, out_h);
 }
 
 /* ---- The window's lane: its own command buffer, ring and descriptor sets,
@@ -5727,6 +5916,7 @@ static void rec_commit(const Surf *r, uint32_t fb_va, uint32_t pitch)
 /* After the flip: the next frame records afresh (D3D11's be_after_flip). */
 static void rec_after_flip(void)
 {
+    int i;
     late_age(0);
     if (s_rec_build < 0)
         rec_pick_build();
@@ -5737,6 +5927,9 @@ static void rec_after_flip(void)
         rec_clear_history();
         rec_free_interp_surfaces();
         late_age(1);
+        for (i = 0; i < REC_POOL; i++)
+            if (!s_rec[i].pins)
+                host_buf_free(&s_rec[i].pix);
     }
 }
 
@@ -5749,11 +5942,28 @@ static int vk_render_interp(uint32_t **buf, uint32_t *cap, uint32_t *out_w, uint
     float t = 1.0f;
     double t0, t1, held;
     int age = 0, ok = 0;
+    static uint32_t last_seq;       /* the game's own frame last handed over, if that was the last */
+    static int last_own;
 
     t0 = now_ms();
     vk_lock();
     if (s_state > 0 && guest_frame_get_interp()) {
         age = interp_pick(&prev, &curr, &t);
+        if (age && t >= 0.999f && curr->has_pix) {      /* the game's own frame */
+            if (last_own && last_seq == curr->seq) {
+                vk_unlock();
+                return 2;
+            }
+            curr->pins++;
+            vk_unlock();
+            ok = host_pixels(&curr->pix, curr->tw, curr->th, 4, buf, cap, out_w, out_h);
+            last_seq = curr->seq;
+            last_own = ok;
+            vk_lock();
+            curr->pins--;
+            vk_unlock();
+            return ok;
+        }
         if (age && (prev->tw != curr->tw || prev->th != curr->th || (age == 1 && t >= 0.999f)
                     || prev->broken || curr->broken || !rec_ensure_interp_surfaces(curr->tw, curr->th)))
             age = 0;
@@ -5764,6 +5974,7 @@ static int vk_render_interp(uint32_t **buf, uint32_t *cap, uint32_t *out_w, uint
         }
     }
     vk_unlock();
+    last_own = 0;
     held = now_ms() - t0;
     if (!age)
         return 0;
@@ -5811,8 +6022,11 @@ static int vk_render_interp(uint32_t **buf, uint32_t *cap, uint32_t *out_w, uint
 static int vk_present_frame_locked(uint32_t fb_va, uint32_t pitch, uint32_t **buf, uint32_t *cap,
                                    uint32_t *out_w, uint32_t *out_h)
 {
+    static uint32_t shown;
     Surf *r = NULL;
+    HostBuf *hb;
     uint32_t i;
+    int ok;
 
     if (s_state <= 0)
         return 0;
@@ -5829,7 +6043,15 @@ static int vk_present_frame_locked(uint32_t fb_va, uint32_t pitch, uint32_t **bu
     rec_commit(r, fb_va, pitch);
     if (!r->big)
         return 0;
-    return read_back(&r->im, r->tw, r->th, r->bpp, buf, cap, out_w, out_h);
+    if (r->va != s_shown_va[0] && r->va != s_shown_va[1] && r->va != s_shown_va[2] && r->va != s_shown_va[3])
+        s_shown_va[shown++ & 3] = r->va;
+    hb = r->bpp == 4 ? present_buf(1) : &s_pres;
+    ok = s_early == r && s_early_buf == hb ? host_pixels(hb, r->tw, r->th, 4, buf, cap, out_w, out_h)
+                                           : read_back(&r->im, r->tw, r->th, r->bpp, hb, buf, cap, out_w, out_h);
+    s_early = NULL;
+    if (hb != &s_pres)
+        s_rec[s_rec_hist[0]].has_pix = ok;
+    return ok;
 }
 
 static int vk_present_frame(uint32_t fb_va, uint32_t pitch, uint32_t **buf, uint32_t *cap,
@@ -5879,6 +6101,16 @@ static void vk_cpu_access_entry(uint32_t va, uint32_t bytes, int written)
     vk_unlock();
 }
 
+static int vk_copy_entry(uint32_t src, uint32_t src_pitch, uint32_t dst, uint32_t dst_pitch,
+                         uint32_t w, uint32_t h, uint32_t bpp)
+{
+    int ok;
+    vk_lock_game();
+    ok = vk_copy(src, src_pitch, dst, dst_pitch, w, h, bpp);
+    vk_unlock();
+    return ok;
+}
+
 static void vk_present_sync_entry(void)
 {
     vk_lock_game();
@@ -5888,7 +6120,7 @@ static void vk_present_sync_entry(void)
 
 static Nv2aBackend s_backend = {
     vk_clear_entry, vk_draw_entry, vk_flip_entry, vk_sync_entry, NV2A_BACKEND_CAP_PROGRAM | NV2A_BACKEND_CAP_FFP,
-    vk_cpu_access_entry
+    vk_cpu_access_entry, vk_copy_entry
 };
 
 void pso_vk_backend_register(void)
