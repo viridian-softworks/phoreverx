@@ -2336,3 +2336,35 @@ There is one GPU wait a frame instead of three. At 640x480 slow frames are 2-7% 
 **Verified.** Handheld: Pioneer 2, Forest 1 and 2, Cave 2; no failed ICALLs. Windows (RTX 3080): Vulkan and D3D11 play to Forest 2. In
 Cave 2 on Vulkan the old and new copy were switched from frame to frame: the footstep ripples, which use it, look the same. `window_sdl.cpp`
 passes GCC's syntax check for Linux. Not tested: Linux and Deck builds and play, 90 or 120 fps, long sessions, motion smoothness by eye.
+
+## Pass 70: the Android app plays properly (2026-12-21)
+
+Step 2 of `android-app.md`.
+
+- **The game stands still in the background.** SDL stopped the window and the sound, but the game ran on. A new optional hook in the SDK
+  (`g_xbox_hold_hook`, `host_time.h`) holds the timer thread (vblank, timers, DPCs) and the APU's frame thread, and the game stops at its next wait
+  for the vblank. From about 240% of a core to 0-1%. Only the app sets the hook (`host_posix.c`, `hold`).
+- **A save in progress finishes first.** The hold waits for `game_saving()`, and so does `Game.java`'s `onStop`, up to 8 s, as Android may end the app
+  once that returns.
+- **Threads get their cores back.** Android moves a background app to cores 0-3 and forgets which ones its threads had chosen, so after one Home the guest threads
+  were no longer on one core: slow frames in Pioneer 2 went from 7% to 38%. `onPause` keeps the choices and the return sets them again
+  (`host_android.c`). Sleep takes the cores before `onPause`, so then the last known ones are used.
+- **A lost OpenGL context** is made again, with the screens. **VSync** off survives a return.
+- **Back** is Esc: it opens the settings in the game, goes back in the screens, and leaves the app from the launch screen.
+- **Reopening.** After Quit or Back on the launch screen the app did not open again, as its process lived on. The process now ends with the activity.
+- **Settings** hides Fullscreen, Window size, FPS counter and Save folder on Android, where they said "not on Linux yet".
+- **L2 and R2 did nothing** on the handheld, in the game and in the Controls screen (found by the user, who first took it for L1). Its pad sends
+  Android's L2 and R2 keys besides trigger axes; SDL makes the keys joystick buttons 15 and 16, which its controller layout leaves out. On
+  Android a press of either now counts as a full trigger (`sdk/src/input/xinput_device.c`). The user confirmed it works.
+
+**Verified** on the RG476H, muted, on copies of the test save, at 1280x960 and 60 fps:
+- Home and sleep during the character load and in Pioneer 2, with the context kept and with it destroyed on purpose (test code, removed).
+- Home as Quit Game wrote its first file: the other two were written, the app was then killed, and the character loaded again.
+- 30 minutes of Pioneer 2 and Forest 1 in turn, with 7 Homes and 7 sleeps: one process, memory level at 820-890 MB, battery 31 to 35 C.
+  Frames of 35 ms or more: Forest 1 1-6% from start to end. Pioneer 2 4-7% at the starting spot, but 57-68% looking across the shops, from the
+  first time on, so it is the view and not heat. Pass 69's Pioneer 2 figures were only of the starting spot.
+- Back, Quit and Exit game, each followed by opening the app again.
+
+Windows builds and plays to Forest 2, no failed ICALLs. The SDK's `apu_*` and `kernel_events` tests pass on Linux, and `host_posix.c`,
+`window_sdl.cpp` and `frontend.cpp` pass GCC's syntax check. **Not tested:** sound by ear after a return, a button held while leaving, Linux and Deck
+at run time, Android newer than 13.

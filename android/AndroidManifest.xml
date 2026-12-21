@@ -19,10 +19,10 @@
         <category android:name="android.intent.category.LAUNCHER"/>
       </intent-filter>
     </activity>
-    <!-- A process of its own: the game ends with _exit. -->
+    <!-- A process of its own: the game ends with _exit. Back comes as a key (window_sdl.cpp), also on Android 16. -->
     <activity android:name="org.phorever.Game" android:exported="false" android:process=":game"
         android:launchMode="singleTask" android:screenOrientation="sensorLandscape" android:alwaysRetainTaskState="true"
-        android:preferMinimalPostProcessing="true"
+        android:preferMinimalPostProcessing="true" android:enableOnBackInvokedCallback="false"
         android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"/>
   </application>
 </manifest>

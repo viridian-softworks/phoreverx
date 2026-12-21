@@ -31,6 +31,9 @@ Each ends with a check on the RG476H.
    the guest core picked by speed, as `android_field.sh` does; hide settings that make no sense there.
    *Check: a 30-minute session with Home, sleep and return; saves intact; note frame times cold and hot.* That decides whether
    the drawing thread needs splitting across two cores.
+   Done (pass 70), except the handheld's own buttons across Home and sleep. Heat is no problem: 31 to 35 C over half an hour, and
+   frame times stay the same. The drawing thread keeps up in Forest 1 at 1280x960 and 60 fps, but not looking across Pioneer 2's
+   shops (over half the frames are slow).
 3. **Setup on the device.** The generated code becomes its own library, apart from the runtime. The app takes the player's disc
    image through the file picker, unpacks it, translates the game and compiles it, with Python and Clang shipped inside the app.
    Everything else is prebuilt. No PC is needed.

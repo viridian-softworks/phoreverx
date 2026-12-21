@@ -122,10 +122,11 @@ static const bool s_unsupported_saves = false;
 #else
 static const bool s_unsupported_saves = true;     /* gamertags.c moves them only on Windows */
 #endif
-#if defined(__ANDROID__)
-static const char s_not_here[] = " Not available on Android.";
-#else
 static const char s_not_here[] = " Not available on Linux yet.";
+#if defined(__ANDROID__)
+static const bool s_hide_unsupported = true;      /* they make no sense there */
+#else
+static const bool s_hide_unsupported = false;
 #endif
 
 static FrontendAction s_action;
@@ -174,7 +175,7 @@ class SettingsKeys : public Rml::EventListener {
 struct Row {
     Rml::String section, label, value;
     bool restart;
-    bool unsupported;           /* grayed out: see unsupported() */
+    bool unsupported;           /* grayed out, or hidden on Android: see unsupported() */
 };
 
 class ControlsKeys : public Rml::EventListener {
@@ -229,6 +230,7 @@ struct Frontend {
     bool ingame = false;
     bool exiting = false;       /* Exit game has been pressed once */
     bool unsupported_saves = s_unsupported_saves;
+    bool hide_unsupported = s_hide_unsupported;
 
     Rml::DataModelHandle controls_model;
     /* The layouts on the screen, from the right: a cell floats that way. With
@@ -369,6 +371,7 @@ static bool bind_settings()
     m.Bind("ingame", &s_ui->ingame);
     m.Bind("exiting", &s_ui->exiting);
     m.Bind("unsupported_saves", &s_ui->unsupported_saves);
+    m.Bind("hide_unsupported", &s_ui->hide_unsupported);
     m.BindEventCallback("focus", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
         s_ui->exiting = false;
         s_ui->model.DirtyVariable("exiting");
@@ -895,6 +898,13 @@ bool frontend_visible()
     return s_ui->setup || s_ui->launch->IsVisible() || s_ui->settings->IsVisible() || s_ui->controls->IsVisible()
         || s_ui->gamertags->IsVisible();
 }
+
+#if !defined(_WIN32)
+bool frontend_at_launch()
+{
+    return s_ui->launch->IsVisible();
+}
+#endif
 
 void frontend_in_game()
 {

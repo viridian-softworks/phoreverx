@@ -41,6 +41,9 @@ bool frontend_visible();
  * settings are drawn over the game from now on. */
 void frontend_in_game();
 void frontend_open_settings();
+#if !defined(_WIN32)
+bool frontend_at_launch();          /* the launch screen is up */
+#endif
 
 /* What was chosen since the last call. */
 FrontendAction frontend_action();

@@ -60,6 +60,7 @@ static bool s_started;              /* the game's thread has been started */
 static volatile int s_done;         /* ...and has returned */
 static int s_rc;
 static bool s_playing;              /* it has shown a picture */
+static int s_vsync = -1;            /* the swap interval set; -1: none yet */
 static uint32_t s_close_asked;      /* when closing was asked for while the game saved; 0: not */
 static Uint32 s_wake_event;         /* the game returned */
 
@@ -171,7 +172,7 @@ static int fitting_scale(int scale, float aspect)
 static void apply_settings()
 {
     static bool init, full;
-    static int scale, vsync = -1;
+    static int scale;
     static float fixed;
 
 #if defined(__ANDROID__)
@@ -188,9 +189,9 @@ static void apply_settings()
         scale = want_scale;
         fixed = want_fixed;
     }
-    if (want_vsync != vsync) {
+    if (want_vsync != s_vsync) {
         SDL_GL_SetSwapInterval(want_vsync);
-        vsync = want_vsync;
+        s_vsync = want_vsync;
     }
     if (want_full != full) {
         SDL_SetWindowFullscreen(s_win, want_full ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
@@ -235,6 +236,7 @@ static bool open_window(const WindowOptions *o)
 
     /* Ctrl-C and SIGTERM keep their default meaning, as in the SDK's window. */
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+    SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");    /* Back comes as a key: app_event */
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMECONTROLLER) != 0)
         return false;
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, 0);
@@ -573,6 +575,45 @@ static bool window_key(const SDL_Event &ev)
     return false;
 }
 
+#if defined(__ANDROID__)
+/* The app's own events. In the background SDL stops the sound and this thread
+ * (inside SDL_PollEvent), and the game is held. False: the screens can't be
+ * brought back. */
+static bool app_event(SDL_Event &ev)
+{
+    switch (ev.type) {
+    case SDL_APP_DIDENTERBACKGROUND:
+    case SDL_APP_DIDENTERFOREGROUND:
+        if (s_game->hold)
+            s_game->hold(ev.type == SDL_APP_DIDENTERBACKGROUND);
+        s_vsync = -1;               /* the window's surface is a new one */
+        break;
+    case SDL_RENDER_DEVICE_RESET:   /* and so is the context: everything in it is gone */
+        fprintf(stderr, "[WINDOW] the OpenGL context was lost\n");
+        s_gl = SDL_GL_GetCurrentContext();
+        frontend_shutdown();
+        s_tex_w = s_tex_h = 0;
+        if (!RmlGL3::Initialize() || !open_picture() || !frontend_init(s_win, s_game->read_pad))
+            return false;
+        if (s_playing)
+            frontend_in_game();
+        break;
+    case SDL_KEYDOWN:               /* Back is Esc, and leaves the app from the launch screen */
+    case SDL_KEYUP:
+        if (ev.key.keysym.sym != SDLK_AC_BACK)
+            break;
+        ev.key.keysym.sym = SDLK_ESCAPE;
+        ev.key.keysym.scancode = SDL_SCANCODE_ESCAPE;
+        if (ev.type == SDL_KEYDOWN && !s_started && frontend_at_launch())
+            ask_close();
+        break;
+    default:
+        break;
+    }
+    return true;
+}
+#endif
+
 int window_main(const WindowGame *game, const WindowOptions *o)
 {
     std::vector<uint32_t> pixels(GAME_W * GAME_H);
@@ -616,6 +657,10 @@ int window_main(const WindowGame *game, const WindowOptions *o)
         SDL_Event ev;
 
         while (SDL_PollEvent(&ev)) {
+#if defined(__ANDROID__)
+            if (!app_event(ev))
+                return fail("Could not start " GL_NAME " again.");
+#endif
             if (ev.type == SDL_QUIT) {
                 ask_close();
                 continue;

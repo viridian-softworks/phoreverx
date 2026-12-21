@@ -1,3 +1,31 @@
+diff --git a/src/apu/apu_core.c b/src/apu/apu_core.c
+index e54497f..cd931e1 100644
+--- a/src/apu/apu_core.c
++++ b/src/apu/apu_core.c
+@@ -24,6 +24,7 @@
+ #include "apu_xaudio2.h"
+ #include "apu_wav.h"
+ #include "fpconv.h"
++#include "../platform/host_time.h"
+ #include "../kernel/xbox_memory_layout.h"   /* XBOX_WORKER_STACK_TOP */
+ #if defined(__APPLE__)
+ #include <pthread.h>
+@@ -1340,6 +1341,15 @@ static void *mcpx_apu_frame_thread(void *arg)
+             continue;
+         }
+ 
++        if (g_xbox_hold_hook && g_xbox_hold_hook()) {
++            gap.from_us = 0;
++            if (xa2_is_active())
++                xa2_expect_drain();
++            hs_rebase();
++            qemu_cond_timedwait(&d->cond, &d->lock, XBOX_HOLD_POLL_MS);
++            continue;
++        }
++
+         /* Always run the audio output loop — the software mixer and test tone
+          * need continuous frame delivery regardless of APU register state.
+          * The VP/DSP pipeline (se_frame) only runs when registers allow it. */
 diff --git a/src/apu/apu_state.h b/src/apu/apu_state.h
 index f17f75f..0d9f987 100644
 --- a/src/apu/apu_state.h
@@ -54,7 +82,7 @@ index bb42c28..8706a1b 100644
      # Offline smoke test for the pure format layer (no D3D11 device needed).
      add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../../tests/d3d8_smoke
 diff --git a/src/input/xinput_device.c b/src/input/xinput_device.c
-index 5175387..f184732 100644
+index 5175387..d20be77 100644
 --- a/src/input/xinput_device.c
 +++ b/src/input/xinput_device.c
 @@ -290,7 +290,7 @@ void xbox_InputInit(void)
@@ -75,7 +103,26 @@ index 5175387..f184732 100644
              return ERROR_SUCCESS;
          return ERROR_DEVICE_NOT_CONNECTED;
      }
-@@ -348,11 +348,23 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+@@ -337,6 +337,18 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+         (BYTE)(SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERLEFT) >> 7);
+     pState->Gamepad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] =
+         (BYTE)(SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >> 7);
++#if defined(__ANDROID__)
++    /* A pad whose triggers are buttons sends Android's L2 and R2 keys, which
++     * SDL makes joystick buttons 15 and 16 and leaves out of the controller
++     * (the Anbernic RG476H's): a press is a full pull. */
++    {
++        SDL_Joystick *j = SDL_GameControllerGetJoystick(c);
++        if (SDL_JoystickGetButton(j, 15))
++            pState->Gamepad.bAnalogButtons[XBOX_BUTTON_LTRIGGER] = 255;
++        if (SDL_JoystickGetButton(j, 16))
++            pState->Gamepad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] = 255;
++    }
++#endif
+ 
+     /* SDL Y axis points down; the Xbox Y axis points up -- invert.
+      * Use (-1 - v) so v = -32768 does not overflow SHORT. */
+@@ -348,11 +360,23 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
          (SHORT)(-1 - SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTY));
      SDL_UnlockJoysticks();
  
@@ -114,7 +161,7 @@ index 260fa3f..64bd737 100644
  #endif
  
 diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
-index 2c61727..6f96d19 100644
+index 2c61727..e4dc733 100644
 --- a/src/kernel/kernel_bridge.c
 +++ b/src/kernel/kernel_bridge.c
 @@ -784,7 +784,8 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
@@ -181,7 +228,18 @@ index 2c61727..6f96d19 100644
      }
      xbox_AvSetDisplayMode(XBOX_TO_NATIVE(addr), step, mode, format, pitch, fb);
      g_eax = 0;
-@@ -9366,7 +9380,7 @@ static void bridge_PsCreateSystemThread(void)
+@@ -3793,6 +3807,10 @@ static void kernel_timer_loop_ns(void)
+         /* Wakeable: KeInsertQueueDpc ends it, so a DPC that no guest thread
+          * drains at a raise runs now rather than at the next edge. */
+         xbox_HostTimerSleepNs(wait);
++        if (g_xbox_hold_hook && g_xbox_hold_hook()) {
++            wait = XBOX_HOLD_POLL_MS * ms;
++            continue;
++        }
+         kernel_vblank_tick_ns(xbox_HostNowNs(), &vbl_next);
+         kernel_gpu_trap_tick();
+         busy = kernel_drain_dpcs(&ran);   /* deferred work, before due timers */
+@@ -9366,7 +9384,7 @@ static void bridge_PsCreateSystemThread(void)
                      bridge_no_thread_stack("PsCreateSystemThread", start_routine);
                  } else {
                      bridge_spawn_guest_thread(fn, start_context1, start_context2,
@@ -190,7 +248,7 @@ index 2c61727..6f96d19 100644
                  }
              }
          } else {
-@@ -10937,6 +10951,11 @@ static void kernel_thunk_dispatch_body(void)
+@@ -10937,6 +10955,11 @@ static void kernel_thunk_dispatch_body(void)
       * arguments or takes any lock (xbox_IrqPost). After the slot is read,
       * since a kernel call in the routine sets it again. */
      xbox_IrqSafePoint();
@@ -3077,6 +3135,45 @@ index 0000000..e2103f2
 +
 +#endif /* XBOXRECOMP_HOST_BARRIER_H */
 \ No newline at end of file
+diff --git a/src/platform/host_time.c b/src/platform/host_time.c
+index 06c6205..0ca9626 100644
+--- a/src/platform/host_time.c
++++ b/src/platform/host_time.c
+@@ -8,6 +8,7 @@
+  * POSIX: CLOCK_MONOTONIC and nanosleep.
+  */
+ #include "host_time.h"
++#include <stddef.h>
+ 
+ #ifdef _WIN32
+ #include <windows.h>
+@@ -29,6 +30,8 @@
+ #endif
+ #endif
+ 
++int (*g_xbox_hold_hook)(void) = NULL;
++
+ uint64_t xbox_HostNowNs(void)
+ {
+ #ifdef _WIN32
+diff --git a/src/platform/host_time.h b/src/platform/host_time.h
+index 7a485dc..36c4047 100644
+--- a/src/platform/host_time.h
++++ b/src/platform/host_time.h
+@@ -25,6 +25,13 @@ extern "C" {
+ /* Nanoseconds on a monotonic clock with an arbitrary epoch. */
+ uint64_t xbox_HostNowNs(void);
+ 
++/* Optional: a project sets this to hold the console still, for an app in the
++ * background: while it returns 1 no vblank, timer or DPC runs and no sound is
++ * rendered, so a title that waits for the vblank stops there. NULL by default;
++ * asked by the timer thread and the APU's frame thread. */
++extern int (*g_xbox_hold_hook)(void);
++#define XBOX_HOLD_POLL_MS 20            /* how often they ask while held */
++
+ /* Sleep about `ns` nanoseconds; 0 returns at once. */
+ void xbox_HostSleepNs(uint64_t ns);
+ 
 diff --git a/src/platform/win32_compat.c b/src/platform/win32_compat.c
 index deeb2c2..8bb8eb1 100644
 --- a/src/platform/win32_compat.c

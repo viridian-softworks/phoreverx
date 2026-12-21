@@ -27,6 +27,7 @@
 #include "input/keyboard_sdl.h"
 #include "input/xinput_xbox.h"
 #include "usb/usb_gamepad.h"
+#include "platform/host_time.h"
 #include "platform/recomp_exit_hook.h"
 
 #include "analog_camera.h"
@@ -243,10 +244,29 @@ static void watch_path(const char *xbox_path)
         }
 }
 
-static int game_saving(void)
+int game_saving(void)          /* host_android.c asks too */
 {
     const uint32_t t = __atomic_load_n(&s_save_touched, __ATOMIC_RELAXED);
     return t && now_ms() - t < SAVE_QUIET_MS;
+}
+
+/* The app is in the background: the console stands still, once a save in
+ * progress is done. */
+static volatile int s_hold;
+
+static void hold(int on)
+{
+#if defined(__ANDROID__)
+    extern void android_cores_back(void);   /* host_android.c */
+    if (!on)
+        android_cores_back();
+#endif
+    __atomic_store_n(&s_hold, on, __ATOMIC_SEQ_CST);
+}
+
+static int held(void)
+{
+    return __atomic_load_n(&s_hold, __ATOMIC_RELAXED) && !game_saving();
 }
 
 /* The window's thread (and the ones it makes later: sound, the driver's)
@@ -306,6 +326,7 @@ static int run_window(int skip_launch)
     game.title = guest_frame_title;
     game.closing = game_closing;
     game.saving = game_saving;
+    game.hold = hold;
     game.set_resolution = guest_frame_set_target_size;
     game.set_aspect = guest_frame_set_aspect;
     game.stats = guest_frame_stats;
@@ -315,6 +336,7 @@ static int run_window(int skip_launch)
     game.read_pad = screen_pad;
     o.skip_launch = skip_launch;
     guest_frame_enable();
+    g_xbox_hold_hook = held;
     usb_gamepad_set_source(read_pad);
     return window_main(&game, &o);
 }
