@@ -15,6 +15,17 @@ project(pso_recomp C CXX)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
+# GCC 16 folds volatile loads and stores into ALU instructions (and, add, not
+# with a memory operand). The trapped-MMIO decoder on Linux
+# (sdk/src/platform/mmio_decode_x86_64.h) knows only moves, and the game
+# crashed at the first device register read folded so. Before the SDK, whose
+# libraries need it too.
+include(CheckCCompilerFlag)
+check_c_compiler_flag(-ffuse-ops-with-volatile-access HAVE_FUSE_VOLATILE)
+if(HAVE_FUSE_VOLATILE)
+    add_compile_options(-fno-fuse-ops-with-volatile-access)
+endif()
+
 # Common definitions
 add_compile_definitions(
     WIN32_LEAN_AND_MEAN

@@ -2083,3 +2083,36 @@ No Windows build had run since pass 49.
 **Verified.** The player path from the v0.2.0 setup zip (unpacked to a fresh folder, `tools\setup_game.py` with the
 zip's own Zig) builds `Phorever.exe`; 70 s headless and muted on a testsave copy: D3D11, 29.1 fps, no
 `[ICALL] Failed`.
+
+## Pass 60: the fullscreen launch screen was black because the UI renderer never got its size (2026-12-20)
+
+**Symptom.** As pass 56, whose fix didn't help: with `Fullscreen = 1` the Linux launch screen is black on the Deck.
+
+**Cause.** `frontend_draw` called the renderer's `SetViewport` only when the RmlUi context's size differed from the
+window's. RmlUi's SDL event handler sets the context's size itself on `SDL_WINDOWEVENT_SIZE_CHANGED`, so going
+fullscreen before the first draw made the sizes match and `SetViewport` never ran. The renderer then asked for 0x0
+framebuffers every frame ("OpenGL framebuffer could not be generated. Error code 8cd6", confirmed with gdb) and drew
+nothing. Pass 56's guess about hidden fullscreen X11 windows was wrong; native Wayland did the same.
+
+**Fix.** `frontend/frontend.cpp`: `frontend_draw` sets both sizes every frame.
+
+**Verified** on the Deck, Desktop Mode (X11 through XWayland): the old build is black with the error every frame; the
+fixed one shows the launch screen fullscreen (1280x800) and windowed, without errors. Not tried: Game Mode, or a
+Windows build.
+
+## Pass 61: built with GCC 16, the Linux game crashed soon after Play (2026-12-20)
+
+**Symptom.** Built on the Steam Deck itself (SteamOS 3.9.5, GCC 16.1.1): SIGSEGV in `sub_00401A53` (the USB interrupt
+handler), called from `ohci_isr_call`. Reproduced headless with `--play`: 10 s in, `[MMIO] x86-64 undecodable opcode`
+`23 34 01`, `[OHCI0] undecoded access at +0x00C`.
+
+**Cause.** GCC 16's `-ffuse-ops-with-volatile-access` folds `MEM32`'s volatile accesses into ALU instructions, here
+`and (mem),%esi`. The trapped-MMIO decoder on Linux (`sdk/src/platform/mmio_decode_x86_64.h`) knows only moves, so it
+declined the fault.
+
+**Fix.** `CMakeLists.txt`: `-fno-fuse-ops-with-volatile-access` for the game and the SDK, where the compiler has the
+option.
+
+**Verified:** on a small test file, the Deck's GCC emits only moves for these accesses with the flag. Rebuilt there
+in full: headless with `--play`, still running after 60 s (the old build died at 10 s), no undecodable opcodes. Not
+covered: play past the start-up scenes, and Clang on Linux, which wasn't checked.

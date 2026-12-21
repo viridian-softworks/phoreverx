@@ -1108,10 +1108,10 @@ void frontend_draw(int width, int height)
 {
     const Rml::Vector2i size(width, height);
 
-    if (s_ui->context->GetDimensions() != size) {
-        s_ui->render.SetViewport(width, height);
-        s_ui->context->SetDimensions(size);
-    }
+    /* Every frame: RmlUi's SDL event handler sets the context's size itself on a
+     * resize, so that size can't tell whether the renderer has been given it. */
+    s_ui->render.SetViewport(width, height);
+    s_ui->context->SetDimensions(size);
     /* Laid out for 1280x960; the screens scale with the window, as the game's
      * picture does. */
     s_ui->context->SetDensityIndependentPixelRatio(Rml::Math::Min(width / 1280.0f, height / 960.0f));
