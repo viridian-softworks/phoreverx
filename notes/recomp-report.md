@@ -2067,7 +2067,8 @@ or written back during one frame in 300). Every Pioneer 2 frame did seven round 
 
 **Verified** (WSL, Pioneer 2): the trace shows the five round trips gone (only the 640x480's mid-frame and flip
 write-backs remain); Pioneer 2 frames from v3 and the new build side by side: same picture, the wall monitors
-drawn; no `[ICALL] Failed`. Not yet measured on the Deck.
+drawn; no `[ICALL] Failed`. On the Deck (user, 2026-12-20): a longer play session with no noticeable slowdown or
+frame drops; not profiled.
 
 Left: the 640x480's forced mid-frame write-back (a texture or CPU read of it), the per-draw descriptor sets
 (`issue_draw`, 14% of the thread, mostly RADV), `fetch_attr`.
@@ -2116,3 +2117,37 @@ option.
 **Verified:** on a small test file, the Deck's GCC emits only moves for these accesses with the flag. Rebuilt there
 in full: headless with `--play`, still running after 60 s (the old build died at 10 s), no undecodable opcodes. Not
 covered: play past the start-up scenes, and Clang on Linux, which wasn't checked.
+
+## Pass 62: the game compiles and links for ARM64; memory ordering for ARM (2026-12-21)
+
+First step towards Android. Compiled for `aarch64-linux-gnu` with Zig 0.16 (Clang 21), `XBOXRECOMP_BUILD_D3D8=OFF` (the
+SDK's desktop-GL layer, which needs libepoxy). **Nothing has run on ARM yet**: no ARM64 device, emulator or NDK here.
+
+**Found.**
+- All of it compiles: the generated code, the SDK, the Vulkan renderer, glslang and the frontend. One build fix:
+  `sdk/src/d3d` is now on the game's include path itself, for two headers that came with the D3D8 library.
+- The only library missing at link time is SDL2 (72 functions). OpenSSL is not used: `kernel_crypto.c` has its own SHA-1
+  and RC4. With a dummy-driver SDL2 2.30.11 the program links (25,020 `sub_*` functions).
+- **Push buffer order.** D3D's kickoff (`sub_0039E4A0`) runs `sfence` between writing commands and moving PUT. The
+  lifter dropped it, which x86 forgives. On ARM the push-buffer thread could see the new PUT before the commands.
+
+**Fix** (no change to what x86 does):
+- `lifter.py`: `sfence`, `lfence` and `mfence` lift to `RECOMP_FENCE()` (`recomp_types.h`): nothing on x86, a full fence
+  elsewhere. Six sites. A regeneration changed only those lines and `recomp_types.h`.
+- New `sdk/src/platform/host_barrier.h`. The push-buffer thread reads PUT with acquire and publishes GET with release;
+  a fence precedes the semaphore and the `0x400B10` latch (a plain store, as the page may be trapped and the ARM64
+  decoder doesn't know release stores).
+- `transform_span` reads its `done` counter with acquire (the known risk in `plan.md`).
+
+**Verified.** The ARM64 machine code has the `dmb`, `ldar` and `stlr` in those functions (`transform_span` is inlined, not
+looked at). Windows (Zig): 65 s headless and muted, 30.0 fps, no `[ICALL] Failed`. Linux x86-64 (WSL, llvmpipe): 60 s, no
+`[ICALL] Failed`, as slow as the 2026-12-19 build in alternating runs. 237 recompiler tests pass. The SDK patch applies to
+a fresh clone. Not checked: MSVC, or other threads that share guest memory (sound, USB).
+
+**Known to need work for Android** (read from the code, not compiled):
+- Missing or newer in Android's C library: `pthread_cancel` (`TerminateThread`) and `pthread_setaffinity_np` /
+  `pthread_getaffinity_np` (guest threads' one core); `sched_setaffinity` with the thread's id can stand in.
+- `RECOMP_GUEST_CPUS=0` pins the game to cpu 0, on phones usually a slow core. Set it to a fast one for tests.
+- `susp_load_ranges` reads `/proc/self/exe`: right for a command-line program, wrong for a game pack `.so`.
+- SDL2's Android version expects a Java app, so a command-line test needs SDL2 with dummy drivers, or none.
+- Zig's linker crashes on CMake's `--dependency-file`; the link here was run by hand without it.

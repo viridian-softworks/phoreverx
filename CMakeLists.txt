@@ -135,6 +135,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/recomp
     ${XBOXRECOMP_DIR}/include
     ${XBOXRECOMP_DIR}/src      # guest_frame.c
+    ${XBOXRECOMP_DIR}/src/d3d  # its headers, also with XBOXRECOMP_BUILD_D3D8 off (ARM64: no desktop GL)
 )
 
 # Windows SDK libraries needed at link time

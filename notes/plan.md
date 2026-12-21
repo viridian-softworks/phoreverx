@@ -422,8 +422,10 @@ Path to Android, in order (2026-12-14). Steps 2 and 3 are most of the work:
      Windows keeps D3D11 as its proven renderer.
    - Watch: glslang 16 marks its HLSL front end deprecated (removal in a future major version). Stay on 16.x, or
      emit GLSL from the same generators, if it goes.
-4. Linux ARM64 (a Pi 5 or any ARM64 board): the `transform_span` barrier, memory ordering, and 16 KB host pages
-   (more and more Android 15+ devices; the SDK already handles them for Apple ARM).
+4. ARM64, first as a command-line program on the RG476H (NDK, `adb`, headless with `RECOMP_VK_PROFILE=1`): is it right,
+   has the device Vulkan 1.3, and is it fast enough? Pass 62 (2026-12-21): compiles and links for ARM64 Linux, with the
+   `transform_span` and push-buffer ordering done; not run yet. Then 16 KB host pages (more and more Android 15+
+   devices; the SDK already handles them for Apple ARM).
 5. Android app: NDK build with SDL2's Android project; pause and resume, rebuilding the Vulkan swapchain when
    the surface is lost; a touch overlay, with Bluetooth pads as the main input; importing through the file picker.
 6. Game pack: the PC setup cross-compiles the generated code for `aarch64-linux-android` (NDK clang; maybe Zig)
