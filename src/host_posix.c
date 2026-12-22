@@ -314,6 +314,20 @@ static void keep_off_guest_core(void)
         fprintf(stderr, "[HOST] the window's thread keeps off cpu %.*s\n", (int)strcspn(list, "\n"), list);
 }
 
+/* The sound library's spinner (passes 50, 67): it counts while the library's lock is held. On the console the
+ * lock's holder is raised above it, so it only gets the core when the holder waits: an idle meter. Host threads
+ * ignore guest priorities, so it took the shared guest core from the holder: in Pioneer 2 on the RG476H about 40%,
+ * and 40-50% slow frames. SCHED_IDLE gives it only what no other thread on that core wants. */
+#define SOUND_SPINNER 0x00342720u
+extern void (*g_xbox_worker_hook)(uint32_t ctx1);     /* kernel.h */
+
+static void worker_start(uint32_t ctx1)
+{
+    struct sched_param none = { 0 };
+    if (ctx1 == SOUND_SPINNER && sched_setscheduler(0, SCHED_IDLE, &none) != 0)
+        fprintf(stderr, "[HOST] the sound spinner could not be put at idle priority\n");
+}
+
 static int run_window(int skip_launch)
 {
     static WindowGame game;
@@ -337,6 +351,7 @@ static int run_window(int skip_launch)
     o.skip_launch = skip_launch;
     guest_frame_enable();
     g_xbox_hold_hook = held;
+    g_xbox_worker_hook = worker_start;
     usb_gamepad_set_source(read_pad);
     return window_main(&game, &o);
 }

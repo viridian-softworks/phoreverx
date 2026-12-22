@@ -7,6 +7,11 @@
   <uses-feature android:name="android.hardware.gamepad" android:required="false"/>
   <uses-permission android:name="android.permission.INTERNET"/>
   <uses-permission android:name="android.permission.VIBRATE"/>
+  <!-- SetupService: building the game goes on with the screen off. -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+  <uses-permission android:name="android.permission.WAKE_LOCK"/>
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
   <!-- extractNativeLibs: Clang and Python are run from the folder Android unpacks them to. -->
   <application android:label="Phorever" android:extractNativeLibs="true" android:debuggable="true"
       android:appCategory="game" android:allowBackup="false"
@@ -19,6 +24,7 @@
         <category android:name="android.intent.category.LAUNCHER"/>
       </intent-filter>
     </activity>
+    <service android:name="org.phorever.SetupService" android:exported="false" android:foregroundServiceType="dataSync"/>
     <!-- A process of its own: the game ends with _exit. Back comes as a key (window_sdl.cpp), also on Android 16. -->
     <activity android:name="org.phorever.Game" android:exported="false" android:process=":game"
         android:launchMode="singleTask" android:screenOrientation="sensorLandscape" android:alwaysRetainTaskState="true"

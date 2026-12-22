@@ -2368,3 +2368,51 @@ Step 2 of `android-app.md`.
 Windows builds and plays to Forest 2, no failed ICALLs. The SDK's `apu_*` and `kernel_events` tests pass on Linux, and `host_posix.c`,
 `window_sdl.cpp` and `frontend.cpp` pass GCC's syntax check. **Not tested:** sound by ear after a return, a button held while leaving, Linux and Deck
 at run time, Android newer than 13.
+
+## Pass 71: the app's setup without a PC (2026-12-21)
+
+The first half of step 3 of `android-app.md`, the part a player meets.
+
+- **The disc image through the file picker.** Without one, the first screen asks for it with a button (`Setup.java`). The build tools can't read a
+  picked file where it is, so it is copied to the app's folder (about 30 s for 1.9 GB) and deleted once unpacked. The player's own file stays.
+- **The setup goes on with the screen off or the app away.** It is now a foreground service with a partial wake lock (`SetupService.java`) and a
+  notification that shows the stage, then "Phorever is ready" with a tap to play. The setup screen keeps the screen on while it is shown.
+- **An interrupted setup goes on where it stopped.** `build_game.py` writes each finished stage to `files/stages` and skips those on the next run;
+  each compiled file is written under another name and renamed when whole, so a killed compile keeps the finished ones. A new translation
+  deletes the old compiled files.
+
+**Verified** on the RG476H with the built game, the unpacked disc and the generated code deleted, `pso.iso` in Downloads only: picked through the
+picker; the screen off for 90 s while translating (the build went on, wake lock held); the app force-stopped during compiling with 8 files done,
+then opened again: it went on from the compile with those 8 kept, linked, and showed the notification; tapping into the app started the game,
+which reached the title on an empty save folder. A reinstall only links again (1 s). Finding functions was skipped by its own cache
+(`sdk/tools/disasm/output`, in the app's tools folder, valid for the same disc), so this run says nothing new about the time. Notifications were
+allowed when Android asked. **Not tested:** notifications refused, a disc image on an SD card, too little space, the wrong disc through the picker.
+
+## Pass 72: the sound spinner at idle priority; what slows Pioneer 2 on the handheld (2026-12-21)
+
+**The spinner took the guest core again.** Pass 50's spinner (`sub_00342720`, PSO's sound library) counts while the library's lock is
+held. On the console the lock raises its holder above the spinner, so the spinner only gets the core when the holder waits: an idle
+meter. Host threads ignore guest priorities, so on the one shared guest core it ran beside the holder. On the RG476H it took about 40%
+of that core (99% of its thread's samples), and on the title screen's attract movie 40-50% of frames took 35 ms or more.
+
+**Fix.** A new optional SDK hook, `g_xbox_worker_hook` (`kernel.h`), is called on each new guest worker with its first start context.
+`host_posix.c` (Linux and Android) uses it to put the spinner's thread (start context `0x00342720`) at `SCHED_IDLE`: it runs only when
+no other thread on that core wants to. Windows is unchanged.
+
+**Result** on the RG476H, attract movie: frames of 35 ms or more from 40-50% to 0%, at every one of eight headings.
+
+**Pioneer 2 is slow for another reason.** With the fix, at 1280x960 and frame rate 60 (the user's settings), frames of 35 ms or more
+are 13% at the starting spot and 34-80% facing the other ways. Per game frame there: the GPU is busy 21-26 ms, the push-buffer thread
+spends 12-13 ms drawing (and much of the rest polling: `sched_yield`, `clock_gettime`), the window thread about 45% of a core on the
+in-between frames (`vk_render_interp`, `rec_analyze`, `memcpy`), and the game's D3D thread waits for the GPU in `sub_0039E4A0` for about
+half of the guest core. At 640x480 and 60 the slow frames are 10-26%; at 1280x960 and 30, 4-9%.
+
+**Earlier measurements were wrong.** On this handheld the `adb` shell and the app don't reliably see each other's files under
+`Android/data`: a file one writes may be missing or stale for the other. So the test's `env.txt`, save copy and live pad file did not
+reach the game. One run used the user's save folder (nothing in it was written), and the "Pioneer 2" runs of this pass until then were
+the attract movie. The figures above are from runs with the files made by the app's own user (`run-as`) and the save copy, pad and cheat
+files in its internal storage (`/data/user/0/org.phorever.app/files`). Pass 70's figures came from files the shell wrote too, so whether
+those runs used the test save and reached Pioneer 2 is not certain.
+
+**Verified:** the eight headings in Pioneer 2 and the attract movie with and without the fix; no failed ICALLs; Windows builds.
+**Not tested:** sound by ear (the spinner is part of the sound library), Linux and Deck, combat.

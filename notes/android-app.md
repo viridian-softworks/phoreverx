@@ -41,8 +41,8 @@ Each ends with a check on the RG476H.
    (unpacking 14 s, finding functions 485 s, sorting and calling conventions 30 s, translating 239 s, compiling 102 files at
    -O3 175 s, linking 1 s). The generated code is identical to the PC's, and the result plays at the same speed. Memory use
    peaked about 1 GB above idle; battery 24 to 27 C, no throttling reported.
-   To do: speed up finding functions (half the time, one core); trim the tools (100 MB to download, up to 590 MB unpacked);
-   survive the screen turning off, and go on after an interruption.
+   To do: speed up finding functions (half the time, one core); trim the tools (100 MB to download, up to 590 MB unpacked).
+   Done (pass 71): the file picker; the setup goes on with the screen off or the app away, and after an interruption.
    Tried in a test app as well (pass 67): one run from a clean install took 15 min 56 s, and the result loads and holds about
    30 fps. Android refuses to run Clang from the app's data folder, so the tools are packed as the app's native libraries (107 MB
    APK); loading the compiled `libgame.so` from the data folder works (Android 13, target SDK 36; newer versions not tried).

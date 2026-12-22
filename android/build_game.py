@@ -5,7 +5,8 @@
 Prints what it is doing for the screen; the rest goes to setup.log there. The
 translation is tools/setup_game.py's, the same as on a PC. obj/done says the
 game's own code is compiled: then only linking is left, as after an update of
-the app.
+the app. An interrupted build goes on from the last stage it finished (the
+"stages" file) and the files it had compiled. pso.iso is deleted once unpacked.
 """
 
 import glob
@@ -22,6 +23,7 @@ ROOT = FILES + "/root"
 GEN = ROOT + "/src/recomp/gen"
 OBJ = FILES + "/obj"
 SO = FILES + "/libgame.so"
+STAGES = FILES + "/stages"
 
 sys.path.insert(0, ROOT + "/tools")
 sys.argv = [sys.argv[0]]
@@ -49,6 +51,15 @@ class Progress:
         print("%s... %d%%" % (self.text, done * 100), flush=True)
 
 
+def finished(name):
+    return os.path.exists(STAGES) and name in open(STAGES).read().split("\n")
+
+
+def finish(name):
+    with open(STAGES, "a") as f:
+        f.write(name + "\n")
+
+
 def run(args):
     r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     if r.returncode:
@@ -61,29 +72,41 @@ def translate():
     os.makedirs(ROOT + "/private", exist_ok=True)
     if not os.path.lexists(ROOT + "/private/disc"):
         os.symlink(DATA + "/private/disc", ROOT + "/private/disc")
-    progress.stage("Copying the disc", 0)
-    setup_game.unpack(DATA + "/pso.iso")
+    if not finished("disc"):
+        progress.stage("Copying the disc", 0)
+        setup_game.unpack(DATA + "/pso.iso")
+        finish("disc")
+        os.remove(DATA + "/pso.iso")
     # Not setup_game.recompile(), which drops PYTHONHOME.
     for text, seconds, (module, *args) in setup_game.PIPELINE:
+        if finished(module):
+            continue
         progress.stage(text, seconds)
+        if module == "recomp":
+            shutil.rmtree(OBJ, ignore_errors=True)      # compiled from the code this replaces
         setup_game.run([sys.executable, "-u", "-m", "tools." + module, *args], setup_game.SDK)
+        finish(module)
 
 
 def compile_file(source):
-    run([FILES + "/bin/clang", *TARGET, *CFLAGS, "-o", "%s/%s.o" % (OBJ, os.path.basename(source)), "-c", source])
+    obj = "%s/%s.o" % (OBJ, os.path.basename(source))
+    run([FILES + "/bin/clang", *TARGET, *CFLAGS, "-o", obj + ".part", "-c", source])
+    os.replace(obj + ".part", obj)      # only a whole one counts when going on after an interruption
 
 
 def compile_all():
     progress.stage("Compiling the game", 0)
-    shutil.rmtree(OBJ, ignore_errors=True)
-    os.makedirs(OBJ)
+    os.makedirs(OBJ, exist_ok=True)
     # The largest first, so the last ones to finish are short.
     sources = sorted(glob.glob(GEN + "/*.c"), key=os.path.getsize, reverse=True)
+    sources = [s for s in sources if not os.path.exists("%s/%s.o" % (OBJ, os.path.basename(s)))]
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         for n, job in enumerate(as_completed([pool.submit(compile_file, s) for s in sources]), 1):
             job.result()
             progress.part(n / len(sources))
     open(OBJ + "/done", "w").close()
+    if os.path.exists(STAGES):
+        os.remove(STAGES)
 
 
 def link():

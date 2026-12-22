@@ -160,11 +160,47 @@ index 260fa3f..64bd737 100644
  int xbox_InputAnyOpen(void);
  #endif
  
+diff --git a/src/kernel/kernel.h b/src/kernel/kernel.h
+index 1259d2e..4ba728f 100644
+--- a/src/kernel/kernel.h
++++ b/src/kernel/kernel.h
+@@ -572,6 +572,13 @@ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, D
+  * do not. */
+ extern void (*g_xbox_path_hook)(const char *xbox_path);
+ 
++/* Optional: called on each new guest worker thread before it runs guest code,
++ * with its first start context (for a thread made through the XDK's
++ * CreateThread, the routine it runs). NULL by default. A project can use it to
++ * give one thread host treatment the guest's priorities don't, as host
++ * threads ignore those. */
++extern void (*g_xbox_worker_hook)(uint32_t ctx1);
++
+ /*
+  * Which tree a guest path lands in, from the same rule that translates it
+  * (after the title's own drive links). Prints nothing and creates nothing,
 diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
-index 2c61727..e4dc733 100644
+index 2c61727..80045bd 100644
 --- a/src/kernel/kernel_bridge.c
 +++ b/src/kernel/kernel_bridge.c
-@@ -784,7 +784,8 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
+@@ -725,6 +725,8 @@ static void bridge_no_thread_stack(const char *who, uint32_t start_routine)
+ void guest_cpu_join(void);
+ void guest_cpu_part(void);
+ 
++void (*g_xbox_worker_hook)(uint32_t ctx1) = NULL;
++
+ static DWORD WINAPI bridge_thread_main(LPVOID param)
+ {
+     struct bridge_thread_start *s = (struct bridge_thread_start *)param;
+@@ -765,6 +767,8 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
+      * neither. */
+     xbox_DpcMarkGuestThread();
+     xbox_GuestThreadPin("guest-worker");
++    if (g_xbox_worker_hook)
++        g_xbox_worker_hook(ctx1);
+     guest_cpu_join();
+     bridge_run_thread_inline(fn, ctx1, ctx2);
+     guest_cpu_part();
+@@ -784,7 +788,8 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
  
  static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
                                    uint32_t ctx2, uint32_t stack_top,
@@ -174,7 +210,7 @@ index 2c61727..e4dc733 100644
  {
      struct bridge_thread_start *s = malloc(sizeof(*s));
      HANDLE th;
-@@ -794,7 +795,13 @@ static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
+@@ -794,7 +799,13 @@ static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
      s->obj_va = obj_va;
      s->tls_size = tls_size;
  
@@ -189,7 +225,7 @@ index 2c61727..e4dc733 100644
      if (!th) free(s);
      /* Record the game thread so a host-tick-driven title's watchdog can sample
       * it via xbox_thread_debug_handle. Harmless for default-model titles: they
-@@ -809,13 +816,15 @@ static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
+@@ -809,13 +820,15 @@ static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
   * of the host thread handle, which is what KeWaitForSingleObject waits on. */
  static HANDLE bridge_spawn_guest_thread(recomp_func_t fn, uint32_t ctx1,
                                          uint32_t ctx2, uint32_t stack_top,
@@ -207,7 +243,7 @@ index 2c61727..e4dc733 100644
      if (!th) {
          thobj_unref(obj);   /* the thread's own: it never ran */
      } else {
-@@ -955,7 +964,8 @@ static void bridge_PsCreateSystemThreadEx(void)
+@@ -955,7 +968,8 @@ static void bridge_PsCreateSystemThreadEx(void)
                  } else {
                      bridge_spawn_guest_thread(fn, start_context1, start_context2,
                                                stack_top, xbox_handle_ptr,
@@ -217,7 +253,7 @@ index 2c61727..e4dc733 100644
                      fprintf(stderr, "  [KERNEL] PsCreateSystemThreadEx: spawned "
                              "worker 0x%08X (ctx=0x%08X, stack top 0x%08X)\n",
                              start_routine, start_context1, stack_top);
-@@ -2468,6 +2478,10 @@ static void bridge_AvSetDisplayMode(void)
+@@ -2468,6 +2482,10 @@ static void bridge_AvSetDisplayMode(void)
           * framebuffer. Resolving once here is the fix; resolving in each
           * caller is how there came to be two of them disagreeing. */
          xbox_SetDisplayFramebuffer(fb_va, pitch);
@@ -228,7 +264,7 @@ index 2c61727..e4dc733 100644
      }
      xbox_AvSetDisplayMode(XBOX_TO_NATIVE(addr), step, mode, format, pitch, fb);
      g_eax = 0;
-@@ -3793,6 +3807,10 @@ static void kernel_timer_loop_ns(void)
+@@ -3793,6 +3811,10 @@ static void kernel_timer_loop_ns(void)
          /* Wakeable: KeInsertQueueDpc ends it, so a DPC that no guest thread
           * drains at a raise runs now rather than at the next edge. */
          xbox_HostTimerSleepNs(wait);
@@ -239,7 +275,7 @@ index 2c61727..e4dc733 100644
          kernel_vblank_tick_ns(xbox_HostNowNs(), &vbl_next);
          kernel_gpu_trap_tick();
          busy = kernel_drain_dpcs(&ran);   /* deferred work, before due timers */
-@@ -9366,7 +9384,7 @@ static void bridge_PsCreateSystemThread(void)
+@@ -9366,7 +9388,7 @@ static void bridge_PsCreateSystemThread(void)
                      bridge_no_thread_stack("PsCreateSystemThread", start_routine);
                  } else {
                      bridge_spawn_guest_thread(fn, start_context1, start_context2,
@@ -248,7 +284,7 @@ index 2c61727..e4dc733 100644
                  }
              }
          } else {
-@@ -10937,6 +10955,11 @@ static void kernel_thunk_dispatch_body(void)
+@@ -10937,6 +10959,11 @@ static void kernel_thunk_dispatch_body(void)
       * arguments or takes any lock (xbox_IrqPost). After the slot is read,
       * since a kernel call in the routine sets it again. */
      xbox_IrqSafePoint();
