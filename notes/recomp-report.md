@@ -2455,3 +2455,49 @@ without: Pioneer 2 on D3D11, Pioneer 2, Forest 1 and Caves 1 on Vulkan in Window
 so looked at but not compared. Interpolation still matches everything with the camera moving. The handheld with the app installed as a
 player gets it: Pioneer 2 and Forest 1 (33.4 ms), no failed ICALLs.
 **Not tested:** Linux and Deck, combat, other players on screen, Episode II.
+
+## Current main on the Steam Deck: Pioneer 2 on time (2026-12-21)
+
+`main` at pass 73 (808631c), from a clean export with `patches/sdk-local.patch`, built on the Deck itself with `setup-linux.sh` (GCC 16.1.1;
+733 s) in `~/phorever-test`. Run headless and muted on a copy of the test save. "Before" is the build installed on the Deck (2026-12-20).
+
+Pioneer 2 at 1280x800, `RECOMP_FRAME_RATE=60`, the camera turning for 45 s from the starting spot (about 1,500 frames each, one run each):
+
+| | Before | Pass 73 |
+|---|---|---|
+| frames of 35 ms or more | 4% | 0 |
+| drawing per frame | 6.1-6.9 ms | 3.0-3.5 ms |
+| GPU busy per frame | 2.5-2.8 ms | 1.1-1.2 ms |
+| second-busiest thread, of a core | 48% | 33% |
+
+At 640x480 and 30 fps, Pioneer 2 held 300 of 300 frames on time; Forest 1 the same but for a few on arrival. Title, Pioneer 2 and Forest 1
+pictures look right, no failed ICALLs.
+
+**Not comparable with the 13-17 fps profile above:** that was in the plaza centre with EPP `balance_performance`; these runs had EPP
+`performance` and the charger connected. **Not tested:** the plaza centre, in-between frames (headless showed none: no `[INTERP]` lines), the
+window, Game Mode, sound, combat. Scripts: `private/parity/deck_field.sh`, `deck_city.sh`.
+
+**Played on the Deck** (user, 2026-12-21, the same build installed in `~/phorever`): Game Mode works well, after being asked to look at the
+fullscreen launch screen (pass 60's fix), the buttons, sound, combat and the plaza centre. Not profiled there.
+
+**Desktop Mode, open: A and B arrived as keyboard keys.** Started from Steam, the game's window was native Wayland (SDL2 is sdl2-compat over SDL3
+on SteamOS), and Steam kept its desktop layout active, as it apparently can't see such a window's focus. The Steam launch option
+`SDL_VIDEODRIVER=x11 %command%` fixed it (user). Built into the game in pass 74, below.
+
+**No sound that evening was not the game's:** the Deck's speaker amplifier (`cs35l41`) failed to start after waking from sleep, which left only a
+"Dummy Output"; the user was advised to restart.
+
+## Pass 74: the Linux game picks X11 when Steam starts it (2026-12-21)
+
+**Symptom.** On the Deck in Desktop Mode, started from Steam: B arrives as Esc and A as another key (the open item above).
+
+**Cause.** The game's window was native Wayland, and Steam kept its desktop layout on, as it apparently can't see such a window's focus.
+
+**Fix** (`frontend/window_sdl.cpp`): if Steam started the game (`SteamGameId` is set) and the player hasn't set `SDL_VIDEODRIVER`, SDL is asked for
+`x11,wayland`. Started any other way, SDL chooses as before.
+
+**Verified:** the same choice by `SDL_VIDEODRIVER=x11` in Steam's launch options fixed the buttons (user). A small program with the same lines in WSL
+(SDL 2.30): X11 with `SteamGameId`, Wayland if there is no X server, and `SDL_VIDEODRIVER=wayland` is respected. **Tested on
+the Deck** (user, confirmed 2026-12-22): it works.
+
+The README now covers the native Linux version, Vulkan and the Android app.

@@ -1,12 +1,13 @@
 <rml>
 <head>
-    <title>Phantasy Star Online</title>
+    <title>Phorever</title>
     <link type="text/rcss" href="common.rcss"/>
     <link type="text/rcss" href="launch.rcss"/>
 </head>
 <body>
     <div id="title">
-        <h1>PHANTASY STAR ONLINE</h1>
+      <h1>PHOREVER</h1>
+        <h2>PHANTASY STAR ONLINE</h2>
         <p>Episode I &amp; II</p>
     </div>
     <div id="menu">

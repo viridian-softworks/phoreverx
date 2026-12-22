@@ -237,6 +237,10 @@ static bool open_window(const WindowOptions *o)
     /* Ctrl-C and SIGTERM keep their default meaning, as in the SDK's window. */
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");    /* Back comes as a key: app_event */
+    /* Steam can't see that a Wayland window has the focus, so in Desktop Mode it
+     * keeps its desktop layout on: the pad's buttons arrive as keys. */
+    if (getenv("SteamGameId") && !getenv("SDL_VIDEODRIVER"))
+        SDL_SetHint(SDL_HINT_VIDEODRIVER, "x11,wayland");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMECONTROLLER) != 0)
         return false;
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, 0);

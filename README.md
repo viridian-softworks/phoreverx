@@ -1,14 +1,16 @@
 # Phorever
 
-Phantasy Star Online Episode I & II for the Xbox, as a native 64-bit Windows program.
+Phantasy Star Online Episode I & II for the Xbox, as a native 64-bit program for Windows and Linux
+(the Steam Deck included), with an early Android version.
 
 Phorever is a static recompilation: the game's x86 code is translated to C ahead of time and
-compiled for the PC. It is not an emulator. Only the Xbox kernel is replaced (with Win32); the
+compiled for your machine. It is not an emulator. Only the Xbox kernel is replaced; the
 XDK libraries the game was built with (D3D8, DirectSound, XAPI, XNet, XOnline) are recompiled
-along with it and drive emulated hardware. Drawing goes through Direct3D 11.
+along with it and drive emulated hardware. Drawing goes through Direct3D 11 on Windows and Vulkan
+on Linux and Android.
 
 **No game data is included.** You need your own copy of the US disc. Phorever builds the game
-from your disc image on your own PC.
+from your disc image on your own device.
 
 ##  Intent
 This is a hobby project/experiment started by a fan curious to see what modern decomp/recomp tools plus LLMs were capable of. I'm excited about the potential of the project but it is not something I can personally dedicated large amounts of time to. Well-documented bug reports and pull requests will be looked at, but I can't promise any immediate response, fix, or merge. If the project takes on momentum beyond my own curiosity, rest assured I won't hold things hostage.
@@ -18,7 +20,8 @@ This is a heavily AI-driven project as many recomps are. Nearly all code was wri
 
 ## Status
 
-Alpha (`v0.1.0`). The offline game is playable from start to finish at its native 30 fps.
+Alpha (`v0.2.0`; `main` is ahead of it). The offline game is playable from start to finish at its
+native 30 fps.
 
 **Offline, single player**
 - Episodes I and II: every area, every boss (Hard Dark Falz's third form included), both endings
@@ -47,17 +50,27 @@ Alpha (`v0.1.0`). The offline game is playable from start to finish at its nativ
   rebindable controls.
 - A launch screen and settings screens, also in the game.
 
-**Platforms.** 64-bit Windows. On Linux and the Steam Deck, `setup-linux.sh` builds the same
-`Phorever.exe`, which runs through Proton, and has been played on a Steam Deck.
+**Platforms**
+- **Windows**, 64-bit: the main version, and the most tested.
+- **Linux and Steam Deck:** a native version with the same launch screen, settings and enhancements,
+  drawn with Vulkan. Played on a Steam Deck (Game Mode and Desktop Mode) and on a desktop PC. The
+  Windows version also runs through Proton.
+- **Android:** early, and tested on one device only, an Anbernic RG476H handheld (Android 13), where
+  it holds the game's 30 fps, also with 60 fps interpolation at 1280 x 960. The app builds the game on
+  the device from your disc image, without a PC, in about 16 minutes. It needs 64-bit ARM, Vulkan 1.3
+  and a controller: there are no touch controls yet. There is no download yet either; see
+  [Android](#android) below.
 
 **Next** (see [`notes/plan.md`](notes/plan.md)): multiplayer across PCs and the Deck, and
-room-code co-op; then a Vulkan renderer, a native Linux version and Android; mod support later.
+room-code co-op; more Android devices and a quicker setup there; mod support later.
 
 ## Playing
 
-You need 64-bit Windows and a disc image of **Phantasy Star Online Episode I & II,
+You need 64-bit Windows or Linux and a disc image of **Phantasy Star Online Episode I & II,
 US version**. Other versions are refused: the fixes in `src/` are made for that `default.xbe`
 (SHA1 in [`notes/iso-hash.txt`](notes/iso-hash.txt)).
+
+### Windows
 
 1. Download `Phorever-Setup.zip` and unpack it into the folder you want the game in.
 2. Start `Phorever Setup.exe` and choose your disc image.
@@ -67,18 +80,24 @@ US version**. Other versions are refused: the fixes in `src/` are made for that 
 
 If the setup fails, its log is `logs\setup.log`. Running it again goes on from where it stopped.
 
-**Linux / Steam Deck:** in a terminal (Desktop Mode on a Deck), in the unpacked folder:
+### Linux and Steam Deck
+
+Unpack the same `Phorever-Setup.zip`, then in a terminal (Desktop Mode on a Deck), in that folder:
 
 ```sh
 bash setup-linux.sh ~/path/to/pso.iso
 ```
 
 It fetches CMake, Ninja and Python into `toolchain/linux` and builds a native Linux `Phorever`
-with your system's compiler. Start it from that folder, or add it to Steam as a non-Steam game
-(no Proton). It needs a C/C++ compiler and the SDL2, OpenSSL and libepoxy development packages;
+with your system's compiler, which took about 12 minutes on a Steam Deck. Start it from that folder,
+or add it to Steam as a non-Steam game (no Proton). It needs a graphics driver with Vulkan 1.3, a
+C/C++ compiler and the SDL2, OpenSSL and libepoxy development packages;
 if any is missing, the script prints the command that installs them. On a Steam Deck that means
 making the system partition writable (`sudo steamos-readonly disable`), and a SteamOS update
 undoes it and those packages: the built game keeps working, but rebuilding needs them again.
+
+If the Deck's buttons act as keyboard keys in Desktop Mode, your build is from before 2026-12-22: build
+it again, or set the game's launch options in Steam to `SDL_VIDEODRIVER=x11 %command%`.
 
 `bash setup-linux.sh --proton ~/path/to/pso.iso` builds `Phorever.exe` for Proton instead, with
 no packages to install. (`Phorever Setup.exe` itself can't build under Wine or Proton: Zig can't
@@ -86,6 +105,13 @@ lock its cache there.)
 
 Builds from before 2026-12-19 showed no 3D under Proton (Wine's shader compiler refused the game's
 3D shaders). If yours does, run `setup-linux.sh` again with the current download.
+
+### Android
+
+For now you build the app yourself, on a Windows PC: `android/build.py` lists the tools it needs. The APK has no
+game code. On the device, choose your disc image when the app asks; it unpacks, recompiles and compiles the game
+there, also with the screen off, and goes on where it stopped if interrupted. The plan and what has been tested are in
+[`notes/android-app.md`](notes/android-app.md).
 
 ### Controls
 
@@ -117,7 +143,7 @@ right-stick camera (Hybrid holds where you turn it until you move; Manual never 
 the top switches the enhancements together: Pure is as on the Xbox, Enhanced turns them all on.
 `[Online] Server` is the server ONLINE GAME connects to (`host` or `host:port`).
 
-Saves go to `%LOCALAPPDATA%\xboxrecomp`.
+Saves go to `%LOCALAPPDATA%\xboxrecomp`, or `~/.local/share/xboxrecomp` on Linux.
 
 ## Building from source
 
@@ -195,7 +221,8 @@ directory, with `private\disc` as `D:`.
 
 - `--play` skips the launch screen.
 - `RECOMP_HEADLESS=1` runs without a window or launch screen.
-- `RECOMP_GPU=cpu` uses the SDK's software renderer instead of Direct3D 11.
+- `RECOMP_GPU=vk` uses the Vulkan renderer on Windows (the default elsewhere); `RECOMP_GPU=cpu` the SDK's
+  software renderer.
 
 `src/main.c` sets the other runtime switches PSO needs, each with the reason. The kernel log is
 written to `xbox_kernel.log`.
@@ -222,21 +249,24 @@ the code for `0xXXXXXXXX` instead.
 | `src/recomp_manual.c`                   | Hand-written replacements for recompiled functions                |
 | `src/xonline_shim.c`                    | Xbox Live replacements: logon, services, the server to connect to |
 | `src/xnet_shim.c`                       | XNet replacements: PSO's sockets on host sockets                  |
-| `src/host_net.h`, `src/host_net_win32.c`| Host sockets (Winsock; a POSIX version goes beside it)            |
-| `src/host_win32.c`                      | The Windows host: entry point and crash handler                   |
+| `src/host_net.h`, `src/host_net_*.c`    | Host sockets (Winsock and POSIX)                                  |
+| `src/host_win32.c`, `src/host_posix.c`  | The Windows and the Linux / Android host: entry point, crash handler |
 | `src/guest_frame.c`                     | PSO's finished frames, handed to our window                       |
 | `src/nv2a_d3d11_backend.c`              | The Direct3D 11 renderer                                          |
+| `src/nv2a_vk_backend.c`                 | The Vulkan renderer                                               |
+| `src/nv2a_hlsl.c`, `src/nv2a_tex.c`     | Shader generation and textures, shared by both renderers          |
 | `src/analog_move.c`, `src/analog_camera.c` | Analog movement and the right-stick camera / mouselook         |
 | `src/text_input.c`                      | Keyboard typing in chat and the on-screen keyboards               |
 | `src/recomp/gen/`                       | Generated code (not committed)                                    |
 | `frontend/`                             | Launch screen, settings, controls and the setup program (RmlUi)   |
+| `android/`                              | The Android app and its build script                              |
 | `config/`                               | Seed functions, manually replaced functions, traces               |
 | `tools/`                                | Player setup, packaging, XBE helpers, name mapping                |
 | `tools/p2p-bridge/`                     | Room-code co-op prototype (standalone, WebRTC)                    |
-| `setup-linux.sh`                        | Linux / Steam Deck setup: builds `Phorever.exe` for Proton        |
+| `setup-linux.sh`                        | Linux / Steam Deck setup: native, or `--proton`                   |
 | `patches/sdk-local.patch`               | Our changes to the SDK                                            |
 | `sdk/`                                  | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) (submodule) |
-| `extern/`                               | RmlUi and FreeType (submodules)                                   |
+| `extern/`                               | RmlUi, FreeType, Vulkan-Headers, volk and glslang (submodules)    |
 | `notes/`                                | Plan, recompile report, parity checklist, future features         |
 
 When fixing something, read [`notes/plan.md`](notes/plan.md) and
@@ -258,6 +288,8 @@ Makes `out\Phorever-Setup.zip`: the repository at HEAD (committed files only, so
 - [Nightfire-Recomp](https://github.com/stefredcore/Nightfire-Recomp) by stefredcore: the
   Direct3D 11 renderer, the Zig toolchain file and the setup packaging.
 - [RmlUi](https://github.com/mikke89/RmlUi) and [FreeType](https://freetype.org): the frontend.
+- [volk](https://github.com/zeux/volk), [glslang](https://github.com/KhronosGroup/glslang) and
+  [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers): the Vulkan renderer.
 
 Licences for all of these are in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 

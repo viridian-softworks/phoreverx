@@ -38,7 +38,10 @@ if [ -n "$native" ]; then
     trap 'rm -f "$test_c" "$test_c.o"' EXIT
     printf '#include <stdio.h>\n#include <string>\n#include <SDL.h>\n#include <openssl/evp.h>\n#include <epoxy/gl.h>\n' > "$test_c"
     if ! command -v c++ >/dev/null || ! command -v pkg-config >/dev/null ||
-       ! c++ -c "$test_c" -o "$test_c.o" $(pkg-config --cflags sdl2 libcrypto epoxy 2>/dev/null) 2>/dev/null; then
+       ! cc_error=$(c++ -c "$test_c" -o "$test_c.o" $(pkg-config --cflags sdl2 libcrypto epoxy) 2>&1); then
+        if [ -n "${cc_error-}" ]; then
+            printf 'The test compile failed:\n%s\n\n' "$cc_error" >&2
+        fi
         . /etc/os-release 2>/dev/null || true
         echo "The native build needs a C/C++ compiler and the SDL2, OpenSSL and libepoxy headers. Install them with:" >&2
         case " ${ID-} ${ID_LIKE-} " in
@@ -49,7 +52,7 @@ if [ -n "$native" ]; then
                 echo "    sudo pacman-key --init" >&2
                 echo "    sudo pacman-key --populate archlinux holo" >&2
                 echo "    sudo pacman -S --needed base-devel pkgconf" >&2
-                echo "    sudo pacman -S glibc linux-api-headers sdl2 openssl libepoxy   # puts back the headers SteamOS strips" >&2 ;;
+                echo "    sudo pacman -S glibc linux-api-headers sdl2 openssl libepoxy libx11 libglvnd libxcb libxau libxdmcp xorgproto   # puts back the headers SteamOS strips" >&2 ;;
             *" arch "*)
                 echo "    sudo pacman -S --needed base-devel pkgconf sdl2 openssl libepoxy" >&2 ;;
             *" debian "* | *" ubuntu "*)
