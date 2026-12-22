@@ -2416,3 +2416,42 @@ those runs used the test save and reached Pioneer 2 is not certain.
 
 **Verified:** the eight headings in Pioneer 2 and the attract movie with and without the fix; no failed ICALLs; Windows builds.
 **Not tested:** sound by ear (the spinner is part of the sound library), Linux and Deck, combat.
+
+## Pass 73: draws with nothing between them joined; Pioneer 2 steady on the handheld (2026-12-21)
+
+**Cause.** Not mainly the GPU. PSO sends its meshes one strip at a time: about 3,300 draws a frame in Pioneer 2, and 71% of them have
+no push-buffer method at all since the one before. Each cost the push-buffer thread, the recording for interpolation, the in-between
+frame's replay and the Mali driver a full draw. On the RG476H (1280x960, frame rate 60) a frame took 33.6-42.3 ms of the 33.3 it has;
+without in-between frames, or with a 1x1 scissor (no pixels to fill), it was back at or close to 33.3. That is why a lower resolution
+didn't cure it.
+
+**Fix.** `RECOMP_GPU_MERGE=1` (`nv2a_pb_exec.c`, off by default in the SDK, on for PSO in `main.c`): the executor holds a
+fixed-function draw back, and appends the next one's triangles in order if no method came between them. Any other method, constant word
+or way of drawing, and the end of the walk, hands the held draw over first (`ffp_flush`). Blended draws that don't write depth are never
+joined: interpolation pairs an effect's pieces one by one. Off with `RECOMP_PB_WALK=dma`, whose GET would pass a held draw. All
+renderers get it.
+
+**Result**, RG476H, 1280x960, frame rate 60, eight headings in Pioneer 2:
+
+| | before | after |
+|---|---|---|
+| draws a frame | 2,500-3,300 | 860-1,000 |
+| frame (mean) | 33.6-42.3 ms | 33.3-33.5 ms |
+| shown motion uneven (`RECOMP_INTERP_DIAG`) | 9-34% | 0-1% |
+| an in-between frame's replay | 9.3-13.5 ms | 5.5-7.3 ms |
+| frames of 35 ms or more | 62-85% | 8-27%, all but one under 45 |
+| GPU busy per game frame | 23.5-26 ms | 19-23 ms |
+
+On Windows, D3D11 draws Pioneer 2 in 2.3 ms a frame instead of 4.8.
+
+**Measured and not worth keeping** (all within the run-to-run difference once the draws are joined): anisotropy 4x or off, no
+clip-distance `discard`, clear/don't-care load and store for the in-between pass, narrower barriers. Back-face culling can't help: PSO
+never turns it on. What is left is tight: at the heaviest heading the GPU needs about 22 ms for the game's frame and 8 for the
+in-between one, of 33.3.
+
+**Verified:** new SDK test `nv2a_ffp_merge` (same triangles in the same order, on and off; what must keep draws apart) and the eleven
+other executor and walk tests (`nv2a_pb_segment` and `nv2a_pb_walk` needed an include path for `host_barrier.h`). Pictures with and
+without: Pioneer 2 on D3D11, Pioneer 2, Forest 1 and Caves 1 on Vulkan in Windows; Forest 1 on D3D11 was seen from two different spots,
+so looked at but not compared. Interpolation still matches everything with the camera moving. The handheld with the app installed as a
+player gets it: Pioneer 2 and Forest 1 (33.4 ms), no failed ICALLs.
+**Not tested:** Linux and Deck, combat, other players on screen, Episode II.

@@ -152,6 +152,9 @@ void pso_set_defaults(void)
      *   RECOMP_FLIP_PACING=1    hold each flip for the vblanks PSO asks for, which is
      *                           two: 30 fps. Its game speed is tied to its frame
      *                           rate, so without this it runs at double speed
+     *   RECOMP_GPU_MERGE=1      draws with nothing changed between them become one.
+     *                           PSO sends its meshes a strip at a time: 3,300 draws a
+     *                           frame in Pioneer 2, about 1,000 when joined
      *   RECOMP_GPU=d3d11        draw on the graphics card (nv2a_d3d11_backend.c);
      *                           cpu uses the SDK's software rasteriser; vk the
      *                           Vulkan renderer in progress (nv2a_vk_backend.c)
@@ -179,6 +182,7 @@ void pso_set_defaults(void)
             { "RECOMP_HEAP_RECLAIM", "1" },
             { "RECOMP_GUEST_CPUS", "0" },
             { "RECOMP_FLIP_PACING", "1" },
+            { "RECOMP_GPU_MERGE", "1" },
 #if defined(_WIN32)
             { "RECOMP_GPU", "d3d11" },
 #else
