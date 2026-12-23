@@ -349,6 +349,7 @@ static DWORD WINAPI headless_type_thread(LPVOID param)
     int naming = -1, c;
 
     for (;; Sleep(100)) {
+        typing();       /* no window or pad asks here */
         FILE *f = fopen(path, "rb");
         if (!f)
             continue;
@@ -560,7 +561,7 @@ static SHORT stick(int v)
 static DWORD read_pad(DWORD port, XBOX_INPUT_STATE *state)
 {
     const int keyboard = port == 0 && *setting_value(SET_KEYBOARD) != '0';
-    const int keys = keyboard && !typing();
+    const int keys = !typing() && keyboard;     /* asked every time: that is what ends chat typing */
     static DWORD packet;
     XINPUT_STATE xi;
     XBOX_GAMEPAD *g = &state->Gamepad;

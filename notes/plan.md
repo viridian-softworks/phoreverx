@@ -217,6 +217,7 @@ Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; 
   likely PSO's delete itself here, not the Alt+F4. Copy kept in `private\repro\delete-one-of-two\` (UDATA, log,
   gamertags.ini). Explained by the `*.*` bug above (the first file deleted took the whole save); fixed and
   confirmed 2026-12-15.
+- Save export, import and folder sync on every platform (planned 2026-12-22, notes below)
 - Import saves from a Memory Unit image, instead of emulating Memory Units (decided 2026-12-13)
 - Test-only cheats and Sega's leftover debug tools (notes below)
 - Custom frontend: options, profile management, control rebinding, and a guided first-time setup
@@ -225,7 +226,8 @@ Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; 
 ### Further out
 - P2P online with room codes, for easy co-op with friends. Prototype `tools/p2p-bridge/` (pass 40): the host runs a
   server, and PSO's TCP connections cross WebRTC data channels (libdatachannel), with signaling through a public
-  WebTorrent tracker and Google STUN, so there is nothing to administer. Worked on one PC up to the lobby. Next: a
+  WebTorrent tracker and Google STUN, so there is nothing to administer. Worked on one PC through whole team games in
+  both episodes (pass 75, with the checklist for the real test). Next: a
   test across two real networks to find how often a TURN relay is needed (Cloudflare Realtime TURN's free tier is the
   candidate; Metered's Open Relay may be gone).
   Two-PC test: both run `fetch_deps.ps1` and build (pass 40). Host: newserv with its xb port on 127.0.0.1:9500, then
@@ -342,6 +344,50 @@ To do first:
 - [x] Shorten the recompile: about 5 min 40 s for the whole pipeline plus 45 s to build with Zig
       (1 min 30 s with Visual Studio). It was about 20 min plus 5 min. Otogi's whole setup takes
       about 10 min.
+
+### Notes: save export, import and sync
+
+Planned 2026-12-22; nothing is built yet. Decided: an import replaces the whole save, and there are no built-in cloud
+logins. The rest is a proposal.
+
+**Why.** The Windows save folder can already be a synced one (Save folder, above), but the game then writes straight
+into it, so a sync can catch a save half written. Linux has only `RECOMP_SAVE_DIR`, and Android's saves are in the
+app's `Android/data` folder, which other apps generally can't reach.
+
+**Snapshot.** One zip, such as `Phorever-2026-12-22-1845-Deck.zip`, with `UDATA`, `TDATA`, `gamertags.ini` and a
+manifest: format version, snapshot ID, parent snapshot ID, device name, time, and a checksum for each file. No
+`Partition*.img`, `Cache` or `TitleCache`. The checksums catch a partly synced file. It is written under a temporary
+name and renamed when whole, where the platform allows that.
+
+**Step 1: Export and Import**, on the launch screen, never while the game runs.
+- Import checks the zip, shows its device and time, backs up the current save, then replaces all of it. No merging:
+  `PSO_SYSTEM`, the characters and the gamertags' XUIDs must match.
+- A failed or cancelled import leaves the current save as it was.
+- Unpack only the expected paths, so a bad zip can't write outside the save folder.
+- Windows and Linux use a file path; Android uses the system file picker (Storage Access Framework).
+
+**Step 2: Sync folder.** The player picks a folder that Syncthing, Dropbox or the like already syncs. The game always
+plays from its local save; only snapshots go in the sync folder.
+- Launch: if the folder has a newer snapshot descended from the last one synced here, and the local save hasn't
+  changed since, back up and load it.
+- Exit: if the save changed, write a new snapshot once saving is done. Android also does so when it goes to the
+  background, as it may never exit cleanly. Keep the last 10.
+- Both changed: show both devices and times and ask which to keep; the other stays as a backup. Parent IDs decide
+  this, not the clocks.
+- A missing, unreadable or partly synced folder never stops the game: play the local save and say so.
+- Android needs lasting access to a picked folder. Some cloud apps don't offer folders; those players use Export and
+  Import.
+
+**Not planned:** built-in Drive or Dropbox logins (accounts, tokens and upkeep for each service) and direct
+device-to-device sync (both must be on at once). Single characters stay a separate, later feature: they need edits to
+`PSO_SYSTEM` and a matching account.
+
+**To decide:** how Save folder and Sync folder sit together in Settings (two folder settings could confuse), and
+whether loading a newer snapshot at launch is silent or asks first.
+
+**Done when:** a snapshot goes Windows > Linux > Android > Windows with the characters, Guild Cards and gamertags
+intact; a truncated zip is refused with the save untouched; and changes on two devices bring up the question. Test on
+copies of the test save.
 
 ### Notes: Linux and Android
 The SDK already runs on Linux, ARM64 included: a POSIX version of the Win32 calls it uses
@@ -550,8 +596,10 @@ PSO's Live module (traced 2026-12-17). Everything sits in `0x29C000`-`0x2A1400`;
   the lost/kicked states in `0x633AE4`); `0x633BD0`/`0x633C60` (started by `0x3CBFE9`); `0x633BF0`/`0x633C80` (started by
   `0x3CBEAA` at `0x2DADB9`); mute list `0x633BD4`/`0x633BD8`; friends `0x633BDC`/`0x633BE0` (on `0x1500F1`,
   `FriendsGetLatest(user, 100, 0x633C58)`); offering enumerate `0x633BE4`; offering details `0x633BE8`; purchase
-  `0x633BEC`. A task counts as finished when `XOnlineTaskContinue` returns non-zero (`0x1500F1` = `XONLINETASK_S_SUCCESS`
-  is checked explicitly), and PSO then calls `XOnlineTaskClose`. The current user index is `0x633C88`.
+  `0x633BEC`. A task counts as finished when `XOnlineTaskContinue` returns non-zero (`0x1500F1`, results available,
+  is checked explicitly), and PSO then calls `XOnlineTaskClose`. Leaving online play (`0x29F280` > `0x29F6A0`) spins until
+  the friends startup task returns `0x1500F2` (idle), then, after `0x3CBEDA`, until the enumeration returns `0x1500F0`
+  (success); see pass 75. The current user index is `0x633C88`.
 
 XOnline API that PSO calls. Each is a thunk in the `XONLINE` section (`0x3CBD80`): `mov ecx,[0x599FDC]` (the XOnline
 object), then a jump into the method. Names come from the arguments and the debug strings; "Args" is the stdcall

@@ -41,7 +41,7 @@ using Clock = std::chrono::steady_clock;
 
 struct Options {
     std::string mode, room;
-    std::string tracker = "wss://tracker.openwebtorrent.com";
+    std::string tracker = "wss://tracker.webtorrent.dev";
     std::string stun = "stun:stun.l.google.com:19302";
     std::string turn;
     std::string target = "127.0.0.1:9500";
@@ -137,19 +137,18 @@ public:
         dc_->onMessage([self](rtc::binary b) { self->to_socket(b); }, [](rtc::string) {});
         dc_->onClosed([self] { self->close("channel closed"); });
         dc_->onError([self](std::string e) { self->close(("channel error: " + e).c_str()); });
-        if (dc_->isOpen())
-            begin();
-        else
-            dc_->onOpen([self] { self->begin(); });
+        // This thread must be the last owner. The callbacks own the pipe and the pipe owns the
+        // channel, so if the library dropped the last callback itself, destroying the pipe would
+        // clear that same callback again while it is being freed (heap corruption).
+        std::thread([self] {
+            while (!self->dc_->isOpen() && !self->closed_) std::this_thread::sleep_for(5ms);
+            if (!self->closed_) logf("%s: open", self->name_.c_str());
+            self->read_loop();
+            self->dc_->resetCallbacks();
+        }).detach();
     }
 
 private:
-    void begin() {
-        logf("%s: open", name_.c_str());
-        auto self = shared_from_this();
-        std::thread([self] { self->read_loop(); }).detach();
-    }
-
     void read_loop() {
         char buf[16384];
         while (!closed_) {
@@ -424,6 +423,8 @@ static int run_join() {
                  rtt ? (std::to_string(rtt->count()) + " ms").c_str() : "?", pc->bytesSent(),
                  pc->bytesReceived());
         }
+        logf("join: lost the host");    // exit at once, so that join.bat links again before PSO retries
+        _exit(1);
     });
     stats.detach();
 

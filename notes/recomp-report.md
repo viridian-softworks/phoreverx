@@ -1438,7 +1438,7 @@ are unchanged.
   private/p2p-deps/build -G "Visual Studio 18 2026" -A x64`, then `cmake --build private/p2p-deps/build --config
   Release --target p2p_bridge`.
 - Signaling: the WebTorrent tracker protocol over libdatachannel's own WebSocket, default
-  `wss://tracker.openwebtorrent.com`. The room code (upper-cased) hashes to the 20-byte `info_hash`. The host announces
+  `wss://tracker.openwebtorrent.com` (`wss://tracker.webtorrent.dev` since pass 75). The room code (upper-cased) hashes to the 20-byte `info_hash`. The host announces
   and re-announces every 60 s; the joiner announces with one non-trickle offer (sent once ICE gathering completes) every
   10 s until the tracker forwards the host's answer, then leaves. STUN: `stun.l.google.com:19302`.
 
@@ -2501,3 +2501,50 @@ on SteamOS), and Steam kept its desktop layout active, as it apparently can't se
 the Deck** (user, confirmed 2026-12-22): it works.
 
 The README now covers the native Linux version, Vulkan and the Android app.
+
+## Pass 75: multiplayer rehearsal on one PC; four fixes (2026-12-22)
+
+Two headless, muted clients on copies of the test save and a separate local newserv: `Nort` connected directly, `Claude` through the room-code
+bridge. Driver: `private/parity/mp.py`, `mp_help.py`.
+
+### Fixes
+
+1. **Black screen for good after leaving online play** (`src/xonline_shim.c`). After a lost connection, START on "(No.100) Your Xbox console
+   cannot connect to Xbox Live" never got back to the menu. Cause: PSO's Live shutdown (`0x29F280` > `0x29F6A0`) loops until the friends startup
+   task returns `0x1500F2`, then, after `XOnlineFriendsEnumerateFinish`, until the enumeration returns `0x1500F0`. Our `XOnlineTaskContinue`
+   returned neither. Now it does; our constant for "success" was really "results available" (`0x1500F1`) and is renamed.
+   Verified: link cut in the lobby and in Forest 1: START returns to SELECT GAME MODE, and `Claude` logs back in without a restart and rejoins
+   the same team. Quit Game from the team also returns to SELECT GAME MODE (not tried before the fix).
+2. **The host's bridge crashed when a friend dropped** (`tools/p2p-bridge/p2p_bridge.cpp`), about 28 s later, cutting off everyone. Cause: heap
+   corruption (`0xC0000374`): clearing a channel's last callback destroyed the `Pipe`, which cleared the same callback again. The pipe's reader
+   thread now always holds the last reference. Verified with a friend's bridge killed with a session open, in two variants: the old build died in
+   both, the new one survived and accepted the friend again.
+3. **The friend's bridge didn't notice a lost host** until the game next connected. It now exits once the link has failed (29.8 s after the host
+   was killed), so `join.bat` relinks by itself. The default tracker is now `wss://tracker.webtorrent.dev`, the only one that has linked.
+4. **"Say:" stuck, with the controller off, after changing area while typing** (`src/host_win32.c`). Cause: `typing()` was only polled in some
+   paths. Verified headless; the same fix for the keyboard as controller, in a window, wasn't run.
+
+### What worked
+
+Lobby, chat, a passworded team, the party's HUD; Forest 1 and the Dragon; an Episode II team, the Lab, Temple Alpha and Gol Dragon. Enemy HP and
+kills matched on both clients where compared; an item one player picked up vanished for the other; Pioneer 2 and back. A ten-minute session through
+the bridge had no drop. No crash of the game and no failed ICALL seen.
+
+- In the Gol Dragon fight some frames were late (up to about 60 of 300 at 35-45 ms), with two clients and memory scans on one PC.
+- Attacks didn't hit the Boomas in Forest 1's first room, probably because the test jumped past a locked door. Not explained; both characters
+  damaged and killed enemies elsewhere.
+- A mag can have a different colour on each client. By the GC decomp that is PSO's own behaviour.
+
+**Not tested:** two real networks (how often a direct link fails), sound, feel, the window, more than two players, trading, quests, Linux/Android.
+
+### Checklist for the real test
+
+1. Host: use the rebuilt `private/p2p-deps/build/Release/p2p_bridge.exe` and the rebuilt game.
+2. Friend: send the current `private/p2p-test/phorever-join-test.zip` (it and the kit folders have the new bridge). The friend builds
+   the game from their own disc.
+3. Both bridges on `wss://tracker.webtorrent.dev`; Tailscale off; a different gamertag for each player.
+4. In the bridge logs, note the route: `host`, `srflx` (direct over the internet) or `relay`. If there is no link, keep both logs.
+5. Team up; fight in Forest 1; pass an item; the Dragon; Pioneer 2 and back; chat, also right after a warp; about 30 minutes in one session.
+6. Cut the friend's connection mid-game. Expected: error 100, START, SELECT GAME MODE. The old character can stay on the host's screen for about
+   30 s; log in again after that.
+7. Quit Game on both, then check that both saves load offline.

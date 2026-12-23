@@ -103,7 +103,9 @@ void sub_003CD1C1(void)
 #define S_FALSE_            1u
 #define E_FAIL_             0x80004005u
 #define XONLINETASK_S_RUNNING   0u
-#define XONLINETASK_S_SUCCESS   0x001500F1u
+#define XONLINETASK_S_SUCCESS       0x001500F0u
+#define XONLINETASK_S_RESULTS_AVAIL 0x001500F1u
+#define XONLINETASK_S_RUNNING_IDLE  0x001500F2u
 #define XONLINE_S_LOGON_CONNECTION_ESTABLISHED 0x001510F0u
 
 /* Task handles: never dereferenced by PSO, only passed back to us. */
@@ -113,7 +115,7 @@ enum { TASK_LOGON = 1, TASK_MUTELIST_STARTUP, TASK_MUTELIST_GET, TASK_FRIENDS_ST
 
 static uint32_t s_logon_users;      /* guest copy, 4 x XONLINE_USER */
 static uint64_t s_logon_xuid;
-static int s_friends_reported;
+static int s_friends_reported, s_friends_finishing;
 
 uint64_t online_logon_xuid(void) { return s_logon_xuid; }
 
@@ -141,16 +143,23 @@ void sub_003CC2DA(void) { shim_return(0, 0); }
  * XOnlineTaskContinue(task). 0 means still running; PSO treats anything else
  * as finished and then closes the task. The logon task stays open for the
  * session. Friends enumeration reports its (empty) list once, then keeps
- * running, as PSO reads the list each time it reports success.
+ * running, as PSO reads the list each time it reports results.
+ *
+ * Leaving online play (0x29F6A0) spins until the friends startup task is idle
+ * and then, after XOnlineFriendsEnumerateFinish, until the enumeration has
+ * succeeded. Any other answer leaves PSO on a black screen for good.
  */
 void sub_003CBD80(void)
 {
-    uint32_t task = SHIM_ARG(0), r = XONLINETASK_S_SUCCESS;
+    uint32_t task = SHIM_ARG(0), r = XONLINETASK_S_RESULTS_AVAIL;
 
     if (task == TASK_HANDLE(TASK_LOGON))
         r = XONLINE_S_LOGON_CONNECTION_ESTABLISHED;
+    else if (task == TASK_HANDLE(TASK_FRIENDS_STARTUP))
+        r = XONLINETASK_S_RUNNING_IDLE;
     else if (task == TASK_HANDLE(TASK_FRIENDS_ENUM)) {
-        r = s_friends_reported ? XONLINETASK_S_RUNNING : XONLINETASK_S_SUCCESS;
+        r = s_friends_finishing ? XONLINETASK_S_SUCCESS
+            : s_friends_reported ? XONLINETASK_S_RUNNING : XONLINETASK_S_RESULTS_AVAIL;
         s_friends_reported = 1;
     }
     shim_return(r, 4);
@@ -245,7 +254,7 @@ void sub_003CBEC4(void) { shim_return(new_task(SHIM_ARG(1), TASK_FRIENDS_STARTUP
 /* XOnlineFriendsEnumerate(user, event, &task) */
 void sub_003CBECF(void)
 {
-    s_friends_reported = 0;
+    s_friends_reported = s_friends_finishing = 0;
     shim_return(new_task(SHIM_ARG(2), TASK_FRIENDS_ENUM), 0xC);
 }
 
@@ -253,7 +262,7 @@ void sub_003CBECF(void)
 void sub_003CBEE5(void) { shim_return(0, 0xC); }
 
 /* XOnlineFriendsEnumerateFinish(task) */
-void sub_003CBEDA(void) { shim_return(0, 4); }
+void sub_003CBEDA(void) { s_friends_finishing = 1; shim_return(0, 4); }
 
 /* XOnlineFriendsGetAcceptedGameInvite(XONLINE_ACCEPTED_GAMEINVITE *) -- none */
 void sub_003CBF80(void) { shim_return(S_FALSE_, 4); }
