@@ -22,6 +22,7 @@
 #include "platform/xbox_winnt.h"     /* SRWLOCK: windows.h, or the SDK's */
 #include "platform/win32_compat.h"  /* POSIX version of it */
 #include "online_shim.h"
+#include "host.h"
 #include "host_net.h"
 
 #define XS_INVALID      0xFFFFFFFFu /* INVALID_SOCKET */
@@ -53,6 +54,18 @@ static host_socket host_of(uint32_t gs)
     if (!h)
         fail(XS_ENOTSOCK);
     return h;
+}
+
+int pso_online(void)
+{
+    uint32_t i;
+    int open = 0;
+
+    AcquireSRWLockShared(&s_lock);
+    for (i = 0; i < XS_MAX; i++)
+        open |= s_sock[i] != 0;
+    ReleaseSRWLockShared(&s_lock);
+    return open;
 }
 
 /* Result of a host call that returns -1 on failure. */

@@ -41,6 +41,7 @@ bool frontend_visible();
  * settings are drawn over the game from now on. */
 void frontend_in_game();
 void frontend_open_settings();
+void frontend_paused(bool on);      /* the screens say that the game is paused */
 #if !defined(_WIN32)
 bool frontend_at_launch();          /* the launch screen is up */
 #endif

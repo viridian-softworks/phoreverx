@@ -18,6 +18,7 @@
 #include "input/mkb_input.h"
 #include "usb/usb_gamepad.h"
 #include "usb/usb_keyboard.h"
+#include "platform/host_time.h"
 #include "platform/recomp_exit_hook.h"
 #include "controls.h"
 #include "settings.h"
@@ -642,6 +643,21 @@ static int game_saving(void)
     return t && GetTickCount() - (DWORD)t < SAVE_QUIET_MS;
 }
 
+/* The menu is open over the game (pso.ini [Enhancements] PauseInMenu): the
+ * console stands still, once a save in progress is done, but never online. */
+static volatile LONG s_pause;
+
+static int held(void)
+{
+    return s_pause && !game_saving() && !pso_online();
+}
+
+static int pause_game(int on)
+{
+    InterlockedExchange(&s_pause, on);
+    return held();
+}
+
 static int acquire_shared_cb(uintptr_t *handle, uint32_t *w, uint32_t *h, uint64_t *generation)
 {
     GuestSharedFrame sf;
@@ -671,11 +687,12 @@ static int run_window(int skip_launch)
     static const WindowGame game = { pso_boot, guest_frame_copy, game_input, block_input, guest_frame_title, game_closing,
                                      game_saving, guest_frame_set_target_size, guest_frame_set_aspect,
                                      acquire_shared_cb, guest_frame_disable_shared, guest_frame_stats,
-                                     guest_frame_set_interp, render_interp_cb, window_typing };
+                                     guest_frame_set_interp, render_interp_cb, window_typing, pause_game };
     WindowOptions o = { 0 };
 
     o.skip_launch = skip_launch;
     guest_frame_enable();
+    g_xbox_hold_hook = held;
     usb_gamepad_set_source(read_pad);
     return window_main(&game, &o);
 }

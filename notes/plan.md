@@ -309,7 +309,7 @@ Found by reading the code on 2026-12-12; apart from invincibility, the player's 
 ### Notes: custom frontend
 One RmlUi frontend, drawn with D3D11 in the game's own window: the launch screen and the in-game menu are
 the same screens. It sits in `frontend/` and builds without the SDK or any game code. The in-game menu blocks
-the game's input but doesn't pause it, and going back to the launch screen restarts the program.
+the game's input, and pauses it offline if "Pause in this menu" is on (pass 76); going back to the launch screen restarts the program.
 - [x] RmlUi builds with Zig and Visual Studio and draws the same picture (`frontend/frontend_test.c`,
       2026-12-12). A clean Zig build took 32 s, plus about a minute the first time Zig runs on a PC.
 - [x] Our own window and D3D11 swap chain, open from startup, and `pso.ini` (pass 14)

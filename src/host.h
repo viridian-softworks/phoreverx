@@ -11,4 +11,8 @@ void pso_set_defaults(void);
  * Takes nothing and returns the exit code, as xbox_HostWindowMain wants. */
 int pso_boot(void);
 
+/* 1 while the game has a socket open: it is online. Offline it opens none.
+ * (xnet_shim.c) */
+int pso_online(void);
+
 #endif

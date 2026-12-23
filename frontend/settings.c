@@ -75,6 +75,8 @@ const Setting g_settings[SETTING_COUNT] = {
     [SET_PRESET] = { "Enhancements", NULL, NULL, "custom", "Preset",
         "Pure is exactly as on the Xbox. Enhanced turns on widescreen, a sharper picture, smooth motion "
         "analog movement and the right stick camera. Changing one of those makes it Custom.", 0, s_presets },
+    [SET_MENU_PAUSE] = { "Enhancements", "PauseInMenu", "RECOMP_MENU_PAUSE", "0", "Pause in this menu",
+        "Pauses the game while this menu is open over it. Online the game always goes on.", 0, s_off_on },
     [SET_FULLSCREEN] = { "Display", "Fullscreen", "RECOMP_FULLSCREEN", "0", "Fullscreen",
         "F11 and Alt+Enter switch too.", 0, s_off_on },
     [SET_WINDOW_SCALE] = { "Display", "WindowScale", "RECOMP_WINDOW_SCALE", "2", "Window size",

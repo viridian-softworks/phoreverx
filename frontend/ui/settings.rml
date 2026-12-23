@@ -5,6 +5,7 @@
     <link type="text/rcss" href="settings.rcss"/>
 </head>
 <body data-model="settings" data-class-ingame="ingame">
+    <div id="paused" data-if="paused">GAME PAUSED</div>
     <div id="panel">
         <h1>SETTINGS</h1>
         <div data-for="row : rows">

@@ -228,6 +228,7 @@ struct Frontend {
     int row = -1;               /* the one with the focus */
     Rml::Element *focus = nullptr;  /* the button that has it, or had it last */
     bool ingame = false;
+    bool paused = false;
     bool exiting = false;       /* Exit game has been pressed once */
     bool unsupported_saves = s_unsupported_saves;
     bool hide_unsupported = s_hide_unsupported;
@@ -369,6 +370,7 @@ static bool bind_settings()
     m.Bind("rows", &s_ui->rows);
     m.Bind("help", &s_ui->help);
     m.Bind("ingame", &s_ui->ingame);
+    m.Bind("paused", &s_ui->paused);
     m.Bind("exiting", &s_ui->exiting);
     m.Bind("unsupported_saves", &s_ui->unsupported_saves);
     m.Bind("hide_unsupported", &s_ui->hide_unsupported);
@@ -542,6 +544,7 @@ static bool bind_controls()
     m.Bind("columns", &s_ui->columns);
     m.Bind("help", &s_ui->controls_help);
     m.Bind("ingame", &s_ui->ingame);
+    m.Bind("paused", &s_ui->paused);
     m.BindEventCallback("bind", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
         s_ui->waiting = args[0].Get<int>();
         s_ui->waiting_column = args[1].Get<int>();
@@ -913,6 +916,15 @@ void frontend_in_game()
     s_ui->controls_model.DirtyVariable("ingame");
     s_ui->from_settings = true;     /* there is no launch screen to go back to */
     s_ui->launch->Hide();
+}
+
+void frontend_paused(bool on)
+{
+    if (s_ui->paused == on)
+        return;
+    s_ui->paused = on;
+    s_ui->model.DirtyVariable("paused");
+    s_ui->controls_model.DirtyVariable("paused");
 }
 
 static bool load_screens(bool setup);

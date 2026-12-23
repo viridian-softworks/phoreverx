@@ -17,6 +17,19 @@ body.ingame {
     background-color: #04101fc8;
 }
 
+#paused {
+    position: absolute;
+    top: 4%;
+    right: 4%;
+    padding: 8dp 18dp;
+    font-weight: bold;
+    letter-spacing: 3dp;
+    color: #ffb347;
+    border-right: 4dp #ffb347;
+    border-radius: 10dp 0dp 0dp 10dp;
+    background-color: #0a2a40c0;
+}
+
 h1 {
     font-size: 48dp;
     font-weight: bold;

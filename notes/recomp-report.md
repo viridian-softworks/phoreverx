@@ -2548,3 +2548,21 @@ the bridge had no drop. No crash of the game and no failed ICALL seen.
 6. Cut the friend's connection mid-game. Expected: error 100, START, SELECT GAME MODE. The old character can stay on the host's screen for about
    30 s; log in again after that.
 7. Quit Game on both, then check that both saves load offline.
+
+## Pass 76: the in-game menu can pause the game, offline (2026-12-23)
+
+New setting "Pause in this menu" (`[Enhancements] PauseInMenu` in `pso.ini`, `RECOMP_MENU_PAUSE`), off by default and in neither preset. While
+the settings or controls screen is up over the game, the game stands still and "GAME PAUSED" shows in the top-right corner.
+
+- **How.** Pass 70's `g_xbox_hold_hook`, now also set on Windows (`host_win32.c`). The window asks each frame through `WindowGame.pause`, which
+  returns whether the game really stands still; the label follows that. A save in progress finishes first.
+- **Never online.** `pso_online()` (`xnet_shim.c`): any socket open. PSO opened none in the offline runs.
+- **Android.** The player's pause and the background's are separate flags, so coming back to the app leaves a paused game paused.
+- **Layout.** The extra row pushed Exit game off the screen; the help line was already cut off there. The buttons at the bottom of the settings are now side by side,
+  and the rows 2dp lower each.
+
+**Verified** on Windows, muted, with the real window kept hidden (test code, removed), `Nort` on a copy of the test save, 60+ fps interpolation: pausing in the
+SEGA logo, title, attract movie, character load, Pioneer 2, the warp to Forest 1 and Forest 1. Each time the game's rate went 30 > 0 > 30, the picture stood still
+and the position in Forest 1 was the same after. Closing the window while paused took 0.2 s. With the setting off, and online (a dummy server that
+never answers), the game went on at 30 and no label showed. No failed ICALL or crash.
+**Not tested:** sound by ear, a controller, pausing right after leaving online play, Linux and Android at run time.

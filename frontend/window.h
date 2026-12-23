@@ -57,6 +57,8 @@ typedef struct WindowGame {
                                             /* optional: render/acquire interpolated shared frame */
     int  (*typing)(void);                   /* optional: 1 while the keys type into the game,
                                                which then has Esc too */
+    int  (*pause)(int on);                  /* optional: a screen is up over the game, which stands still
+                                               if it can; 1 while it does (never online) */
 #if !defined(_WIN32)
     int  (*read_pad)(int port, struct WindowPad *pad);
                                             /* a pad for the screens to move with; 0: none there */

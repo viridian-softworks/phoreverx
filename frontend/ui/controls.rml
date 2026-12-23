@@ -5,6 +5,7 @@
     <link type="text/rcss" href="controls.rcss"/>
 </head>
 <body data-model="controls" data-class-ingame="ingame">
+    <div id="paused" data-if="paused">GAME PAUSED</div>
     <div id="panel">
         <h1>CONTROLS</h1>
         <div class="block" data-for="block : blocks">

@@ -7,7 +7,7 @@ Planned future features:
 - Text entry without a keyboard: use the system's own keyboard, not one of ours. On Android, RmlUi's SDL
   backend already opens it (ActivateKeyboard -> SDL_StartTextInput). On Steam, Steam's keyboard. Only a
   Windows PC with a controller and no Steam is left; an on-screen keyboard of our own only if that matters.
-- Pause in offline mode
+- Pause in offline mode: done (pass 76), Settings > Pause in this menu
 - Export a save to a zip file or a cloud service (related: "Save folder" in `plan.md`, which already plans importing
   and exporting single characters)
 - Change a character's section ID

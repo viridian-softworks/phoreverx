@@ -1057,6 +1057,8 @@ int window_main(const WindowGame *game, const WindowOptions *o)
             s_game->block_input(block);
             blocked = block;
         }
+        if (s_playing && s_game->pause)
+            frontend_paused(s_game->pause(frontend_visible() && setting_on(SET_MENU_PAUSE)) != 0);
         if (s_thread && !s_close_asked && GetTickCount() - titled >= 1000) {
             wchar_t title[128];
             s_game->title(title, 128);

@@ -264,9 +264,24 @@ static void hold(int on)
     __atomic_store_n(&s_hold, on, __ATOMIC_SEQ_CST);
 }
 
+/* The menu is open over the game, as in host_win32.c: never online. Apart from
+ * s_hold, so coming back to the app leaves a paused game paused. */
+static volatile int s_pause;
+
+static int paused(void)
+{
+    return __atomic_load_n(&s_pause, __ATOMIC_RELAXED) && !game_saving() && !pso_online();
+}
+
+static int pause_game(int on)
+{
+    __atomic_store_n(&s_pause, on, __ATOMIC_SEQ_CST);
+    return paused();
+}
+
 static int held(void)
 {
-    return __atomic_load_n(&s_hold, __ATOMIC_RELAXED) && !game_saving();
+    return (__atomic_load_n(&s_hold, __ATOMIC_RELAXED) && !game_saving()) || paused();
 }
 
 /* The window's thread (and the ones it makes later: sound, the driver's)
@@ -341,6 +356,7 @@ static int run_window(int skip_launch)
     game.closing = game_closing;
     game.saving = game_saving;
     game.hold = hold;
+    game.pause = pause_game;
     game.set_resolution = guest_frame_set_target_size;
     game.set_aspect = guest_frame_set_aspect;
     game.stats = guest_frame_stats;
