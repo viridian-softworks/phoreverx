@@ -226,9 +226,9 @@ Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; 
 - P2P online with room codes, for easy co-op with friends. Prototype `tools/p2p-bridge/` (pass 40): the host runs a
   server, and PSO's TCP connections cross WebRTC data channels (libdatachannel), with signaling through a public
   WebTorrent tracker and Google STUN, so there is nothing to administer. Worked on one PC through whole team games in
-  both episodes (pass 75, with the checklist for the real test). Next: a
-  test across two real networks to find how often a TURN relay is needed (Cloudflare Realtime TURN's free tier is the
-  candidate; Metered's Open Relay may be gone).
+  both episodes (pass 75, with the checklist for the real test), and across two real networks with a direct link
+  (2026-12-23, end of the report). Next: the rest of that checklist, and more networks to find how often a TURN relay
+  is needed (Cloudflare Realtime TURN's free tier is the candidate; Metered's Open Relay may be gone).
   Two-PC test: both run `fetch_deps.ps1` and build (pass 40). Host: newserv with its xb port on 127.0.0.1:9500, then
   `p2p_bridge host <ROOM>`. Friend: `p2p_bridge join <ROOM> --listen 127.0.0.1:9500`, then Phorever with the default
   server. Listening on 9500 means any newserv reconnect to its address (127.0.0.1:9500) also goes through the bridge;

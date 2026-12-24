@@ -2567,6 +2567,23 @@ and the position in Forest 1 was the same after. Closing the window while paused
 never answers), the game went on at 30 and no label showed. No failed ICALL or crash.
 **Not tested:** sound by ear, a controller, pausing right after leaving online play, Linux and Android at run time.
 
+## Two real networks: first multiplayer test (2026-12-23)
+
+The host was the desktop (newserv, bridge, and `Claude` headless and muted on a copy of the test save, connected directly). The friend was the
+user on a laptop on another network, built from `multiplayer` (`Valentine`, through the bridge), Tailscale disconnected there. No code changed.
+
+- **Link.** Direct, `srflx` on both ends, no relay, 0.6 s after the offer reached the host. No drop until the test ended (about 14 minutes). One
+  pair of networks only: it doesn't say how often a direct link fails.
+- **Worked.** Login with separate accounts, both in one lobby, a passworded team, a Monomate passed on Pioneer 2 (4 > 3 and 4 > 5, gone from the
+  floor), Forest 1 together, `Claude` dying, returning to Pioneer 2 and rejoining. The user: "Everything seems to be working well."
+- **Idle.** `Claude`, untouched in the lobby, left by itself after 15 min 1 s: the client sent command `05`. Looks like PSO's own idle logoff;
+  not traced in the code.
+- **Open: a lost letter in chat.** "Monomate for you!", typed through `RECOMP_TYPE_LIVE`, showed as "Monomate for ou!" on the sender's own screen.
+  The scripted typing or the game's keyboard input; not investigated.
+
+No failed ICALL or crash on the desktop client; the laptop's log wasn't checked.
+**Not tested:** the Dragon, the 30-minute session, cutting the link mid-game, checking the saves offline, enemy HP compared between the two clients.
+
 ## Pass 77: minimap and transporter rings under interpolation (2026-12-23)
 
 Both in the matching code that `src/nv2a_d3d11_backend.c` and `src/nv2a_vk_backend.c` share.
