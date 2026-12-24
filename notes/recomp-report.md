@@ -2566,3 +2566,31 @@ SEGA logo, title, attract movie, character load, Pioneer 2, the warp to Forest 1
 and the position in Forest 1 was the same after. Closing the window while paused took 0.2 s. With the setting off, and online (a dummy server that
 never answers), the game went on at 30 and no label showed. No failed ICALL or crash.
 **Not tested:** sound by ear, a controller, pausing right after leaving online play, Linux and Android at run time.
+
+## Pass 77: minimap and transporter rings under interpolation (2026-12-23)
+
+Both in the matching code that `src/nv2a_d3d11_backend.c` and `src/nv2a_vk_backend.c` share.
+
+**Minimap jumping while the camera moves.** The minimap is a 3D view of its own (its own scissor and projection, 2000 units from its camera), but
+its draws were carried by the world camera's move. A 1.8 degree turn puts it some 60 units off. When a turn started, that was out of the
+matching's reach, so the map lost its pair and swung with the camera for a frame; paired, it still shimmered.
+*Fix:* `rec_mark_views` marks 3D draws whose scissor isn't the largest one (`own_view`). They are matched and blended without the camera's move, and
+the scissor is part of the matching key.
+
+**Transporter rings jumping back and forth.** The rings rise for 7 frames, each to where the next one started, then all start over. Rings were
+matched with themselves by exact geometry, so at each restart they slid back down between two frames.
+*Fix:* `rec_match_loops`: a blended draw thrown back against its own motion is matched with the look-alike that was heading for its place. If there is
+none and another draw took its old self, it is new.
+
+**Verified** headless, muted, on testsave copies at 60 fps, old and new builds:
+
+| | Before | After |
+|---|---|---|
+| Rings that slid back down (Pioneer 2 pad, still camera; Forest 1, walking) | 32; 16 | 0; 0 |
+| Minimap draws that lost their pair, 4 Forest 1 captures | 30 of 1,080 | 0 |
+| Minimap's largest step between shown frames, player standing, camera turning (640 wide) | 1.6 px | 0 |
+
+Also 0 and 0 in two more Forest 1 runs, at 16:9, and with Vulkan (on Windows; matching only, its pictures weren't looked at). Forest 1's layout is random, so
+the before and after runs there weren't always the same one. The dump (`RECOMP_INTERP_DUMP`) now prints each draw's view, and headless
+interpolation runs on Windows ask the Vulkan renderer for in-between frames too. Dumped pictures aren't always in time order by name.
+**Not tested:** by eye in a window, Linux and Android at run time, split screen (the second player's view now counts as a view of its own).

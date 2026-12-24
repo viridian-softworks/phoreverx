@@ -708,6 +708,7 @@ static DWORD WINAPI headless_interp_thread(LPVOID param)
     GuestSharedFrame sf;
     const char *live = getenv("RECOMP_INTERP_LIVE");
     int mode = '1', n = 0;
+    uint32_t *pixels = NULL, cap = 0, w, h;
 
     QueryPerformanceFrequency(&f);
     QueryPerformanceCounter(&now);
@@ -724,8 +725,8 @@ static DWORD WINAPI headless_interp_thread(LPVOID param)
                 fprintf(stderr, "[INTERP] live mode %c\n", mode);
             }
         }
-        if (mode == '1')
-            guest_frame_render_interp(&sf);
+        if (mode == '1' && !guest_frame_render_interp(&sf))
+            guest_frame_render_interp_pixels(&pixels, &cap, &w, &h);    /* the Vulkan renderer's way */
         next += step;
         QueryPerformanceCounter(&now);
         if (now.QuadPart > next + step)

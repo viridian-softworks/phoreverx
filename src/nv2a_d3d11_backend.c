@@ -3319,6 +3319,9 @@ typedef struct {
     int      has_vel;
     float    vel[3];            /* its own motion since the last frame, in eye space */
     int      match_eye;         /* rec_match_shapes: corners moved in eye space */
+    int      view[4];           /* the part of the picture it draws in: left, top, right, bottom */
+    int      loop_from;         /* rec_match_loops: the draw it was matched with before, or -1 */
+    int      own_view;          /* a picture within the picture (minimap), not the world's camera */
 } RecCmd;
 
 typedef struct {
@@ -4058,6 +4061,12 @@ static void rec_record_ffp(const Nv2aSurface *s, const Nv2aBatch *b, const FfpCo
                        | (rs->depth_write << 2) | (rs->cull_enable << 3));
     sh = fnv1a_u32(sh, rs->cull_face);
     sh = fnv1a_u32(sh, (uint32_t)(uintptr_t)snap->ps);
+    cmd.view[0] = snap->scissor.left;
+    cmd.view[1] = snap->scissor.top;
+    cmd.view[2] = snap->scissor.right;
+    cmd.view[3] = snap->scissor.bottom;
+    for (st = 0; st < 4; st++)
+        sh = fnv1a_u32(sh, (uint32_t)cmd.view[st]);
     cmd.mat_key = sh;
     cmd.blend = rs->blend_enable != 0;
     cmd.zwrite = rs->depth_write != 0;
@@ -4207,16 +4216,44 @@ static void rec_analyze_particle(const RecFrame *rf, RecCmd *c)
     c->particle = 1;
 }
 
+/* Marks the 3D draws that have a view of their own: a smaller part of the
+ * picture than the world's, seen by another camera. The minimap is one, 2000
+ * units from its camera: moved with the world's, it swung about its window. */
+static void rec_mark_views(RecFrame *rf)
+{
+    const RecCmd *world = NULL;
+    long long area, best = 0;
+    size_t i;
+
+    for (i = 0; i < rf->cmd_count; i++) {
+        const RecCmd *c = &rf->cmds[i];
+        if (c->kind != REC_FFP || !c->is_3d || c->color_va != rf->fb_va)
+            continue;
+        area = (long long)(c->view[2] - c->view[0]) * (c->view[3] - c->view[1]);
+        if (area > best) {
+            best = area;
+            world = c;
+        }
+    }
+    for (i = 0; world && i < rf->cmd_count; i++) {
+        RecCmd *c = &rf->cmds[i];
+        if (c->kind == REC_FFP)
+            c->own_view = memcmp(c->view, world->view, sizeof c->view) != 0;
+    }
+}
+
 static void rec_finalize_frame(RecFrame *rf)
 {
     size_t i;
     int found = 0;
 
+    rec_mark_views(rf);
+
     rf->has_proj_vp = 0;
     rf->stat_stale_mv = 0;
     for (i = 0; i < rf->cmd_count; i++) {
         const RecCmd *c = &rf->cmds[i];
-        if (c->kind != REC_FFP || c->color_va != rf->fb_va || c->pitch != rf->pitch)
+        if (c->kind != REC_FFP || c->color_va != rf->fb_va || c->pitch != rf->pitch || c->own_view)
             continue;
         if (c->proj_ok && is_clean_proj_vp(c->proj_vp)) {
             if (!found || c->lighting_on) {
@@ -4245,7 +4282,7 @@ static void rec_finalize_frame(RecFrame *rf)
         RecCmd *c = &rf->cmds[i];
         const FfpConsts *fc;
         float MV_true[4][4], T[3], q[4], S[3];
-        if (c->kind != REC_FFP || c->color_va != rf->fb_va || c->pitch != rf->pitch)
+        if (c->kind != REC_FFP || c->color_va != rf->fb_va || c->pitch != rf->pitch || c->own_view)
             continue;
         if (c->proj_ok && is_clean_proj_vp(c->proj_vp))
             continue;
@@ -4281,7 +4318,7 @@ static int rec_pair_cut_guard(const RecFrame *curr, const RecCmd *p, const RecCm
         float cT[3], cq[4], cS[3];
         const float *cq_use = c->mv_q, *cS_use = c->mv_S;
         float M1_in_0[4][4];
-        if (curr->cam_ok && !p->mv_is_identity && !c->mv_is_identity) {
+        if (curr->cam_ok && !c->own_view && !p->mv_is_identity && !c->mv_is_identity) {
             mat4_mul(curr->cam_dv_inv, c->mv_eff, M1_in_0);
             if (mv_decompose(M1_in_0, cT, cq, cS)) {
                 cq_use = cq;
@@ -4332,7 +4369,7 @@ static void rec_estimate_camera_delta(const RecFrame *prev, RecFrame *curr)
     for (i = 0; i < curr->cmd_count && nc < 64u; i++) {
         const RecCmd *c = &curr->cmds[i];
         const RecCmd *p;
-        if (c->match_idx < 0 || c->kind != REC_FFP || !c->is_3d || !c->mv_ok || c->mv_is_identity)
+        if (c->match_idx < 0 || c->kind != REC_FFP || !c->is_3d || !c->mv_ok || c->mv_is_identity || c->own_view)
             continue;
         p = &prev->cmds[c->match_idx];
         if (!p->mv_ok || p->mv_is_identity)
@@ -4466,6 +4503,8 @@ static void interp_dump_draws(const RecFrame *rf)
                     c->centroid_eye[0], c->centroid_eye[1], c->centroid_eye[2],
                     c->mv_T[0], c->mv_T[1], c->mv_T[2], c->mv_S[0], c->mv_S[1], c->mv_S[2]);
             fprintf(f, " q %.4f %.4f %.4f %.4f", c->mv_q[0], c->mv_q[1], c->mv_q[2], c->mv_q[3]);
+            fprintf(f, " view %d %d %d %d own%d eye%d", c->view[0], c->view[1], c->view[2], c->view[3],
+                    c->own_view, c->match_eye);
             if (c->blend || c->vtx_count <= 8) {
                 const Nv2aFfpVertex *v = (const Nv2aFfpVertex *)(rf->vb_data + c->vb_off);
                 for (j = 0; j < c->vtx_count && j < 4; j++)
@@ -4526,7 +4565,7 @@ static void rec_predict(const RecFrame *curr, const RecCmd *p, int use_vel, floa
     int i;
     for (i = 0; i < 3; i++)
         q[i] = p->centroid_eye[i] + (use_vel && p->has_vel ? p->vel[i] : 0.0f);
-    if (curr->cam_ok)
+    if (curr->cam_ok && !p->own_view)
         mat4_transform_pt(curr->cam_dv, q, out);
     else
         memcpy(out, q, sizeof q);
@@ -4561,7 +4600,7 @@ static int rec_is_still(const RecFrame *curr, const RecCmd *p, const RecCmd *c)
 
     if (!p->mv_ok || !c->mv_ok)
         return 0;
-    if (curr->cam_ok)
+    if (curr->cam_ok && !p->own_view)
         mat4_mul(curr->cam_dv, p->mv_eff, pred);
     else
         memcpy(pred, p->mv_eff, sizeof pred);
@@ -4693,7 +4732,7 @@ static void rec_match_movers(const RecFrame *prev, RecFrame *curr, size_t ht_cap
                 /* parts in one place, told apart by how they are turned */
                 float M[4][4], T[3], q[4], S[3], dot = 0.0f;
                 int k;
-                if (curr->cam_ok)
+                if (curr->cam_ok && !p->own_view)
                     mat4_mul(curr->cam_dv, p->mv_eff, M);
                 else
                     memcpy(M, p->mv_eff, sizeof M);
@@ -4849,6 +4888,80 @@ static void rec_match_particles(const RecFrame *prev, RecFrame *curr)
     }
 }
 
+/* Effects that loop. A transporter's rings rise, each to where the next one
+ * started, and then all start over: what one sees is each ring going on as the
+ * next one, a new one at the bottom and the top one gone. Matched with
+ * themselves, they slid back down between the two frames. So a draw thrown back
+ * against its own motion is matched with the look-alike that was heading for
+ * its place, and is new if there is none and another took its old self. */
+static void rec_match_loops(const RecFrame *prev, RecFrame *curr, size_t ht_cap)
+{
+    size_t i, k, n = 0, nc = curr->cmd_count;
+
+    if (!curr->cam_ok)
+        return;
+    for (i = 0; i < nc; i++) {
+        RecCmd *c = &curr->cmds[i];
+        const RecCmd *p;
+        float dot = 0.0f, was = 0.0f, now = 0.0f;
+        c->loop_from = -1;
+        if (c->kind != REC_FFP || !c->blend || !c->is_3d || c->match_idx < 0 || !c->mv_ok || c->own_view)
+            continue;
+        p = &prev->cmds[c->match_idx];
+        if (!p->has_vel || !c->has_vel)
+            continue;
+        for (k = 0; k < 3; k++) {
+            dot += c->vel[k] * p->vel[k];
+            was += p->vel[k] * p->vel[k];
+            now += c->vel[k] * c->vel[k];
+        }
+        if (dot >= 0.0f || now < 4.0f * was + 0.01f)
+            continue;
+        s_match_used[c->match_idx] = 0;
+        c->loop_from = c->match_idx;
+        c->match_idx = -1;
+        n++;
+    }
+    if (!n)
+        return;
+    rec_match_rebuild_hash(prev, ht_cap, 1);
+    for (i = 0; i < nc; i++) {
+        RecCmd *c = &curr->cmds[i];
+        float best_d = 0.0f;
+        int pi, best = -1;
+        if (c->loop_from < 0)
+            continue;
+        for (pi = s_match_head[rec_bucket(c->topo_key, ht_cap - 1u)]; pi >= 0; pi = s_match_next[pi]) {
+            const RecCmd *p = &prev->cmds[pi];
+            float pred[3], d;
+            if (s_match_used[pi] || pi == c->loop_from || p->topo_key != c->topo_key || !p->has_vel
+                    || !p->mv_ok || !p->proj_ok || !c->proj_ok)
+                continue;
+            rec_predict(curr, p, 1, pred);
+            d = dist3(pred, c->centroid_eye);
+            if (d > 0.25f + 0.75f * sqrtf(p->vel[0]*p->vel[0] + p->vel[1]*p->vel[1] + p->vel[2]*p->vel[2])
+                    || (best >= 0 && d >= best_d))
+                continue;
+            best = pi;
+            best_d = d;
+        }
+        if (best >= 0)
+            rec_set_match(prev, curr, c, best, 0);
+    }
+    for (i = 0; i < nc; i++) {
+        RecCmd *c = &curr->cmds[i];
+        if (c->loop_from < 0 || c->match_idx >= 0)
+            continue;
+        if (s_match_used[c->loop_from]) {
+            c->match_vlerp = 0;
+            c->has_vel = 0;
+        } else {
+            s_match_used[c->loop_from] = 1;
+            c->match_idx = c->loop_from;
+        }
+    }
+}
+
 #define SHAPE_MAX_VERTS 64
 
 /* Puts c's corners and p's (carried by the camera's move) in eye space, finds
@@ -4899,7 +5012,7 @@ static void rec_match_shapes(const RecFrame *prev, RecFrame *curr, size_t ht_cap
         const RecCmd *p;
         float M[4][4], T[3], q[4], S[3], dot = 0.0f;
         int k;
-        if (c->kind != REC_FFP || !c->blend || !c->is_3d || c->match_idx < 0 || !c->mv_ok)
+        if (c->kind != REC_FFP || !c->blend || !c->is_3d || c->match_idx < 0 || !c->mv_ok || c->own_view)
             continue;
         p = &prev->cmds[c->match_idx];
         if (!p->mv_ok)
@@ -4924,7 +5037,7 @@ static void rec_match_shapes(const RecFrame *prev, RecFrame *curr, size_t ht_cap
         uint32_t k;
         int pi;
         if (c->kind != REC_FFP || !c->blend || !c->is_3d || c->match_idx >= 0 || !c->mv_ok
-                || c->color_va != curr->fb_va || !c->vtx_count || c->vtx_count > SHAPE_MAX_VERTS)
+                || c->color_va != curr->fb_va || !c->vtx_count || c->vtx_count > SHAPE_MAX_VERTS || c->own_view)
             continue;
         v = (const Nv2aFfpVertex *)(curr->vb_data + c->vb_off);
         for (k = 0; k < c->vtx_count; k++) {
@@ -5048,6 +5161,7 @@ static void rec_match_frames(const RecFrame *prev, RecFrame *curr)
     rec_match_movers(prev, curr, ht_cap, 1);
     rec_match_particles(prev, curr);
 
+    rec_match_loops(prev, curr, ht_cap);
     rec_match_shapes(prev, curr, ht_cap);
 
     /* Cut guards and statistics */
@@ -6186,9 +6300,9 @@ static ID3D11CommandList *interp_record(const RecFrame *prev, const RecFrame *cu
             if (c->match_idx >= 0 && !c->match_eye) {
                 const RecCmd *p = &prev->cmds[c->match_idx];
                 interp_ffp_consts(p, c, &prev->ffp_data[p->ffp_idx], fc_curr, t,
-                                  cam ? V_rel : NULL, cam ? curr->cam_dv_inv : NULL, tmp);
+                                  cam && !c->own_view ? V_rel : NULL, cam && !c->own_view ? curr->cam_dv_inv : NULL, tmp);
                 fc = tmp;
-            } else if (c->is_3d && cam && c->mv_ok && c->proj_ok && !c->mv_is_identity) {
+            } else if (c->is_3d && cam && !c->own_view && c->mv_ok && c->proj_ok && !c->mv_is_identity) {
                 float mv_t[4][4];
                 *tmp = *fc_curr;
                 mat4_mul(V_unmatched, c->mv_eff, mv_t);
