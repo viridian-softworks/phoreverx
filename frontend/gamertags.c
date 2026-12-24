@@ -9,10 +9,9 @@
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <shellapi.h>
 #include <shlobj.h>
 #define SEP "\\"
-#else                                   /* Linux: no launch screens, so no folder copy */
+#else
 #include <sys/random.h>
 #include <sys/stat.h>
 #include <errno.h>
@@ -30,6 +29,7 @@
     "; Your gamertags. The number is the account its GAME DATA belongs to: keep it with the name.\r\n" \
     "; To take your GAME DATA to another PC, copy this file and the UDATA folder beside it.\r\n"
 #define SAVE_ENV  "RECOMP_SAVE_DIR"     /* where the SDK puts UDATA and TDATA */
+#define SYNC_ENV  "RECOMP_SYNC_DIR"     /* the sync folder, for tests */
 #define XUID_USER 0x0009000000000000ull /* Xbox Live's user type, in the top 16 bits */
 #define XUID_LOW  0x0000FFFFFFFFFFFFull
 #define PATH_LEN  (MAX_PATH * 3)        /* UTF-8 */
@@ -37,6 +37,7 @@
 static Gamertag s_tags[GAMERTAG_MAX];
 static int s_count;
 static char s_folder[PATH_LEN];         /* pso.ini's, or empty for the SDK's own */
+static char s_sync[PATH_LEN];           /* pso.ini's sync folder, or empty */
 static int s_given = -1;                /* both were in the environment at the start */
 
 /* Once, before this program puts them there itself. */
@@ -119,24 +120,6 @@ static wchar_t *wide(const char *utf8, wchar_t *out, int n)
 }
 #endif
 
-static int exists(const char *folder, const char *name)
-{
-    char path[PATH_LEN];
-
-    snprintf(path, sizeof path, "%s" SEP "%s", folder, name);
-#if defined(_WIN32)
-    {
-        wchar_t w[MAX_PATH];
-        return GetFileAttributesW(wide(path, w, MAX_PATH)) != INVALID_FILE_ATTRIBUTES;
-    }
-#else
-    {
-        struct stat st;
-        return stat(path, &st) == 0;
-    }
-#endif
-}
-
 /* The save folder and its parents, which the SDK makes only once the game
  * starts: before that, on a new PC or Deck, there is none to write to. */
 static void make_save_folder(void)
@@ -169,9 +152,14 @@ static const char *tags_file(void)
 
 int save_folder_read(const char *section, const char *key, const char *value)
 {
-    if (!ini_same(section, "Saves") || !ini_same(key, "Folder"))
+    if (!ini_same(section, "Saves"))
         return 0;
-    snprintf(s_folder, sizeof s_folder, "%s", value);
+    if (ini_same(key, "Folder"))
+        snprintf(s_folder, sizeof s_folder, "%s", value);
+    else if (ini_same(key, "SyncFolder"))
+        snprintf(s_sync, sizeof s_sync, "%s", value);
+    else
+        return 0;
     return 1;
 }
 
@@ -234,16 +222,10 @@ int gamertag_delete(int i)
 }
 
 /* As the SDK works it out (sdk/src/kernel/kernel_path.c). */
-const char *save_folder(void)
+const char *save_folder_usual(void)
 {
     static char path[PATH_LEN];
-    const char *env;
 
-    check_env();
-    if ((s_given & 2) && (env = getenv(SAVE_ENV)) != NULL && *env)
-        return env;
-    if (*s_folder)
-        return s_folder;
     if (!*path) {
 #if defined(_WIN32)
         wchar_t base[MAX_PATH];
@@ -261,56 +243,48 @@ const char *save_folder(void)
     return path;
 }
 
-/* The saves of one folder into another: shell copy, so whole folders. */
-static int copy_saves(const char *from, const char *to)
+const char *save_folder(void)
 {
-#if !defined(_WIN32)
-    (void)from;
-    (void)to;
-    return 0;                           /* only the Windows launch screen moves saves */
-#else
-    static const char *const names[] = { "UDATA", "TDATA", TAGS_FILE };
-    wchar_t list[MAX_PATH * 3 + 1], dest[MAX_PATH + 1] = { 0 };
-    SHFILEOPSTRUCTW op = { 0 };
-    size_t n = 0;
-    int i;
+    const char *env;
 
-    for (i = 0; i < 3; i++)
-        if (exists(from, names[i])) {
-            char path[PATH_LEN];
-            snprintf(path, sizeof path, "%s\\%s", from, names[i]);
-            wide(path, list + n, MAX_PATH);
-            n += wcslen(list + n) + 1;
-        }
-    list[n] = 0;                        /* the list ends with an empty name */
-    wide(to, dest, MAX_PATH);
-    op.wFunc = FO_COPY;
-    op.pFrom = list;
-    op.pTo = dest;
-    op.fFlags = FOF_NOCONFIRMATION | FOF_NOCONFIRMMKDIR | FOF_NOERRORUI | FOF_SILENT;
-    return !n || (SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted);
-#endif
+    check_env();
+    if ((s_given & 2) && (env = getenv(SAVE_ENV)) != NULL && *env)
+        return env;
+    return *s_folder ? s_folder : save_folder_usual();
 }
 
-const char *save_folder_change(const char *path, int *copied)
+int save_folder_chosen(void)
 {
-    char old[PATH_LEN];
+    check_env();
+    return !(s_given & 2) && *s_folder;
+}
 
-    snprintf(old, sizeof old, "%s", save_folder());
-    *copied = 0;
-    if (ini_same(old, path))
-        return "Your saves are already there.";
-    if (!exists(path, TAGS_FILE) && !exists(path, "UDATA")) {
-        if (!copy_saves(old, path))
-            return "Could not copy your saves there.";
-        *copied = 1;
-    }
-    if (!ini_write("Saves", "Folder", path, "Where GAME DATA and gamertags are kept. Empty: the usual place, "
-                   "%LOCALAPPDATA%\\xboxrecomp"))
-        return "Could not save pso.ini.";
-    snprintf(s_folder, sizeof s_folder, "%s", path);
+int save_folder_reset(void)
+{
+    if (!ini_write("Saves", "Folder", "", NULL))
+        return 0;
+    *s_folder = 0;
     gamertags_load();
-    return NULL;
+    return 1;
+}
+
+const char *sync_folder(void)
+{
+    const char *env = getenv(SYNC_ENV);
+
+    check_env();
+    if (env)
+        return env;
+    return s_given & 2 ? "" : s_sync;
+}
+
+int sync_folder_set(const char *path)
+{
+    if (!ini_write("Saves", "SyncFolder", path, "A folder that Syncthing, Dropbox or the like keeps the "
+                   "same on your devices: snapshots of the save go there. The game plays from its own save folder."))
+        return 0;
+    snprintf(s_sync, sizeof s_sync, "%s", path);
+    return 1;
 }
 
 void gamertags_export(void)

@@ -27,8 +27,10 @@ typedef uint16_t WORD;
 #define XINPUT_GAMEPAD_A 0x1000
 #define XINPUT_GAMEPAD_B 0x2000
 #endif
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -36,6 +38,7 @@ typedef uint16_t WORD;
 #include "controls.h"
 #include "frontend.h"
 #include "gamertags.h"
+#include "savesync.h"
 #include "settings.h"
 #if defined(_WIN32)
 #include "setup_run.h"
@@ -117,11 +120,6 @@ static bool unsupported(int setting)
 #endif
 }
 
-#if defined(_WIN32)
-static const bool s_unsupported_saves = false;
-#else
-static const bool s_unsupported_saves = true;     /* gamertags.c moves them only on Windows */
-#endif
 static const char s_not_here[] = " Not available on Linux yet.";
 #if defined(__ANDROID__)
 static const bool s_hide_unsupported = true;      /* they make no sense there */
@@ -132,6 +130,7 @@ static const bool s_hide_unsupported = false;
 static FrontendAction s_action;
 static void open_controls();
 static void open_gamertags(bool create);
+static void open_saves();
 
 class MenuListener : public Rml::EventListener {
     void ProcessEvent(Rml::Event &event) override
@@ -141,6 +140,8 @@ class MenuListener : public Rml::EventListener {
             open_gamertags(true);       /* PSO needs an account to put GAME DATA in */
         else if (id == "play")
             s_action = FRONTEND_PLAY;
+        else if (id == "saves")
+            open_saves();
         else if (id == "settings")
             frontend_open_settings();
         else if (id == "controls")
@@ -186,6 +187,10 @@ class GamertagsKeys : public Rml::EventListener {
     void ProcessEvent(Rml::Event &event) override;
 };
 
+class SavesKeys : public Rml::EventListener {
+    void ProcessEvent(Rml::Event &event) override;
+};
+
 /* Controls screen: a block is one part of the pad, a cell one layout's answer
  * for one control. */
 struct Cell {
@@ -218,8 +223,10 @@ struct Frontend {
     SettingsKeys keys;
     ControlsKeys controls_keys;
     GamertagsKeys gamertags_keys;
+    SavesKeys saves_keys;
     Rml::Context *context = nullptr;
     Rml::ElementDocument *launch = nullptr, *settings = nullptr, *controls = nullptr, *gamertags = nullptr;
+    Rml::ElementDocument *saves = nullptr;
     Rml::ElementDocument *setup = nullptr;      /* only in the setup program, which has no others */
 
     Rml::DataModelHandle model;
@@ -230,7 +237,6 @@ struct Frontend {
     bool ingame = false;
     bool paused = false;
     bool exiting = false;       /* Exit game has been pressed once */
-    bool unsupported_saves = s_unsupported_saves;
     bool hide_unsupported = s_hide_unsupported;
 
     Rml::DataModelHandle controls_model;
@@ -253,6 +259,26 @@ struct Frontend {
     int deleting = -1;          /* the gamertag whose Delete has been pressed once */
     bool asked = false;         /* by Play: one made, the game starts */
     Rml::String tags_focus;     /* what to focus once the screen has changed */
+
+    Rml::DataModelHandle saves_model;
+    Rml::String saves_mode = "main";     /* or browse, confirm, ask */
+    Rml::String saves_help, folder;
+    Rml::String save_text;              /* what save this device has */
+#if defined(__ANDROID__)
+    bool can_sync = false;              /* it needs lasting access to a folder there */
+#else
+    bool can_sync = true;
+#endif
+    Rml::String importing, warning;     /* the save to be confirmed */
+    bool own_save_folder = false;       /* pso.ini has one, from before the sync folder */
+    std::vector<Rml::String> choices;
+    std::filesystem::path here;         /* the folder being browsed */
+    Rml::String here_text;
+    std::vector<Rml::String> dirs, zips;
+    int browsing = 0;                   /* for which Ask */
+    bool play_next = false;             /* --play: the game starts once the question is answered */
+    bool started = false;               /* the game has the save now */
+    Rml::String saves_focus;
 
     Rml::DataModelHandle setup_model;
     Rml::String setup_state, setup_text;
@@ -312,30 +338,42 @@ static void step(int setting, int by)
         set_help("Could not save pso.ini: this holds only until the program ends.");
 }
 
+enum Ask { ASK_SYNC_FOLDER, ASK_EXPORT, ASK_IMPORT };
+
 #if defined(_WIN32)
-/* Windows' folder picker, starting in the save folder. UTF-8; empty if none was chosen. */
-static Rml::String ask_folder()
+/* Windows' own pickers. UTF-8; empty if nothing was chosen. name: ASK_EXPORT's, to begin with. */
+static Rml::String ask_path(Ask what, const Rml::String &name)
 {
+    static const COMDLG_FILTERSPEC zips[] = { { L"Phorever saves (*.zip)", L"*.zip" } };
     Rml::String path;
-    IFileOpenDialog *dialog = nullptr;
+    IFileDialog *dialog = nullptr;
     IShellItem *item = nullptr, *start = nullptr;
-    PWSTR name = nullptr;
+    PWSTR chosen = nullptr;
     DWORD options = 0;
 
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
-        dialog->SetTitle(L"Choose where to keep your saves");
+    if (SUCCEEDED(CoCreateInstance(what == ASK_EXPORT ? CLSID_FileSaveDialog : CLSID_FileOpenDialog, nullptr,
+                                   CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
         dialog->GetOptions(&options);
-        dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
-        if (SUCCEEDED(SHCreateItemFromParsingName(RmlWin32::ConvertToUTF16(save_folder()).c_str(), nullptr,
-                                                  IID_PPV_ARGS(&start)))) {
-            dialog->SetFolder(start);
-            start->Release();
+        if (what == ASK_SYNC_FOLDER) {
+            dialog->SetTitle(L"Choose a folder that your devices keep in sync");
+            dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+            if (SUCCEEDED(SHCreateItemFromParsingName(RmlWin32::ConvertToUTF16(sync_folder()).c_str(), nullptr,
+                                                      IID_PPV_ARGS(&start)))) {
+                dialog->SetFolder(start);
+                start->Release();
+            }
+        } else {
+            dialog->SetTitle(what == ASK_EXPORT ? L"Export your save" : L"Choose a save to import");
+            dialog->SetOptions(options | FOS_FORCEFILESYSTEM);
+            dialog->SetFileTypes(1, zips);
+            dialog->SetDefaultExtension(L"zip");
+            dialog->SetFileName(RmlWin32::ConvertToUTF16(name).c_str());
         }
         if (SUCCEEDED(dialog->Show(s_ui->hwnd)) && SUCCEEDED(dialog->GetResult(&item))) {
-            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &name))) {
-                path = RmlWin32::ConvertToUTF8(name);
-                CoTaskMemFree(name);
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &chosen))) {
+                path = RmlWin32::ConvertToUTF8(chosen);
+                CoTaskMemFree(chosen);
             }
             item->Release();
         }
@@ -345,8 +383,6 @@ static Rml::String ask_folder()
         CoUninitialize();
     return path;
 }
-#else
-static Rml::String ask_folder() { return Rml::String(); }
 #endif
 
 static bool bind_settings()
@@ -372,7 +408,6 @@ static bool bind_settings()
     m.Bind("ingame", &s_ui->ingame);
     m.Bind("paused", &s_ui->paused);
     m.Bind("exiting", &s_ui->exiting);
-    m.Bind("unsupported_saves", &s_ui->unsupported_saves);
     m.Bind("hide_unsupported", &s_ui->hide_unsupported);
     m.BindEventCallback("focus", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
         s_ui->exiting = false;
@@ -402,32 +437,6 @@ static bool bind_settings()
     });
     m.BindEventCallback("gamertags", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
         open_gamertags(false);
-    });
-    m.BindEventCallback("focus_saves", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
-        s_ui->exiting = false;
-        s_ui->model.DirtyVariable("exiting");
-        s_ui->row = -1;
-        if (s_unsupported_saves)
-            set_help(("Your GAME DATA and gamertags are in " + Rml::String(save_folder()) +
-                      ". Choosing another folder here is not available on Linux yet; "
-                      "set RECOMP_SAVE_DIR to use one.").c_str());
-        else
-            set_help(("Your GAME DATA and gamertags are in " + Rml::String(save_folder()) +
-                      ". Choose a folder you sync, such as Google Drive or Syncthing, to share them between PCs.").c_str());
-    });
-    m.BindEventCallback("saves", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
-        if (s_unsupported_saves)
-            return;
-        const Rml::String old = save_folder(), path = ask_folder();
-        int copied = 0;
-        if (path.empty())
-            return;
-        if (const char *wrong = save_folder_change(path.c_str(), &copied))
-            set_help(wrong);
-        else if (copied)
-            set_help(("Your saves were copied to " + path + ". The ones in " + old + " are still there.").c_str());
-        else
-            set_help(("Now using the saves in " + path + ".").c_str());
     });
     m.BindEventCallback("back", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
         close_settings();
@@ -826,6 +835,327 @@ static bool bind_gamertags()
     return true;
 }
 
+/* ── Saves screen ────────────────────────────────────── */
+
+static void saves_show(const char *mode, const char *focus, const Rml::String &help)
+{
+    s_ui->saves_mode = mode;
+    s_ui->saves_help = help;
+    s_ui->folder = sync_folder();
+    s_ui->own_save_folder = save_folder_chosen() != 0;
+    s_ui->save_text = save_about();
+    s_ui->saves_focus = focus;
+    s_ui->saves_model.DirtyAllVariables();
+}
+
+static void open_saves()
+{
+    if (s_ui->started)                  /* the game is about to read the save */
+        return;
+    s_ui->launch->Hide();
+    s_ui->saves->Show();
+    saves_show("main", "#export", "");
+}
+
+static void ask_which_save()
+{
+    s_ui->choices.assign(sync_choices().begin(), sync_choices().end());
+    s_ui->launch->Hide();
+    s_ui->saves->Show();
+    saves_show("ask", "button.choice", "");
+}
+
+/* Off the question, to the launch screen or, with --play, into the game. */
+static void answered(const Rml::String &message)
+{
+    s_ui->saves->Hide();
+    s_ui->launch->Show();
+    s_ui->launch->GetElementById("play")->Focus();
+    frontend_status(Rml::StringUtilities::EncodeRml(message).c_str());
+    if (s_ui->play_next)
+        s_action = FRONTEND_PLAY;
+}
+
+static void sync_with(const Rml::String &path)
+{
+    std::string message;
+
+    if (path.empty())
+        return;
+    if (const char *wrong = sync_folder_wrong(path.c_str())) {
+        saves_show(s_ui->saves_mode.c_str(), "", wrong);
+        return;
+    }
+    if (!sync_folder_set(path.c_str())) {
+        saves_show("main", "#choose", "Could not save pso.ini.");
+        return;
+    }
+    const SyncResult r = sync_start(message);
+    gamertags_load();
+    if (r == SYNC_ASK)
+        ask_which_save();
+    else
+        saves_show("main", "#back", message);
+}
+
+/* The save here is a different one now, or has a new snapshot: the sync folder gets it. */
+static void save_changed(const Rml::String &message)
+{
+    std::string synced;
+
+    gamertags_load();
+    if (*sync_folder()) {
+        const SyncResult r = sync_start(synced);
+        gamertags_load();
+        if (r == SYNC_ASK) {
+            ask_which_save();
+            return;
+        }
+    }
+    saves_show("main", "#back", synced.empty() ? message : message + " " + synced);
+}
+
+static void export_to(const Rml::String &path)
+{
+    std::string message;
+
+    if (path.empty())
+        return;
+    if (save_export(path, message))
+        save_changed(message);
+    else
+        saves_show("main", "#export", message);
+}
+
+static void import_from(const Rml::String &path)
+{
+    std::string message;
+
+    if (path.empty())
+        return;
+    if (save_import_check(path, s_ui->importing, s_ui->warning, message))
+        saves_show("confirm", "#keep", "");
+    else
+        saves_show("main", "#import", message);
+}
+
+#if defined(__ANDROID__)
+/* Android's file picker, through Game.java: it copies the file from or to one in
+ * the working folder. The screens may be made anew before it answers. */
+extern "C" void android_pick(int import, const char *name);    /* host_android.c */
+extern "C" int android_picked(void);        /* 0: no answer yet, 1: copied, 2: cancelled, 3: failed */
+#define EXPORT_FILE "export.zip"
+#define IMPORT_FILE "import.zip"
+static Ask s_picking;
+
+static void ask_file(Ask what)
+{
+    std::string message;
+
+    s_picking = what;
+    if (what == ASK_IMPORT)
+        android_pick(1, "");
+    else if (save_export(EXPORT_FILE, message))
+        android_pick(0, save_export_name().c_str());
+    else
+        saves_show("main", "#export", message);
+}
+
+static void poll_picker()
+{
+    const int answer = android_picked();
+
+    if (!answer)
+        return;
+    s_ui->launch->Hide();
+    s_ui->saves->Show();
+    if (answer == 3)
+        saves_show("main", "#export", "That didn't work: the file could not be copied. Your save hasn't changed.");
+    else if (answer == 2)
+        saves_show("main", "#export", "");
+    else if (s_picking == ASK_IMPORT)
+        import_from(IMPORT_FILE);
+    else
+        saves_show("main", "#back", "Your save was exported.");
+    remove(EXPORT_FILE);
+    remove(IMPORT_FILE);
+}
+#elif defined(_WIN32)
+static void ask_file(Ask what)
+{
+    const Rml::String path = ask_path(what, what == ASK_EXPORT ? save_export_name() : "");
+
+    if (what == ASK_EXPORT)
+        export_to(path);
+    else if (what == ASK_IMPORT)
+        import_from(path);
+    else
+        sync_with(path);
+}
+#else
+/* Linux has no file picker that is always there, least of all in the Deck's
+ * Game Mode: this one works with a pad too. */
+static void browse(const std::filesystem::path &to)
+{
+    std::error_code ec;
+    std::vector<Rml::String> dirs, zips;
+    const auto by_name = [](const Rml::String &a, const Rml::String &b) { return _stricmp(a.c_str(), b.c_str()) < 0; };
+
+    for (std::filesystem::directory_iterator i(to, ec), end; !ec && i != end; i.increment(ec)) {
+        std::error_code not_dir;
+        const std::string name = i->path().filename().string();
+        if (name[0] == '.')
+            continue;
+        if (i->is_directory(not_dir))
+            dirs.push_back(name);
+        else if (s_ui->browsing == ASK_IMPORT && i->path().extension() == ".zip")
+            zips.push_back(name);
+    }
+    if (ec) {
+        saves_show("browse", "", "That folder can't be opened.");
+        return;
+    }
+    std::sort(dirs.begin(), dirs.end(), by_name);
+    std::sort(zips.begin(), zips.end(), by_name);
+    s_ui->here = to;
+    s_ui->here_text = to.string();
+    s_ui->dirs = dirs;
+    s_ui->zips = zips;
+    saves_show("browse", s_ui->browsing == ASK_IMPORT ? "#up" : "#use",
+               s_ui->browsing == ASK_IMPORT && zips.empty() ? "There are no zip files in this folder." : "");
+}
+
+static void ask_file(Ask what)
+{
+    const char *home = getenv("HOME");
+    std::error_code ec;
+    std::filesystem::path from = what == ASK_SYNC_FOLDER ? sync_folder() : "";
+
+    s_ui->browsing = what;
+    if (!std::filesystem::is_directory(from, ec))
+        from = home && *home ? home : "/";
+    browse(from);
+}
+#endif
+
+static void saves_back()
+{
+    if (s_ui->saves_mode == "ask") {
+        answered("Not synced. You'll be asked again next time.");
+    } else if (s_ui->saves_mode != "main") {
+        saves_show("main", "#export", "");
+    } else {
+        s_ui->saves->Hide();
+        s_ui->launch->Show();
+        s_ui->launch->GetElementById("saves")->Focus();
+    }
+}
+
+void SavesKeys::ProcessEvent(Rml::Event &event)
+{
+    if (event.GetParameter<int>("key_identifier", 0) == Rml::Input::KI_ESCAPE)
+        saves_back();
+}
+
+static bool bind_saves()
+{
+    Rml::DataModelConstructor m = s_ui->context->CreateDataModel("saves");
+    if (!m)
+        return false;
+    m.Bind("mode", &s_ui->saves_mode);
+    m.Bind("help", &s_ui->saves_help);
+    m.Bind("folder", &s_ui->folder);
+    m.Bind("own_save_folder", &s_ui->own_save_folder);
+    m.Bind("choices", &s_ui->choices);
+    m.Bind("here", &s_ui->here_text);
+    m.Bind("dirs", &s_ui->dirs);
+    m.Bind("zips", &s_ui->zips);
+    m.Bind("browsing", &s_ui->browsing);
+    m.Bind("save", &s_ui->save_text);
+    m.Bind("can_sync", &s_ui->can_sync);
+    m.Bind("importing", &s_ui->importing);
+    m.Bind("warning", &s_ui->warning);
+    m.BindEventCallback("choose", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        ask_file(ASK_SYNC_FOLDER);
+    });
+    m.BindEventCallback("export", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        ask_file(ASK_EXPORT);
+    });
+    m.BindEventCallback("import", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        ask_file(ASK_IMPORT);
+    });
+    m.BindEventCallback("replace", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        std::string message;
+        if (save_import(message))
+            save_changed(message);
+        else
+            saves_show("main", "#import", message);
+    });
+    m.BindEventCallback("off", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        const bool ok = sync_folder_set("") != 0;
+        saves_show("main", "#choose", ok ? "Sync is off. Your save stays on this device; the snapshots in the folder stay too."
+                                        : "Could not save pso.ini.");
+    });
+    m.BindEventCallback("focus_usual", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        s_ui->saves_help = "The game plays from " + Rml::String(save_folder()) + ", which you chose before. This copies the "
+                          "save to " + save_folder_usual() + " and plays from there.";
+        s_ui->saves_model.DirtyVariable("help");
+    });
+    m.BindEventCallback("usual", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        std::string message;
+        saves_to_usual_folder(message);
+        saves_show("main", "#back", message);
+    });
+    /* The browser's; saves.rml names them on every platform. */
+#if defined(_WIN32) || defined(__ANDROID__)
+    for (const char *name : { "use", "up", "enter", "file" })
+        m.BindEventCallback(name, [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {});
+#else
+    m.BindEventCallback("use", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        if (s_ui->browsing == ASK_EXPORT)
+            export_to(s_ui->here.string());
+        else
+            sync_with(s_ui->here.string());
+    });
+    m.BindEventCallback("up", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        browse(s_ui->here.parent_path());
+    });
+    m.BindEventCallback("enter", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        browse(s_ui->here / s_ui->dirs[args[0].Get<int>()]);
+    });
+    m.BindEventCallback("file", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        import_from((s_ui->here / s_ui->zips[args[0].Get<int>()]).string());
+    });
+#endif
+    m.BindEventCallback("pick", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        std::string message;
+        sync_choose(args[0].Get<int>(), message);
+        gamertags_load();
+        answered(message);
+    });
+    m.BindEventCallback("back", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        saves_back();
+    });
+    s_ui->saves_model = m.GetModelHandle();
+    return true;
+}
+
+bool frontend_sync(bool play)
+{
+    std::string message;
+    const SyncResult r = sync_start(message);
+
+    gamertags_load();
+    s_ui->play_next = play;
+    if (r == SYNC_ASK) {
+        ask_which_save();
+        return true;
+    }
+    s_ui->started = play;
+    frontend_status(Rml::StringUtilities::EncodeRml(message).c_str());
+    return false;
+}
+
 /* ── Setup screen ──────────────────────────────────────────── */
 #if defined(_WIN32)
 
@@ -899,7 +1229,7 @@ static void keep_focus()
 bool frontend_visible()
 {
     return s_ui->setup || s_ui->launch->IsVisible() || s_ui->settings->IsVisible() || s_ui->controls->IsVisible()
-        || s_ui->gamertags->IsVisible();
+        || s_ui->gamertags->IsVisible() || s_ui->saves->IsVisible();
 }
 
 #if !defined(_WIN32)
@@ -975,13 +1305,14 @@ static bool load_screens(bool setup)
         return false;
 #endif
     }
-    if (s_ui->context && bind_settings() && bind_controls() && bind_gamertags()) {
+    if (s_ui->context && bind_settings() && bind_controls() && bind_gamertags() && bind_saves()) {
         s_ui->launch = s_ui->context->LoadDocument("ui/launch.rml");
         s_ui->settings = s_ui->context->LoadDocument("ui/settings.rml");
         s_ui->controls = s_ui->context->LoadDocument("ui/controls.rml");
         s_ui->gamertags = s_ui->context->LoadDocument("ui/gamertags.rml");
+        s_ui->saves = s_ui->context->LoadDocument("ui/saves.rml");
     }
-    if (!s_ui->launch || !s_ui->settings || !s_ui->controls || !s_ui->gamertags) {
+    if (!s_ui->launch || !s_ui->settings || !s_ui->controls || !s_ui->gamertags || !s_ui->saves) {
         frontend_shutdown();
         return false;
     }
@@ -993,6 +1324,8 @@ static bool load_screens(bool setup)
     s_ui->controls->AddEventListener(Rml::EventId::Keydown, &s_ui->controls_keys);
     s_ui->gamertags->AddEventListener(Rml::EventId::Mousemove, &s_ui->hover);
     s_ui->gamertags->AddEventListener(Rml::EventId::Keydown, &s_ui->gamertags_keys);
+    s_ui->saves->AddEventListener(Rml::EventId::Mousemove, &s_ui->hover);
+    s_ui->saves->AddEventListener(Rml::EventId::Keydown, &s_ui->saves_keys);
     s_ui->context->Update();    /* makes the rows */
     s_ui->launch->Show();
     return true;
@@ -1126,6 +1459,8 @@ FrontendAction frontend_action()
 {
     FrontendAction a = s_action;
     s_action = FRONTEND_NONE;
+    if (a == FRONTEND_PLAY)
+        s_ui->started = true;
     return a;
 }
 
@@ -1158,12 +1493,20 @@ void frontend_draw(int width, int height)
     {
         refresh_rows();
         refresh_controls();
+#if defined(__ANDROID__)
+        poll_picker();
+#endif
     }
     s_ui->context->Update();
     if (!s_ui->tags_focus.empty()) {
         if (Rml::Element *e = s_ui->gamertags->QuerySelector(s_ui->tags_focus))
             e->Focus();
         s_ui->tags_focus.clear();
+    }
+    if (!s_ui->saves_focus.empty()) {
+        if (Rml::Element *e = s_ui->saves->QuerySelector(s_ui->saves_focus))
+            e->Focus();
+        s_ui->saves_focus.clear();
     }
     s_ui->render.BeginFrame();
     s_ui->context->Render();

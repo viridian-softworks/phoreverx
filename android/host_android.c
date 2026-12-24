@@ -112,6 +112,37 @@ void android_cores_back(void)
         sched_setaffinity(s_kept[i].tid, sizeof s_kept[i].set, &s_kept[i].set);     /* fails for one that ended */
 }
 
+/* Android's file picker (frontend.cpp): Game.java copies the file from or to the
+ * working folder and answers in picked(). */
+extern void *SDL_AndroidGetJNIEnv(void), *SDL_AndroidGetActivity(void);     /* SDL_system.h */
+static int s_picked;
+
+void android_pick(int import, const char *name)
+{
+    JNIEnv *env = SDL_AndroidGetJNIEnv();
+    jobject game = SDL_AndroidGetActivity();
+    jclass cls = (*env)->GetObjectClass(env, game);
+    jstring text = (*env)->NewStringUTF(env, name);
+    jmethodID pick = (*env)->GetMethodID(env, cls, "pick", "(ZLjava/lang/String;)V");
+
+    (*env)->CallVoidMethod(env, game, pick, (jboolean)(import != 0), text);
+    (*env)->DeleteLocalRef(env, text);
+    (*env)->DeleteLocalRef(env, cls);
+    (*env)->DeleteLocalRef(env, game);
+}
+
+int android_picked(void)
+{
+    return __atomic_exchange_n(&s_picked, 0, __ATOMIC_ACQ_REL);
+}
+
+JNIEXPORT void JNICALL Java_org_phorever_Game_picked(JNIEnv *env, jclass cls, jint answer)
+{
+    (void)env;
+    (void)cls;
+    __atomic_store_n(&s_picked, answer, __ATOMIC_RELEASE);
+}
+
 /* Game.java's saving(). */
 JNIEXPORT jboolean JNICALL Java_org_phorever_Game_saving(JNIEnv *env, jclass cls)
 {

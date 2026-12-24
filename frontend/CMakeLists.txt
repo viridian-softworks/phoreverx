@@ -44,6 +44,7 @@ add_library(pso_frontend STATIC
     settings.c
     controls.c
     gamertags.c
+    savesync.cpp
     ini.c
     "${EXTERN_DIR}/RmlUi/Backends/RmlUi_Platform_Win32.cpp"
     "${EXTERN_DIR}/RmlUi/Backends/RmlUi_Renderer_DX11.cpp"
@@ -70,6 +71,7 @@ else()
         settings.c
         controls.c
         gamertags.c
+        savesync.cpp
         ini.c
         "${EXTERN_DIR}/RmlUi/Backends/RmlUi_Platform_SDL.cpp"
         "${EXTERN_DIR}/RmlUi/Backends/RmlUi_Renderer_GL3.cpp"

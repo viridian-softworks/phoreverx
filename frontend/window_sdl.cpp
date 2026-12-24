@@ -32,6 +32,7 @@
 #endif
 
 #include <cmath>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -40,6 +41,7 @@
 #include <vector>
 
 #include "frontend.h"
+#include "savesync.h"
 #include "settings.h"
 #include "window.h"
 
@@ -230,11 +232,20 @@ static void ask_close()
     }
 }
 
+/* Asked to end (Steam and the desktop do so): as closing the window, so a save is
+ * finished and synced. A second time it ends the process at once. */
+static volatile sig_atomic_t s_term;
+
+static void on_term(int)
+{
+    s_term = 1;
+}
+
 static bool open_window(const WindowOptions *o)
 {
     Uint32 flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;
 
-    /* Ctrl-C and SIGTERM keep their default meaning, as in the SDK's window. */
+    /* Ctrl-C keeps its default meaning, as in the SDK's window; SIGTERM is on_term's. */
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");    /* Back comes as a key: app_event */
     /* Steam can't see that a Wayland window has the focus, so in Desktop Mode it
@@ -654,8 +665,13 @@ int window_main(const WindowGame *game, const WindowOptions *o)
         SDL_ShowWindow(s_win);
         apply_settings();
     }
-    if (o->skip_launch && !start_game())
+    const bool asking = game && !o->shot && frontend_sync(o->skip_launch != 0);
+    if (o->skip_launch && !asking && !start_game())
         return fail("Could not start the game.");
+    struct sigaction term = {};
+    term.sa_handler = on_term;
+    term.sa_flags = SA_RESETHAND | SA_RESTART;
+    sigaction(SIGTERM, &term, nullptr);
 
     while (s_running) {
         SDL_Event ev;
@@ -683,6 +699,10 @@ int window_main(const WindowGame *game, const WindowOptions *o)
         if (s_started && __atomic_load_n(&s_done, __ATOMIC_ACQUIRE)) {
             rc = s_rc;
             break;
+        }
+        if (s_term) {
+            s_term = 0;
+            ask_close();
         }
         const bool held = has_focus() && frontend_poll_pads();
         switch (frontend_action()) {
@@ -829,6 +849,7 @@ int window_main(const WindowGame *game, const WindowOptions *o)
         }
     }
     free(ipixels);
+    sync_end(s_started && !__atomic_load_n(&s_done, __ATOMIC_ACQUIRE) ? s_game->saving : nullptr);
 
     if (s_started && !__atomic_load_n(&s_done, __ATOMIC_ACQUIRE)) {
         /* _exit, not a return: the game's threads are still running, and an

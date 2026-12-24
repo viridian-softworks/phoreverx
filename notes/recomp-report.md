@@ -2594,3 +2594,47 @@ Also 0 and 0 in two more Forest 1 runs, at 16:9, and with Vulkan (on Windows; ma
 the before and after runs there weren't always the same one. The dump (`RECOMP_INTERP_DUMP`) now prints each draw's view, and headless
 interpolation runs on Windows ask the Vulkan renderer for in-between frames too. Dumped pictures aren't always in time order by name.
 **Not tested:** by eye in a window, Linux and Android at run time, split screen (the second player's view now counts as a view of its own).
+
+## Pass 78: the sync folder (2026-12-23)
+
+Settings > Sync folder replaces Save folder, on Windows and Linux. The game plays from its own save folder; whole snapshots go in the
+sync folder (`frontend/savesync.cpp`; design in `plan.md`, "save export, import and sync"). Linux gets a small folder browser of
+its own, which a pad can use in the Deck's Game Mode.
+
+- **Launch** loads a newer snapshot, puts a changed save there, or asks which save to go on with. `--play` asks too, then starts.
+- **Exit** writes a snapshot if the save changed. After a crash the next start does it.
+- **SIGTERM** on Linux now closes as the window's button does: a save in progress is finished and synced. A second one ends the process at once.
+- **Found while testing: a save beginning just after the close check.** PSO began a save about 0.1 s after the window decided to
+  close, and the process then ended mid-save. With sync on, `sync_end` waits for that save. With it off, the short gap is still there.
+- **RmlUi's keys and pad don't move into a part that scrolls**, so all the folder browser's buttons are inside it.
+
+**Verified**
+- 36 checks each on Windows and Linux (a test program, two and three simulated devices): new device, 15 sessions behind, both changed, two
+  others diverged, truncated and damaged zips, a path outside the save, missing folder, an interrupted replace. A bad zip left the save untouched.
+- The real game on Windows (muted, on a separate desktop, copies of the test save): first snapshot, `Nort` loaded, closed during a save;
+  the snapshot's files matched the save's. An empty save folder loaded that save and wrote its own snapshot.
+- A snapshot from Windows loaded on Linux with the same files, and one from Linux loaded on Windows.
+- The screens on both, with keys. On Linux the real window with a stand-in for the game: SIGTERM mid-save waited, then wrote the snapshot.
+
+**Not tested:** Syncthing or Dropbox themselves, the Steam Deck (nor whether Steam sends SIGTERM there), a controller on the new screens, Windows'
+folder picker, the full game on Linux. The Android build wasn't compiled; sync is hidden and off there.
+
+## Pass 79: exporting and importing the save (2026-12-23)
+
+The launch screen has a new Saves screen: Export, Import, and the sync folder of pass 78 (which is no longer in the settings). A file is
+the same snapshot as in the sync folder, so a save can go by hand to a device without sync and back, and the synced devices follow.
+
+- **Import** checks the file, shows its device and time next to this device's, and warns if it is older or this device has play it lacks. It
+  replaces the whole save; the old one goes to `backups`. With a sync folder, the imported save then goes there and the other devices take it.
+- **Pickers:** Windows' own; on Linux the folder browser of pass 78; on Android the system's (`Game.java`, `host_android.c`), which copies
+  through `export.zip` and `import.zip` in the app's folder.
+- **Found while testing:** a save taken over from another device unchanged gave a false "has play that this one doesn't" when that device's next
+  save was imported. A snapshot now names the one it was taken from (`Same`).
+
+**Verified:** 25 new checks each on Windows and Linux (truncated, foreign and missing files, older and diverged saves, two synced devices plus one by
+hand), and pass 78's 36 again. The Saves screen drawn on both; on Linux a copy of the test save exported and imported through the screens, same files. The
+Windows game and the Android APK build.
+On the RG476H (2026-12-23, separate save folder): one test save went Windows > Linux > Android > Windows by export and import with its 13 game files
+unchanged, no false warnings, and its characters load in the game there. Refused: a truncated zip, a 1.9 GB file. Cancelling, and the older-save warning, work.
+The device was called "localhost" (every Android's host name): now its model name.
+**Not tested:** Windows' pickers, a real controller on these screens.

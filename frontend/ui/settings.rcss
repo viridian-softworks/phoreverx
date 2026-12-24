@@ -48,7 +48,7 @@ h1 {
 
 /* What this platform doesn't do yet (frontend.cpp, unsupported()): it can
  * still have the focus, for its help line, but its value doesn't change. */
-.row.unsupported, #saves.unsupported { color: #6a8593; }
+.row.unsupported { color: #6a8593; }
 .row.unsupported .arrow,
 .row.unsupported .arrow:hover { color: #34505e; }
 
@@ -58,15 +58,14 @@ h1 {
     color: #6a8593;
 }
 
-/* Side by side: four before the game, three over it. */
-#controls, #gamertags, #saves, #back, #exit {
+/* Side by side: three. */
+#controls, #gamertags, #back, #exit {
     float: left;
-    width: 179dp;
+    width: 243dp;
     margin: 10dp 10dp 10dp 0dp;
     padding: 9dp 18dp;
     nav: auto;
 }
-body.ingame #controls, body.ingame #back, body.ingame #exit { width: 243dp; }
 
 #help {
     clear: both;

@@ -169,12 +169,11 @@ Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; 
   `frontend/gamertags.c` passes them to `xonline_shim.c` in `PSO_GAMERTAGS`; with none (`--play` or headless
   before any is made) the shim reports a `Test` account. For newserv the XNADDR's `account_id` must be non-zero
   too.
-- Save folder (2026-12-15, same branch): Settings > Save folder picks it (before the game starts); `pso.ini`
-  `[Saves] Folder`, passed to the SDK as `RECOMP_SAVE_DIR`, which moves only `UDATA`, `TDATA` and `TitleCache`.
-  Default: the SDK's `%LOCALAPPDATA%\xboxrecomp`. A folder with saves (a synced one) is used as it is; an empty
-  one gets a copy of the current saves; nothing is moved or merged. Saves move between installs because the SDK's
-  console keys (`xbox_HDKey`, `xbox_SignatureKey`, ...) are all zero: every install is the same console.
-  Sync from one PC at a time: `PSO_SYSTEM` is shared by all 4 GAME DATA.
+- Save folder (2026-12-15; its setting was replaced by the sync folder on 2026-12-23, notes below): the SDK's
+  `%LOCALAPPDATA%\xboxrecomp`. A folder chosen earlier (`pso.ini` `[Saves] Folder`, passed to the SDK as
+  `RECOMP_SAVE_DIR`, which moves only `UDATA`, `TDATA` and `TitleCache`) still holds, and the Saves screen offers
+  the way back to the usual one. Saves move between installs because the SDK's console keys (`xbox_HDKey`,
+  `xbox_SignatureKey`, ...) are all zero: every install is the same console.
   Later: importing and exporting single characters (`PSO_CHARACTER_0n`, `PSO_GUILDCARD_0n`, and its account).
 - Closing while PSO saves (2026-12-15, same branch): Alt+F4 three seconds after a GAME DATA delete ended the
   process while PSO was writing the save again (it deletes the whole save, then writes it file by file); the next
@@ -347,8 +346,11 @@ To do first:
 
 ### Notes: save export, import and sync
 
-Planned 2026-12-22; nothing is built yet. Decided: an import replaces the whole save, and there are no built-in cloud
-logins. The rest is a proposal.
+Planned 2026-12-22. Built 2026-12-23 (`frontend/savesync.cpp`): step 2 on Windows and Linux (pass 78), step 1 on all
+three (pass 79; tried on the RG476H). Both are on the launch screen's Saves screen. Next: Android's
+folder access. Decided: an import replaces the whole save, there are no
+built-in cloud logins, Sync folder replaces the Save folder setting, and a newer snapshot loads without asking (the
+launch screen says so).
 
 **Why.** The Windows save folder can already be a synced one (Save folder, above), but the game then writes straight
 into it, so a sync can catch a save half written. Linux has only `RECOMP_SAVE_DIR`, and Android's saves are in the
@@ -382,8 +384,12 @@ plays from its local save; only snapshots go in the sync folder.
 device-to-device sync (both must be on at once). Single characters stay a separate, later feature: they need edits to
 `PSO_SYSTEM` and a matching account.
 
-**To decide:** how Save folder and Sync folder sit together in Settings (two folder settings could confuse), and
-whether loading a newer snapshot at launch is silent or asks first.
+**As built:** the zip isn't compressed (1.4 MB) and its own CRC-32s are the checksums. The manifest (`phorever.ini`)
+lists every snapshot it came from (up to 200), so a device far behind still sees that a snapshot is newer. The answer
+to the question is a snapshot that comes from all of them, so no other device asks again. `sync.ini` in the save folder
+says which snapshot the save is, also after an export or import, so a save carried by hand to a device without sync and
+back is still the same shared save; replaced saves go to `backups` there. With `RECOMP_SAVE_DIR` set, sync is off unless
+`RECOMP_SYNC_DIR` gives a folder: test runs can't reach the player's. Headless runs never sync.
 
 **Done when:** a snapshot goes Windows > Linux > Android > Windows with the characters, Guild Cards and gamertags
 intact; a truncated zip is refused with the save untouched; and changes on two devices bring up the question. Test on

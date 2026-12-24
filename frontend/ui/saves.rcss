@@ -1,0 +1,39 @@
+#panel {
+    position: absolute;
+    left: 8%;
+    top: 10%;
+    width: 760dp;
+}
+
+h1 { margin-bottom: 18dp; }
+
+.text {
+    margin-bottom: 14dp;
+    color: #7fd0e8;
+}
+
+#sync { margin-top: 24dp; color: #d8f4ff; }
+#warning { color: #ffb347; }
+.file { color: #ffb347; }
+
+#back, #later { margin-top: 24dp; }
+
+/* All of the browser's buttons: the keys and pad don't move into or out of a part that scrolls. */
+#list {
+    height: 560dp;
+    overflow: hidden auto;
+}
+
+.dir { margin-bottom: 4dp; padding: 7dp 18dp; }
+#cancel { margin-bottom: 24dp; }
+
+scrollbarvertical { width: 10dp; }
+scrollbarvertical slidertrack { background-color: #0a2a4080; }
+scrollbarvertical sliderbar { width: 10dp; background-color: #1b6f93; }
+
+#help {
+    margin-top: 14dp;
+    min-height: 24dp;
+    font-size: 18dp;
+    color: #7fd0e8;
+}

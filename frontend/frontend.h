@@ -46,6 +46,10 @@ void frontend_paused(bool on);      /* the screens say that the game is paused *
 bool frontend_at_launch();          /* the launch screen is up */
 #endif
 
+/* Once, before the game starts: the sync folder (savesync.h). play: --play. True if
+ * it has a question for the player; then FRONTEND_PLAY follows the answer. */
+bool frontend_sync(bool play);
+
 /* What was chosen since the last call. */
 FrontendAction frontend_action();
 

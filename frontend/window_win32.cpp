@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "frontend.h"
+#include "savesync.h"
 #include "settings.h"
 #include "setup_run.h"
 #include "window.h"
@@ -959,7 +960,8 @@ int window_main(const WindowGame *game, const WindowOptions *o)
         GetClientRect(s_hwnd, &init_c);
         apply_resolution((UINT)init_c.right, (UINT)init_c.bottom);
     }
-    if (o->skip_launch && !start_game())
+    const bool asking = game && !o->shot && !o->setup && frontend_sync(o->skip_launch != 0);
+    if (o->skip_launch && !asking && !start_game())
         return fail(L"Could not start the game.");
 
     while (s_running) {
@@ -1153,6 +1155,7 @@ int window_main(const WindowGame *game, const WindowOptions *o)
     }
 
     timeEndPeriod(1);
+    sync_end(s_thread ? s_game->saving : nullptr);
 
     if (s_thread) {
         /* TerminateProcess, not a return: the game's threads are still running,

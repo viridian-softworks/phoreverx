@@ -145,6 +145,14 @@ the top switches the enhancements together: Pure is as on the Xbox, Enhanced tur
 
 Saves go to `%LOCALAPPDATA%\xboxrecomp`, or `~/.local/share/xboxrecomp` on Linux.
 
+To play the same save on several Windows and Linux devices, choose a folder that Syncthing, Dropbox or the like keeps the
+same on them in Saves on the launch screen. The save goes there when you close the game and is loaded when you start it on
+another device. If you played on two devices in between, the game asks which save to go on with. Replaced saves are kept
+in `backups` in the save folder (the last 10).
+
+Saves can also export the save to a file and import one, on Android too: carry the file any way you like. An import
+replaces the whole save and says first if that would lose anything.
+
 ## Building from source
 
 This is the developer path. Players should use the setup above.
