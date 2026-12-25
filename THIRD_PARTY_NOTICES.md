@@ -11,6 +11,7 @@
 | `tools/package_setup.ps1` | The list of bundled build tools and how they are packed, from Nightfire-Recomp's `installer/build.ps1` at `52843959` | MIT, (c) 2026 stefredcore |
 | `toolchain/` (only in the setup download) | Zig 0.16.0, Python 3.14.6, capstone 5.0.7, CMake 4.4.3 and Ninja 1.13.2, unmodified | Each one's licence is in `toolchain/licenses/` |
 | `extern/RmlUi/` (submodule) | [RmlUi](https://github.com/mikke89/RmlUi) 6.3, the frontend's UI library | MIT; see its `LICENSE.txt` and the third-party list in its `readme.md`. The frontend uses its Lato fonts, which are under the SIL Open Font License (`Samples/assets/LICENSE.txt`). |
+| `src/hud_font_outlines.h` | Letter outlines of Roboto Mono Bold, from RmlUi's samples, with a plainer `i` and `l`; made by `tools/hud_font_outlines.py` | SIL Open Font License 1.1, Copyright 2015 The Roboto Mono Project Authors; its text is in `extern/RmlUi/Samples/assets/LICENSE.txt`. |
 | `extern/freetype/` (submodule) | [FreeType](https://freetype.org) 2.14.3, font rendering for RmlUi | FreeType License (`docs/FTL.TXT`). Portions of this software are copyright (c) 2026 The FreeType Project (https://freetype.org). All rights reserved. |
 | `extern/Vulkan-Headers/` (submodule) | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) vulkan-sdk-1.4.370.0, for the Vulkan renderer | Apache-2.0 or MIT; see its `LICENSE.md` and `LICENSES/`. |
 | `extern/volk/` (submodule) | [volk](https://github.com/zeux/volk) vulkan-sdk-1.4.370.0, loads Vulkan at run time | MIT; see its `LICENSE.md`. |

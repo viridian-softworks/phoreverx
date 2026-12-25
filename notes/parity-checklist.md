@@ -101,7 +101,7 @@ The damage below is the same too.
 - [~] GAME DATA and GAMERTAG select
 - [~] New, second and deleted GAME DATA `Ran 2026-12-16` (from empty `RECOMP_SAVE_DIR`, created GAME DATA 1 and GAME DATA 2, deleted GAME DATA 2, and verified GAME DATA 1 survived intact and reloaded cleanly, confirming `9934bd4`)
 - [ ] Options: Language, Sound (Monaural, Stereo, Dolby Surround), BGM TEST, Sound Balance, Snapshot (`Ran 2026-12-16`: Xbox Mode `OPTIONS` lists `BGM TEST`, `Sound Balance`, `Ship communication mode`, `Purchase Hunter's License`, and `End`; `BGM TEST` played multiple tracks and `Sound Balance` sliders rendered cleanly; Language and Sound output mode come from the Xbox Dashboard EEPROM rather than an in-game menu, and Snapshot is absent on Xbox; audio balance still to compare by ear with xemu)
-- [ ] All five languages: English, Japanese, German, French, Spanish
+- [ ] All five languages: English, Japanese, German, French, Spanish (`Ran 2026-12-25`: menus, lobby, chat, a conversation and Forest 1 in each, pass 82; quests and shops left)
 
 ## 2. Characters and saving
 - [x] Create a character, save it and load it `Xbox: same`

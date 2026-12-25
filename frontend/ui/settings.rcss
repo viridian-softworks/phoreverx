@@ -19,8 +19,8 @@ h1 {
 }
 
 .row {
-    margin-bottom: 4dp;
-    padding: 5dp 18dp;
+    margin-bottom: 2dp;
+    padding: 3dp 18dp;
 }
 
 /* Floated right, so the last in the row is the leftmost. */

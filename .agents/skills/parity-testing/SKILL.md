@@ -67,6 +67,7 @@ Add-Content cheat.txt "warp 11"
 ```
 
 - `RECOMP_PAD_LIVE` lines also take `l<degrees>@<percent>` / `r<degrees>@<percent>`: a stick at any angle (clockwise from up) and throw, e.g. `l15@40:900` (with `Session.press`, since `keys()` reads `@` as the hold time).
+- `RECOMP_LANGUAGE=N`: PSO's language, 1 English (default), 2 Japanese, 3 German, 4 French, 5 Spanish.
 - `RECOMP_TYPE_LIVE=<path-to-type.txt>` (headless): Text appended to the file is typed as if on the window's keyboard (chat and on-screen keyboards, pass 36). `{enter} {esc} {bs} {left} {right}` name keys; line breaks are ignored. In chat, `{enter}` first opens the chat bar.
 
 ## Headless Scripted Verification (`private/parity/sweep_lib.py`)

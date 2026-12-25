@@ -1,8 +1,16 @@
 diff --git a/docs/runtime/environment-variables.md b/docs/runtime/environment-variables.md
-index 0ea48b3..c9af3e3 100644
+index 0ea48b3..a86fce7 100644
 --- a/docs/runtime/environment-variables.md
 +++ b/docs/runtime/environment-variables.md
-@@ -94,6 +94,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
+@@ -77,6 +77,7 @@ Opt-ins that change how the kernel layer behaves. Each fixes a class of titles;
+ | `RECOMP_CPUID_NO_SIMD` | off | Hides SIMD from `cpuid`. | `kernel_hal.c` |
+ | `RECOMP_AC97_READY=1` | off | Reports the AC'97 codec ready and routes the APU aperture to the emulated APU. | `xbox_memory_layout.c`, `templates/new-game/src/main.c` |
+ | `RECOMP_DSP_ACK=va[,...]` | off | Guest addresses to acknowledge as the DSP's doorbell. | `xbox_memory_layout.c` |
++| `RECOMP_LANGUAGE=N` | 1 | The console's language (`XC_LANGUAGE`): 1 English, 2 Japanese, 3 German, 4 French, 5 Spanish, 6 Italian. | `kernel_xbox.c` |
+ | `RECOMP_ETH_LINK=0` | link up | `PhyGetLinkState` reports no cable. With a link and no network card model, a title that waits for DHCP at boot sits through its timeouts. | `kernel_xbox.c` |
+ 
+ ## Graphics: pushbuffer executor
+@@ -94,6 +95,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
  | `RECOMP_PB_UNHANDLED_ALL` | top 10 | Lists every method the executor does not model, not only the top ten. | `nv2a_pb_exec.c` |
  | `RECOMP_VBLANK[=paced]` | no vblanks | Raises vblanks: a ~50 Hz tick, or `paced` for the 60 Hz schedule. `0` or empty is off. | `kernel_bridge.c` |
  | `RECOMP_FLIP_PACING[=edge]` | off | Holds each flip to the vblank count. | `nv2a_pb_exec.c` |
@@ -308,6 +316,23 @@ index 2c61727..80045bd 100644
  
      if (slot < 0 || slot >= XBOX_KERNEL_THUNK_TABLE_SIZE) {
          fprintf(stderr, "  [KERNEL] bad slot %d\n", slot);
+diff --git a/src/kernel/kernel_xbox.c b/src/kernel/kernel_xbox.c
+index c2aece7..52be298 100644
+--- a/src/kernel/kernel_xbox.c
++++ b/src/kernel/kernel_xbox.c
+@@ -225,9 +225,10 @@ NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(
+ 
+     switch (ValueIndex) {
+     case XC_LANGUAGE:
+-        /* English = 1 */
++        /* 1 English, 2 Japanese, 3 German, 4 French, 5 Spanish, 6 Italian */
+         if (ValueLength >= sizeof(ULONG)) {
+-            *(PULONG)Value = 1;
++            const char *language = getenv("RECOMP_LANGUAGE");
++            *(PULONG)Value = language && *language >= '1' && *language <= '6' ? (ULONG)(*language - '0') : 1;
+             if (Type) *Type = 4; /* REG_DWORD */
+             if (ResultLength) *ResultLength = sizeof(ULONG);
+         }
 diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
 index 87788ed..5576bcf 100644
 --- a/src/kernel/nv2a_backend.h
@@ -4081,10 +4106,10 @@ index 18291d7..48568c6 100644
  uint8_t usb_gamepad_address(int pad);
 diff --git a/src/usb/usb_keyboard.c b/src/usb/usb_keyboard.c
 new file mode 100644
-index 0000000..d5819bf
+index 0000000..6fcee20
 --- /dev/null
 +++ b/src/usb/usb_keyboard.c
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,289 @@
 +/*
 + * usb_keyboard.c -- a HID boot keyboard, as the console's USB stack sees one.
 + *
@@ -4151,27 +4176,71 @@ index 0000000..d5819bf
 +
 +/* ---- the report queue -------------------------------------------------- */
 +
-+/* Each tap is one report, the key down, held for a time rather than for a
-+ * poll: PSO takes every keystroke the driver makes from the reports once a
-+ * frame (33 ms at 30 fps), and a key that goes down and up between two of
-+ * those is never seen. The next tap's report lets the key go as it presses its
-+ * own, so a tap costs one hold. Only the same key again needs a report with
-+ * nothing down between, and a change of Shift its own report first, so the
-+ * key is seen with it. When the queue runs out everything goes up, before
-+ * PSO's key repeat starts. */
++/* Each tap is one report, the key down, held until the title has seen it: PSO
++ * takes every keystroke the driver makes from the reports once a frame, and a
++ * key that goes down and up (or up and down) between two of those is never
++ * seen. The next tap's report lets the key go as it presses its own, so a tap
++ * costs one hold. Only the same key again needs a report with nothing down
++ * between, and a change of Shift its own report first, so the key is seen with
++ * it. When the queue runs out everything goes up, before PSO's key repeat
++ * starts.
++ *
++ * The title tells us what it has seen (usb_keyboard_seen), and the report goes
++ * on once that is what it holds. A key the title doesn't know never is, so
++ * after KEY_FRAMES it goes on anyway. If a title
++ * that did tell us stops, it isn't reading: what is left is dropped, or it
++ * would turn up later. A title that never does gets fixed times. */
 +#define QUEUE_REPORTS 512
 +#define HOLD_MS       45u
 +#define GAP_MS        40u
++#define KEY_FRAMES    10u
++#define SEEN_GONE_MS  1000u
++#define A_CHAR        0xFFu     /* as a usage: the modifiers are a character to hand over */
 +static uint8_t s_queue[QUEUE_REPORTS][3];   /* modifiers, usage, hold in ms */
++static uint8_t s_char;                      /* handed over next */
 +static unsigned s_head, s_tail;             /* tail: next to send */
 +static uint8_t s_current[2];
 +static uint8_t s_last[2];                   /* the last report queued, or s_current */
 +static uint64_t s_until;                    /* when the current report may end, ms */
++static uint8_t s_key, s_key_before;         /* the key the title sees, and saw before the current report */
++static int s_shift;                         /* and whether Shift */
++static unsigned s_frames;                   /* its frames since then */
++static uint64_t s_seen_at;                  /* its last frame, ms; 0: it never told us */
 +static SRWLOCK s_lock = SRWLOCK_INIT;
 +
 +static uint64_t now_ms(void)
 +{
 +    return xbox_HostNowNs() / 1000000u;
++}
++
++void usb_keyboard_seen(uint8_t key, int shift)
++{
++    AcquireSRWLockExclusive(&s_lock);
++    s_key = key;
++    s_shift = shift;
++    if (now_ms() >= s_seen_at + 10u)        /* one a frame, however many windows ask */
++        s_frames++;
++    s_seen_at = now_ms();
++    ReleaseSRWLockExclusive(&s_lock);
++}
++
++/* Whether the current report has done its work. */
++static int report_done(uint64_t now)
++{
++    if (!s_seen_at)
++        return now >= s_until;
++    if (now > s_seen_at + SEEN_GONE_MS) {
++        s_tail = s_head;
++        s_char = 0;
++        return 1;
++    }
++    if (s_char)
++        return 0;
++    if (s_frames >= KEY_FRAMES)
++        return 1;
++    if (s_shift != ((s_current[0] & USB_KB_LSHIFT) != 0))
++        return 0;
++    return s_current[1] ? s_key && s_key != s_key_before : !s_key;
 +}
 +
 +int usb_keyboard_report(uint8_t *out, int max)
@@ -4181,13 +4250,19 @@ index 0000000..d5819bf
 +    if (max < 8)
 +        return 0;
 +    AcquireSRWLockExclusive(&s_lock);
-+    if (now >= s_until && (s_tail != s_head || s_current[0] || s_current[1])) {
++    if ((s_tail != s_head || s_current[0] || s_current[1] || s_char) && report_done(now)) {
 +        if (s_tail != s_head) {
 +            memcpy(s_current, s_queue[s_tail], 2);
 +            s_until = now + s_queue[s_tail][2];
 +            s_tail = (s_tail + 1) % QUEUE_REPORTS;
++            if (s_current[1] == A_CHAR) {
++                s_char = s_current[0];
++                memset(s_current, 0, sizeof s_current);
++            }
 +        } else
 +            memset(s_current, 0, sizeof s_current);
++        s_key_before = s_key;
++        s_frames = 0;
 +        if (getenv("RECOMP_KEYBOARD_TRACE"))
 +            fprintf(stderr, "  [KBD] report %02X %02X\n", s_current[0], s_current[1]);
 +    }
@@ -4219,6 +4294,25 @@ index 0000000..d5819bf
 +        queue(modifiers, usage, HOLD_MS);
 +    }
 +    ReleaseSRWLockExclusive(&s_lock);
++}
++
++void usb_keyboard_queue_char(uint8_t ch)
++{
++    AcquireSRWLockExclusive(&s_lock);
++    if ((s_head + 1) % QUEUE_REPORTS != s_tail)
++        queue(ch, A_CHAR, 0);
++    ReleaseSRWLockExclusive(&s_lock);
++}
++
++uint8_t usb_keyboard_take_char(void)
++{
++    uint8_t ch;
++
++    AcquireSRWLockExclusive(&s_lock);
++    ch = s_char;
++    s_char = 0;
++    ReleaseSRWLockExclusive(&s_lock);
++    return ch;
 +}
 +
 +int usb_keyboard_type_char(unsigned ch)
@@ -4307,10 +4401,10 @@ index 0000000..d5819bf
 +}
 diff --git a/src/usb/usb_keyboard.h b/src/usb/usb_keyboard.h
 new file mode 100644
-index 0000000..6e572c1
+index 0000000..aee7ebd
 --- /dev/null
 +++ b/src/usb/usb_keyboard.h
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,53 @@
 +/*
 + * usb_keyboard.h -- a USB keyboard on the emulated bus.
 + *
@@ -4350,6 +4444,18 @@ index 0000000..6e572c1
 +/* Queue the taps that type `ch` on a US keyboard. Returns 0 for a character
 + * a US keyboard has no key for. */
 +int usb_keyboard_type_char(unsigned ch);
++
++/* Queue a character no key of the title's makes. When its turn comes, every key
++ * is up and usb_keyboard_take_char gives it once (0: none), for the title's
++ * side to put in; the taps after it wait until then. Only for a title that
++ * calls usb_keyboard_seen. */
++void usb_keyboard_queue_char(uint8_t ch);
++uint8_t usb_keyboard_take_char(void);
++
++/* The title has taken its input for this frame. `key` stands for the key it
++ * believes is down, in its own numbers (0: none), `shift` for Shift. Until this
++ * is called, taps are timed instead, which loses keys when a frame is late. */
++void usb_keyboard_seen(uint8_t key, int shift);
 +
 +#endif /* XBOX_USB_KEYBOARD_H */
 diff --git a/src/video/CMakeLists.txt b/src/video/CMakeLists.txt

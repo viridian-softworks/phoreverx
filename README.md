@@ -32,7 +32,7 @@ native 30 fps.
   invincibility). Human play so far has found nothing that differs from the Xbox, but there has
   been less of it. Two rare bugs, each seen once: a freeze on switching GAME DATA and a crash in
   DirectSound.
-- Not tested yet: split-screen, Ultimate, most quests, and languages other than English. The full
+- Not tested yet: split-screen, Ultimate, most quests, and most of the game in languages other than English. The full
   list is in [`notes/parity-checklist.md`](notes/parity-checklist.md).
 
 **Online**
@@ -44,6 +44,7 @@ native 30 fps.
 
 **Enhancements.** All optional: the Pure preset is as on the Xbox, Enhanced turns them all on.
 - Internal resolution up to 6x, and widescreen (Hor+) with the 4:3 HUD centred.
+- A clean HUD font for the HUD, names and damage numbers, sharp at any resolution.
 - 60 fps, 120 fps or the monitor's refresh rate, by interpolating between the game's frames; the
   game itself still runs at 30.
 - Analog movement, a right-stick camera, mouselook, typing in chat on the keyboard, and
@@ -136,9 +137,10 @@ Both can be rebound in Settings > Controls.
 ### Settings
 
 Settings are kept in `pso.ini` in the game folder (the working directory), written on the first run. Delete it to get
-the defaults back. Each setting is described in the file. They include fullscreen, window scale
-(640 x 480 up to 5120 x 3840), VSync, smooth or sharp scaling, anisotropic filtering, keyboard
-input, rumble, analog movement (any direction, and walking at a light tilt, as on the GameCube) and a
+the defaults back. Each setting is described in the file. They include the game's language
+(English, Japanese, German, French or Spanish), fullscreen, window scale
+(640 x 480 up to 5120 x 3840), VSync, smooth or sharp scaling, anisotropic filtering, the HUD
+font (Original or Clean), keyboard input, rumble, analog movement (any direction, and walking at a light tilt, as on the GameCube) and a
 right-stick camera (Hybrid holds where you turn it until you move; Manual never follows), and mouselook. The Preset row at
 the top switches the enhancements together: Pure is as on the Xbox, Enhanced turns them all on.
 `[Online] Server` is the server ONLINE GAME connects to (`host` or `host:port`).

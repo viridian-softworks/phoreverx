@@ -30,6 +30,9 @@ void text_input_open_chat(void);
 /* The host keyboard is typing into chat, or has stopped: "Say:" shows while it types. */
 void text_input_chat_typing(int on);
 
+/* Type a character into chat. Returns 0 for one PSO can't take. */
+int text_input_chat_char(unsigned ch);
+
 /* For an on-screen keyboard: type a character, or press one of its keys. */
 typedef enum {
     TEXT_KEY_ENTER, TEXT_KEY_ESC, TEXT_KEY_BACKSPACE, TEXT_KEY_DELETE,

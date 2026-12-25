@@ -2,14 +2,17 @@
 
 Goal: Phantasy Star Online Episode I & II as a native 64-bit Windows executable that matches
 the Xbox version 1:1 offline. Everything after that is in the roadmap at the end.
-Status (2026-12-13, first alpha, tag `v0.1.0-alpha`): plays from boot through Tyrell and Pioneer 2 into Forest 1 at a locked
-30 fps. Details of every pass are in `notes/recomp-report.md`.
+Status (2026-12-25): both episodes have been played to their endings in scripted runs, and offline parity is met for now
+(2026-12-18; open items in `notes/parity-checklist.md`). It also runs natively on Linux, the Steam Deck included, and on Android
+(RG476H). Two players have met and played through newserv over two real networks. What is left is at the start of the
+roadmap. Details of every pass are in `notes/recomp-report.md`.
 
 Tool: [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) (sp00nznet). It translates the
 XBE's x86 code to C ahead of time. Only the Xbox kernel is replaced (with Win32). The
 statically linked XDK libraries (D3D8, DSOUND, XAPI, XNet, XOnline) are recompiled along with
 the game and drive emulated hardware: an NV2A pushbuffer executor, the MCPX APU and USB OHCI.
-Drawing goes through a Direct3D 11 renderer from Nightfire-Recomp (`src/nv2a_d3d11_backend.c`);
+Drawing goes through a Direct3D 11 renderer from Nightfire-Recomp (`src/nv2a_d3d11_backend.c`),
+or our Vulkan one (`src/nv2a_vk_backend.c`) on Linux, Android and with `RECOMP_GPU=vk`;
 `RECOMP_GPU=cpu` goes back to the SDK's software rasteriser.
 It reads each game's layout from the XBE, so it needs no XDK signature database.
 (We switched from XboxXBERecomp on 2026-12-10 because xboxrecomp is more mature and makes
@@ -129,39 +132,74 @@ Checkpoints:
 - [x] Butterfly wings and water effects drawn black (pass 13)
 - [x] Disc scan at boot: about 6 s, not 2 min (pass 10)
 - [ ] Audio compared with xemu
-- [ ] Walk around Pioneer 2: reached, and the arrival area works (pass 10). Shops, the Hunter's
-      Guild, the hospital and the bank are untested.
-- Check: finish a Forest run, from Pioneer 2 and back, without a crash or freeze.
+- [x] Pioneer 2: shops, tekker, bank, Hunter's Guild and Medical Center (scripted runs, 2026-12-15 and 16)
+- Check: finish a Forest run, from Pioneer 2 and back, without a crash or freeze. Forest 1 and 2 and the Dragon were played
+  through 2026-12-14.
 
 ## Roadmap
-Offline parity comes first. The order within each group after that isn't settled.
+
+### What is left (2026-12-25)
+Next is room-code co-op; the order of the rest isn't settled.
+
+**Online**
+- [ ] The rest of the two-network checklist (pass 75): the Dragon, 30 minutes in one session, cutting the link mid-game, both
+      saves loading offline afterwards. All of it passed on one PC (passes 75 and 81); two real networks are left
+- [ ] More networks: how often does a direct link fail, and is a TURN relay needed?
+- [ ] The room-code bridge inside the game instead of a separate program (a design decision: ask first)
+- [x] A letter lost in chat ("ou" for "you", 2026-12-23): fixed, and most symbols too (pass 81)
+- [x] Typing a team name, a password and Guild Card text (pass 81)
+- [ ] Typing the server on the settings screen
+- [ ] newserv's client patches (command `B2`) would fail; voice chat isn't started (both in the newserv notes)
+
+**Offline parity** (`notes/parity-checklist.md` has the full list)
+- [ ] Seen once each: the freeze on changing GAME DATA, the crash in DirectSound's deferred routine
+- [ ] Music hitches in the Forest: likely fixed (pass 24), to confirm by ear
+- [ ] Split-screen with Battle and Challenge, 22 of the 25 quests, the Cave, Mine, Ruins and most Episode II floors played through,
+      Ultimate, quests and shops in the other languages (menus, chat and talking: pass 82), sound compared with xemu
+
+**Android** (`notes/android-app.md`)
+- [ ] The sync folder: lasting access to a folder the player picks
+- [ ] The handheld's own buttons across Home and sleep; a faster setup (finding functions is half of it) and a smaller download
+- [ ] Other devices: 16 KB pages, Adreno GPUs, a phone with a Bluetooth pad; then decide on touch controls
+
+**Setup and frontend**
+- [ ] The setup on a PC that has never had developer tools; updating an installed game; an icon and signing
+- [ ] Controls for each player or controller; volume
+
+**Saves and extras**
+- [ ] Import and export of single characters; import from a Memory Unit image
+- [ ] Changing a character's section ID, and the Monest fix, for Enhanced (`notes/future-features.md`)
+- [ ] The clean HUD font (pass 80): its settings row, and by eye in a window
+- [ ] Mod support, last
 
 ### Goal 1: offline parity with the Xbox version
-Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; the full list is in
-`notes/parity-checklist.md`.
+Steps 1-7 above. Called met for now on 2026-12-18: nothing stood out in play, though most items were only checked by
+scripted runs. The full list is in `notes/parity-checklist.md`; reopen this if a regression turns up.
 - [ ] Offline split-screen multiplayer, up to 4 players
 
 ### Near
-- Online play through newserv (notes below). Logon, Ship Select and the lobby work against a local newserv
-  (pass 35), including two clients in one team in the Forest. The server is `[Online] Server` in `pso.ini`
+- [x] Online play through newserv (notes below). Logon, Ship Select and the lobby work against a local newserv
+  (pass 35), including two clients in one team in the Forest, and between two real
+  networks (2026-12-23). The server is `[Online] Server` in `pso.ini`
   (`PSO_SERVER` overrides it); not on the settings screen yet.
 - [x] High resolution (pass 29)
 - [x] Widescreen (pass 30)
 - [x] Renderer overhead: specialized combiner shaders, state caching, zero-copy present, FPS counter (pass 31)
-- High frame rate by interpolation: the renderer draws in-between frames and the game keeps
+- [x] High frame rate by interpolation (passes 32, 34, 53, 69, 77): the renderer draws in-between frames and the game keeps
   running at 30 fps, because changing the flip interval changes game speed (pass 9)
-- Keyboard typing (pass 36). Chat goes through an emulated USB keyboard (Enter opens it; Esc empties, then
+- [x] Keyboard typing (pass 36). Chat goes through an emulated USB keyboard (Enter opens it; Esc empties, then
   closes). The on-screen keyboards (names etc.) get the typed text from `src/text_input.c`. Verified in lobby,
-  Pioneer 2 and character name. Still to check: team name/password, Guild Card text, a windowed session. Tab is
+  Pioneer 2 and character name. Team name, password and Guild Card text: pass 81. Still to check: a windowed session. Tab is
   a second default Start key, for where Enter opens chat. Pass 38: 45 ms per key instead of ~110 ms, and a
-  "Say:" label over the chat text while typing.
-- Analog movement (pass 37), optional and off by default: the angle and strength come from the raw stick
+  "Say:" label over the chat text while typing. Passes 81 and 82: each key stays until PSO has read it;
+  accents and Japanese symbols work.
+- [x] Analog movement (pass 37), optional and off by default: the angle and strength come from the raw stick
   with a round dead zone, instead of the Xbox's 50% dead zone per axis (which snaps near up, down, left and right
   and can't walk). Settings presets Pure / Enhanced; more can be added, such as graphics only, gameplay only or
   newserv-safe.
-- Right-stick camera (pass 39), optional: Off / Hybrid / Manual, yaw only. Mouselook (MouseCamera) confirmed by the user;
+- [x] Right-stick camera (pass 39), optional: Off / Hybrid / Manual, yaw only. Mouselook (MouseCamera) confirmed by the user;
   tilt later if wanted.
-- Gamertags (decided 2026-12-15, built on branch `gamertags`): Play asks for one when there are none;
+- [x] Gamertags (decided 2026-12-15, built on branch `gamertags`): Play asks for one when there are none;
   Settings > Gamertags creates and deletes them (not in the game: PSO reads them as it runs). At most 4, as
   PSO's system file keeps 4 accounts. Each gets a random XUID (`0x0009` + 48 random bits), never changed:
   newserv keys accounts on the XUID only, and saves the gamertag once, when it makes the account. They are kept
@@ -175,7 +213,7 @@ Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; 
   the way back to the usual one. Saves move between installs because the SDK's console keys (`xbox_HDKey`,
   `xbox_SignatureKey`, ...) are all zero: every install is the same console.
   Later: importing and exporting single characters (`PSO_CHARACTER_0n`, `PSO_GUILDCARD_0n`, and its account).
-- Closing while PSO saves (2026-12-15, same branch): Alt+F4 three seconds after a GAME DATA delete ended the
+- [x] Closing while PSO saves (2026-12-15, same branch): Alt+F4 three seconds after a GAME DATA delete ended the
   process while PSO was writing the save again (it deletes the whole save, then writes it file by file); the next
   start found no `PSO_SYSTEM` and offered to delete all GAME DATA as damaged. (Later the same day a delete with
   no close left the same save without `PSO_SYSTEM`, so the Alt+F4 likely wasn't the cause; see GAME DATA below.
@@ -216,11 +254,13 @@ Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; 
   likely PSO's delete itself here, not the Alt+F4. Copy kept in `private\repro\delete-one-of-two\` (UDATA, log,
   gamertags.ini). Explained by the `*.*` bug above (the first file deleted took the whole save); fixed and
   confirmed 2026-12-15.
-- Save export, import and folder sync on every platform (planned 2026-12-22, notes below)
-- Import saves from a Memory Unit image, instead of emulating Memory Units (decided 2026-12-13)
+- [x] Save export, import (passes 78-79) and folder sync, which Android lacks (notes below)
+- [ ] Import saves from a Memory Unit image, instead of emulating Memory Units (decided 2026-12-13)
 - Test-only cheats and Sega's leftover debug tools (notes below)
-- Custom frontend: options, profile management, control rebinding, and a guided first-time setup
-  that recompiles the game from the user's own ISO (notes below)
+- [x] Custom frontend: options, gamertags, control rebinding, and a guided first-time setup that recompiles the game from
+  the user's own ISO (notes below)
+- [x] Pausing the game in our menu, offline (pass 76)
+- [x] A clean HUD font as an option (pass 80)
 
 ### Further out
 - P2P online with room codes, for easy co-op with friends. Prototype `tools/p2p-bridge/` (pass 40): the host runs a
@@ -233,7 +273,7 @@ Steps 1-7 above. Step 7's Forest run is the first milestone, not parity itself; 
   `p2p_bridge host <ROOM>`. Friend: `p2p_bridge join <ROOM> --listen 127.0.0.1:9500`, then Phorever with the default
   server. Listening on 9500 means any newserv reconnect to its address (127.0.0.1:9500) also goes through the bridge;
   on one PC that port is newserv's, hence 9600 there. The logs print the gathered candidates and the chosen route (`typ host` / `srflx` / `relay`).
-- Linux and Android (notes below)
+- [x] Linux and Android (notes below; what is left on Android is above)
 
 ### Furthest out
 - Mod support
@@ -315,7 +355,8 @@ the game's input, and pauses it offline if "Pause in this menu" is on (pass 76);
 - [x] Settings screen on the launch screen and over the game (pass 15)
 - [x] Controls screen: rebinding for the keyboard and controller (pass 16)
 - [ ] Controls for each player or controller; pass 16 lists what to add
-- [ ] Volume and live graphics changes
+- [x] Graphics changes while playing (anisotropic filtering still needs a restart)
+- [ ] Volume
 - [x] Setup app in the same style (below, and pass 21)
 
 ### Notes: guided setup
@@ -396,10 +437,9 @@ intact; a truncated zip is refused with the save untouched; and changes on two d
 copies of the test save.
 
 ### Notes: Linux and Android
-The SDK already runs on Linux, ARM64 included: a POSIX version of the Win32 calls it uses
-(`sdk/src/platform/win32_compat.*`), and SDL2 for the window, input and audio. It has no Android support.
-Our kernel-layer patch, `main.c`, `recomp_manual.c`, `xonline_shim.c` and all the generated code pass a
-syntax check with GCC on x86-64 Linux (2026-12-12). Nothing has been linked or run there.
+Both run: native Linux since pass 47 (30 fps on an RTX 3080, passes 50-61; the Steam Deck in Game Mode and Desktop Mode, passes
+73-74), Android as an app since pass 68, which sets the game up on the device from the player's disc image (pass 71). The SDK
+brought a POSIX version of the Win32 calls it uses (`sdk/src/platform/win32_compat.*`) and SDL2 for the window, input and audio.
 
 Rules to keep it that way:
 - Game fixes and `main.c` use only Windows calls that `win32_compat.h` also has, and `RECOMP_TLS` for
@@ -410,33 +450,16 @@ Rules to keep it that way:
   DXGI shared handle on Windows) from the back end to the window, with the CPU copy as fallback. A Vulkan back
   end and SDL window would provide their own handle type behind the same interface.
 - Combiner pixel shaders are generated per combiner setup as HLSL (`psh_hlsl()`, pass 31), like the vertex
-  programs; a Vulkan port needs a GLSL/SPIR-V emitter for both, with the generic uber-shader as the fallback.
+  programs; for Vulkan, glslang compiles the same HLSL to SPIR-V.
 - PSO's threads stay on one core, and our own fixes use real locks. ARM reorders memory accesses that x86
   doesn't.
 - Keep the recompiled game code separable from the runtime, so it can become its own library.
 
-Still needed:
-- A `host_posix.c` (entry point and fault handler; example in `sdk/docs/runtime/README.md`) and CMake
-  conditions around the Windows files and libraries.
-- A POSIX version of `RECOMP_PGRAPH_TRAP`, which is an empty stub off Windows. The title sequence runs without
-  it, but PSO hangs on a black screen after Start (2026-12-12): it locks a texture the GPU hasn't finished with,
-  and D3D (`sub_0039E640`) queues `NO_OPERATION` 5 and waits with no timeout for its trap handler to set an
-  event. The SDK's POSIX fault handler already emulates the AC'97 page's writes without single-stepping, so
-  PGRAPH's page could go the same way.
-- A second renderer, probably Vulkan. Ours generates HLSL and compiles it with `D3DCompile`. The SDK's
-  software rasteriser could do for a first boot.
-- ARM: the vertex worker pool in our SDK patch (`transform_span`) reads its `done` counter without a memory
-  barrier.
+Building on Linux: `setup-linux.sh` builds the native game with the system's compiler and SDL2/OpenSSL/libepoxy packages (pass
+54); `--proton` builds the Windows exe instead (pass 41), as the setup itself can't build under Proton (zig.exe vs Wine's
+missing `NtLockFile`).
 
-Android: the PC builds a game pack from the user's ISO and the app imports it. Building on the phone might
-come later. Before starting a native Linux build, try the Windows build under Proton. Status (2026-12-18):
-the setup can't build under Proton (zig.exe vs Wine's missing `NtLockFile`), so `setup-linux.sh` builds the Windows
-exe natively on Linux (pass 41, verified in WSL); playing it under Proton on a Deck is not yet confirmed. Native
-Linux, deferred then, was resumed on the Vulkan renderer (pass 47, 2026-12-19). Since pass 54 (2026-12-20)
-`setup-linux.sh` builds the native Linux game by default, with the system's compiler and SDL2/OpenSSL/libepoxy
-packages; `--proton` still builds the Windows exe.
-
-Path to Android, in order (2026-12-14). Steps 2 and 3 are most of the work:
+Path to Android, in order (2026-12-14). Steps 1-6 are done; from 4 on, other devices are left:
 0. Optional quick check: run the Windows build in Winlator (Wine, Box64 and DXVK on Android) to see whether it
    plays on a phone at all. Not the product: translating x86-64 costs a lot of CPU.
 1. Windows parity first, so bugs are found on the desktop, not on a phone.
@@ -469,19 +492,18 @@ Path to Android, in order (2026-12-14). Steps 2 and 3 are most of the work:
      lobby (WSL, software rasteriser: llvmpipe stalls after ONLINE GAME, not seen on Windows Vulkan).
    - Done (pass 50): 30 fps on Kubuntu's RTX 3080 (a real SuspendThread on POSIX); the launch and settings screens
      on Linux (SDL2 + OpenGL 3.3), with the D3D11-only settings grayed out there.
-   - Next: a real GPU and the Deck (decide there between a native swapchain
-     and other presents), then Android.
+   - Done (passes 51-53, 57-61): widescreen, high resolution and interpolation on Vulkan; the Deck.
      Windows keeps D3D11 as its proven renderer.
    - Watch: glslang 16 marks its HLSL front end deprecated (removal in a future major version). Stay on 16.x, or
      emit GLSL from the same generators, if it goes.
 4. ARM64, first as a command-line program on the RG476H (NDK, `adb`, headless with `RECOMP_VK_PROFILE=1`): is it right,
    has the device Vulkan 1.3, and is it fast enough? Pass 62 (2026-12-21): compiles and links for ARM64 Linux, with the
-   `transform_span` and push-buffer ordering done. Passes 63-66: runs on an RG476H through adb (about 30 fps with FrameRate 30, De Rol Le included; a crowded Mine 1 room not measured again). Then 16 KB host pages (more and more Android 15+
+   `transform_span` and push-buffer ordering done. Passes 63-66: runs on an RG476H through adb (about 30 fps with FrameRate 30, De Rol Le included; a crowded Mine 1 room not measured again). Left: 16 KB host pages (more and more Android 15+
    devices; the SDK already handles them for Apple ARM).
-5. Android app (planned in `android-app.md`): NDK build with SDL2's Android project; pause and resume, rebuilding the Vulkan swapchain when
+5. Android app (`android-app.md`; done in passes 68 and 70, without the swapchain and the touch overlay): NDK build with SDL2's Android project; pause and resume, rebuilding the Vulkan swapchain when
    the surface is lost; a touch overlay, with Bluetooth pads as the main input; importing through the file picker.
 6. Setup on the device: the app translates and compiles the game from the player's disc image, with no PC
-   (tried over `adb`, about 16 minutes; see `android-app.md`). Google Play doesn't allow executable code
+   (done in pass 71, about 16 minutes; see `android-app.md`). Google Play doesn't allow executable code
    from outside Play, so the app would be sideloaded or F-Droid-style, not on the Play Store.
 
 ### Notes: online via newserv
@@ -681,8 +703,8 @@ Open questions:
 - ~~Which build is it?~~ US disc `4OED`: its memory allocator addresses match newserv's table.
 - ~~Does voice chat go through newserv?~~ No: voice is peer-to-peer over VDP; only its state (`6xB4`) uses the server.
   See "Peer channels and voice chat" above.
-- Should the game catch up after a late frame? Today it slows down, as on the console (pass 32). Put off until two
-  clients can play through newserv. newserv's source shows no frame-rate check, only a ping after 30 s of silence and
+- Should the game catch up after a late frame? Today it slows down, as on the console (pass 32). It was put off until two
+  clients could play through newserv, which they now can. newserv's source shows no frame-rate check, only a ping after 30 s of silence and
   a disconnect after 60 s, but some commands give durations in frames, so a slow client falls behind the others. If
   added: shorten only the flip wait, never average more than 30 fps, win back a few frames at most, and forget the
   rest after loading or a long stall. Also find out what PSO uses its server time offset (`B1`, in frames) for.

@@ -28,6 +28,7 @@
 #include "host.h"
 #include "text_input.h"
 #include "analog_move.h"
+#include "hud_font.h"
 #include "analog_camera.h"
 
 /* Request discrete high-performance GPU on Optimus / PowerXpress laptops. */
@@ -316,7 +317,7 @@ static int typing_input(UINT m, WPARAM w, LPARAM l)
             xbox_InputKeysClear();          /* a held key stops walking */
             return 1;
         }
-        if (m == WM_CHAR && !pad_keys && usb_keyboard_type_char((unsigned)w)) {
+        if (m == WM_CHAR && !pad_keys && text_input_chat_char((unsigned)w)) {
             chat_start();
             return 1;
         }
@@ -324,7 +325,7 @@ static int typing_input(UINT m, WPARAM w, LPARAM l)
     }
 
     if (m == WM_CHAR) {
-        usb_keyboard_type_char((unsigned)w);
+        text_input_chat_char((unsigned)w);
         return 1;
     }
     if (m != WM_KEYDOWN)
@@ -570,6 +571,7 @@ static DWORD read_pad(DWORD port, XBOX_INPUT_STATE *state)
     const DWORD result = XInputGetState(port, &xi);
 
     analog_move_enable(*setting_value(SET_ANALOG_MOVE) != '0');     /* as the settings change */
+    hud_font_enable(*setting_value(SET_HUD_FONT) == 'c');
     analog_camera_mode(camera_mode());
     memset(state, 0, sizeof *state);
     state->dwPacketNumber = ++packet;
@@ -759,6 +761,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     settings_load();
     settings_export();
     analog_move_enable(*setting_value(SET_ANALOG_MOVE) != '0');     /* read_pad follows changes */
+    hud_font_enable(*setting_value(SET_HUD_FONT) == 'c');
     analog_camera_mode(camera_mode());
     pso_set_defaults();
     {

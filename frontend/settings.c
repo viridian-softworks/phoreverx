@@ -15,6 +15,10 @@
 #endif
 
 static const SettingChoice s_off_on[] = { { "0", "Off" }, { "1", "On" }, { 0 } };
+/* As the Xbox numbers them. */
+static const SettingChoice s_languages[] = {
+    { "1", "English" }, { "2", "Japanese" }, { "3", "German" }, { "4", "French" }, { "5", "Spanish" }, { 0 }
+};
 static const SettingChoice s_scales[] = {
     { "1", "640 x 480" }, { "2", "1280 x 960" }, { "3", "1920 x 1440" }, { "4", "2560 x 1920" },
     { "5", "3200 x 2400" }, { "6", "3840 x 2880" }, { "7", "4480 x 3360" }, { "8", "5120 x 3840" }, { 0 }
@@ -49,6 +53,8 @@ static const SettingChoice s_aniso[] = {
     { "1", "Off" }, { "2", "2x" }, { "4", "4x" }, { "8", "8x" }, { "16", "16x" }, { 0 }
 };
 
+static const SettingChoice s_hud_fonts[] = { { "original", "Original" }, { "clean", "Clean" }, { 0 } };
+
 /* Each preset is a choice of SET_PRESET, and a column of s_preset_values. */
 static const SettingChoice s_cameras[] = { { "off", "Off" }, { "hybrid", "Hybrid" }, { "manual", "Manual" }, { 0 } };
 
@@ -66,6 +72,7 @@ static const struct {
     { SET_INTERNAL_SCALE, { "1", "window" } },
     { SET_FRAME_RATE,     { "30", "monitor" } },
     { SET_ANISOTROPY,     { "1", "16" } },
+    { SET_HUD_FONT,       { "original", "clean" } },
     { SET_ANALOG_MOVE,    { "0", "1" } },
     { SET_ANALOG_CAMERA,  { "off", "hybrid" } },
 };
@@ -73,10 +80,12 @@ static const struct {
 
 const Setting g_settings[SETTING_COUNT] = {
     [SET_PRESET] = { "Enhancements", NULL, NULL, "custom", "Preset",
-        "Pure is exactly as on the Xbox. Enhanced turns on widescreen, a sharper picture, smooth motion "
-        "analog movement and the right stick camera. Changing one of those makes it Custom.", 0, s_presets },
+        "Pure is exactly as on the Xbox. Enhanced turns on widescreen, a sharper picture, a clean HUD font, smooth "
+        "motion, analog movement and the right stick camera. Changing one of those makes it Custom.", 0, s_presets },
     [SET_MENU_PAUSE] = { "Enhancements", "PauseInMenu", "RECOMP_MENU_PAUSE", "0", "Pause in this menu",
         "Pauses the game while this menu is open over it. Online the game always goes on.", 0, s_off_on },
+    [SET_LANGUAGE] = { "Game", "Language", "RECOMP_LANGUAGE", "1", "Language",
+        "The language PSO is in. On the Xbox it was the console's.", 1, s_languages },
     [SET_FULLSCREEN] = { "Display", "Fullscreen", "RECOMP_FULLSCREEN", "0", "Fullscreen",
         "F11 and Alt+Enter switch too.", 0, s_off_on },
     [SET_WINDOW_SCALE] = { "Display", "WindowScale", "RECOMP_WINDOW_SCALE", "2", "Window size",
@@ -95,6 +104,9 @@ const Setting g_settings[SETTING_COUNT] = {
         "Smooths 3D motion above 30 FPS by interpolating between game frames. 30 FPS is as on the Xbox.", 0, s_frame_rates },
     [SET_ANISOTROPY] = { "Graphics", "Anisotropy", "RECOMP_GPUBE_ANISO", "1", "Anisotropic filtering",
         "Keeps floors sharp into the distance. Off is as on the Xbox.", 1, s_aniso },
+    [SET_HUD_FONT] = { "Graphics", "HudFont", "RECOMP_HUD_FONT", "original", "HUD font",
+        "Letters and numbers of the HUD, names and damage. Clean draws them anew, sharp at any resolution. "
+        "Original is as on the Xbox, rough edges included.", 0, s_hud_fonts },
     [SET_KEYBOARD] = { "Input", "Keyboard", "RECOMP_KEYBOARD", "1", "Keyboard as controller 1",
         "Lets the keyboard play as controller 1.", 0, s_off_on },
     [SET_RUMBLE] = { "Input", "Rumble", "RECOMP_RUMBLE", "1", "Rumble",

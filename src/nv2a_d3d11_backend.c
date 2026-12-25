@@ -60,6 +60,7 @@
 #include <stdarg.h>
 #include "nv2a_hlsl.h"
 #include "nv2a_tex.h"
+#include "hud_font.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1454,6 +1455,7 @@ typedef struct {
     uint32_t off, w, h, pitch, color, palette, cube, levels;
     uint64_t hash;
     uint32_t checked_frame, last_use;
+    uint32_t font;              /* hud_font_scale: drawn anew at this many times its size, or 0 */
     ID3D11Texture2D *tex;
     ID3D11ShaderResourceView *srv;
 } TexE;
@@ -1643,8 +1645,9 @@ static ID3D11ShaderResourceView *tex_get(const Nv2aTexture *t)
 {
     TexE *e = NULL, *victim = &s_tex[0];
     uint32_t i, stride = 0, cube = t->cube ? 1 : 0, levels = nv2a_tex_levels(t), pitch;
-    uint32_t slot;
+    uint32_t slot, font;
     uint64_t h;
+    float fx, fy;
     int fresh;
     double t0 = 0, pt0 = prof_on() ? qpc_ms() : 0.0;
 
@@ -1699,11 +1702,13 @@ static ID3D11ShaderResourceView *tex_get(const Nv2aTexture *t)
         k.cube = cube;
         h = nv2a_tex_hash(&k, stride);
     }
+    rt_scale_xy(&fx, &fy);
+    font = hud_font_scale(t, fy);
     if (texstat_on()) {
         s_texstat_hashes++;
         s_texstat_hash_ms += texstat_now_ms() - t0;
     }
-    if (e && e->hash == h) {
+    if (e && e->hash == h && e->font == font) {
         e->checked_frame = s_frame;
         e->last_use = ++s_use;
         if (pt0) s_prof_tex_ms += qpc_ms() - pt0;
@@ -1713,8 +1718,9 @@ static ID3D11ShaderResourceView *tex_get(const Nv2aTexture *t)
     if (texstat_on())
         t0 = texstat_now_ms();
     /* Changed in guest memory. Recorded frames may still be drawing with the old
-     * one: leave it to them and make a new one in its place. */
-    if (e && guest_frame_get_interp()) {
+     * one: leave it to them and make a new one in its place. So too when its
+     * size changes. */
+    if (e && (guest_frame_get_interp() || e->font != font)) {
         victim = e;
         e = NULL;
     }
@@ -1727,8 +1733,8 @@ static ID3D11ShaderResourceView *tex_get(const Nv2aTexture *t)
         if (e->tex) ID3D11Texture2D_Release(e->tex);
         memset(e, 0, sizeof *e);
         memset(&td, 0, sizeof td);
-        td.Width = t->width;
-        td.Height = t->height;
+        td.Width = t->width * (font ? font : 1);
+        td.Height = t->height * (font ? font : 1);
         td.MipLevels = levels;
         td.ArraySize = cube ? 6 : 1;
         td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -1757,12 +1763,21 @@ static ID3D11ShaderResourceView *tex_get(const Nv2aTexture *t)
         e->off = t->offset; e->w = t->width; e->h = t->height;
         e->pitch = pitch; e->color = t->color;
         e->palette = t->palette; e->cube = cube; e->levels = levels;
+        e->font = font;
         if (evicted)
             tex_ht_rebuild();
         else
             tex_ht_insert((uint32_t)(e - s_tex));
     }
-    {
+    if (font) {
+        const uint32_t *px = hud_font_draw(t, font);
+        if (!px) {
+            if (pt0) s_prof_tex_ms += qpc_ms() - pt0;
+            return NULL;
+        }
+        ID3D11DeviceContext_UpdateSubresource(s_ctx, (ID3D11Resource *)e->tex, 0, NULL, px,
+                                              t->width * font * 4, 0);
+    } else {
         /* Each face, then each level after the one before it; subresource
          * level + face * levels (D3D11CalcSubresource). */
         uint32_t f, l;

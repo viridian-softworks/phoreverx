@@ -2655,3 +2655,94 @@ On the RG476H (2026-12-23, separate save folder): one test save went Windows > L
 unchanged, no false warnings, and its characters load in the game there. Refused: a truncated zip, a 1.9 GB file. Cancelling, and the older-save warning, work.
 The device was called "localhost" (every Android's host name): now its model name.
 **Not tested:** Windows' pickers, a real controller on these screens.
+
+## Pass 80: a clean HUD font (2026-12-24)
+
+*Cause:* the HUD, names and damage numbers use page 0 of `Texture<language>.xvm` (256x256, 16x16 cells, the same in all five
+languages). Its 12 pixel letters have ragged edges and stray pixels, which a television blurred. Not a renderer fault.
+*Fix:* `[Graphics] HudFont` = `original` (default) or `clean` (`RECOMP_HUD_FONT`; the Enhanced preset turns it on). `src/hud_font.c`
+knows the page by its hash and both renderers upload a new sheet in its place, drawn at the internal resolution (1-8x) from
+Roboto Mono Bold's outlines. The game draws each letter as a quad with [0,1] coordinates, so its code and the layout are unchanged.
+
+Not changed: the menu and dialog font (`S18all04.fon`, already clean), and words drawn as pictures on other pages (the main menu's, "Meseta").
+
+**Verified** headless, muted, on testsave copies, on Windows:
+- A test program at 1, 3, 5 and 8x: the page is recognised; not when off, nor when altered.
+- D3D11 at 4x: HUD, name, palette count, and a damage number in Forest 1. Vulkan: the HUD (640x480 pictures only).
+- Both renderers: switched off and on while playing, HUD and in the menu, then 100 times quickly; the original page comes back as it was.
+  This set `hud_font.c`'s switch directly, as headless runs don't call `read_pad`, which passes the setting on.
+
+**Not tested:** the row in the settings screen, changing it or the resolution there while playing, a visible window, widescreen, split screen,
+damage numbers with Vulkan, other languages in the game, Linux and Android (neither compiled).
+
+## Pass 81: chat keeps every letter and symbol; a 30-minute session (2026-12-25)
+
+### Fixes
+
+1. **Letters lost in chat**, doubled ones most ("balon" for "balloon"). *Cause:* ours, not PSO's or the network's. The emulated USB keyboard
+   (`sdk/src/usb/usb_keyboard.c`) held each key 45 ms, with 40 ms between two equal ones, while PSO reads the keyboard once a frame (33 ms or
+   more): a key or gap that fell between two reads was never seen. *Fix:* the chat window's wrapper (`src/text_input.c`) reports the keys PSO
+   has just read (`usb_keyboard_seen`), and a key now stays until PSO has read it. After 3 frames with no change it goes on anyway.
+   *Correction (pass 82): under load this still lost about 6 keys in 900; fixed there.*
+2. **Most symbols came out as others** (`"` as `*`, `&` as `'`, `:` as `+`). *Cause:* PSO has key tables for Japanese, US, French, German and
+   Spanish keyboards, chosen by the byte at `0x634441` (0 to 4 in that order), and it stays 0, Japanese. *Fix:* outside Japanese it is set to 1,
+   US, whose keys our keyboard sends whatever the player's own is. `\`, `|` and `~` still can't be typed: PSO's US keys have no code for them (pass 82 does).
+
+**Verified** headless, muted, against a local newserv, comparing the lines it received with those typed, at about 60 ms a letter:
+- The same 28 lines (741 letters): 6 exact before, all 28 after. 12 of 12 with the game slowed to about 22 fps.
+- 7 lines of capitals, symbols and repeats: all exact with both fixes. 6 more inside a team: all exact.
+- The on-screen keyboards: a team name (14 letters, the rest is dropped), a password and a Guild Card comment came out as typed; the comment
+  was still there offline after quitting.
+
+### A 30-minute session through the room-code bridge
+
+`Nort` directly and `Claude` through the bridge, on one PC, in one team for 32 minutes (build of pass 80): Forest, Caves, Mines and Ruins 1 to 3,
+the Dragon, and the De Rol Le and Vol Opt arenas, by warp cheat with raised levels.
+- No dropped link, crash or failed ICALL.
+- Enemy HP was compared after each area and agreed on both clients. The Dragon's differed only while a hit was crossing (within a sample or
+  two), and it died on both at the same place.
+- Once, back in Pioneer 2, the dead Dragon's leftover object read 3 HP on one client and 0 on the other. Harmless as far as seen; not looked into.
+- Both quit with Quit Game; both saves then loaded offline at the right level (`Nort`'s EXP and Meseta compared too, `Claude`'s not).
+
+**Not tested:** two real networks again, typing by hand in a window, languages other than English, De Rol Le and Vol Opt fought to the end,
+Linux and Android (not compiled).
+
+## Pass 82: the other languages (2026-12-25)
+
+The US disc holds Japanese, English, German, French and Spanish. PSO takes the language from the console's settings (`XC_LANGUAGE`), where the
+SDK always answered English. It now answers `RECOMP_LANGUAGE` (1 English, 2 Japanese, 3 German, 4 French, 5 Spanish; `kernel_xbox.c`), which the
+new setting `[Game] Language` sets (Settings > Game > Language, English by default). PSO reads it as it starts, so a change in the game waits for
+the next start. The settings screen's rows are a little closer together: with one more, its buttons ran off the bottom.
+
+### Fixes
+
+1. **Keys still lost in chat under load** (about 6 in 900 with four clients; pass 81 said none). *Cause:* `keys_seen` watched the keyboard
+   driver's list (`0x58A6C0`), not the copy the chat window works from; the two probably differ in some frames (not traced). It also let a key
+   go after 3 frames. *Fix:* it reads the chat window's own key bits (`0x6344D0`, Shift apart), and `usb_keyboard.c` goes on once those show
+   what the report holds, or after 10 frames for a key PSO doesn't know.
+2. **Accented letters were dropped** in chat and on the on-screen keyboards. *Cause:* only ASCII was let through, and our US keys have none.
+   *Fix:* the letters and signs of Windows-1252 from 0xA1 up, and `\ | ~`, go straight into the chat text in their turn among the keys
+   (`usb_keyboard_queue_char`, `sub_00267AC0`).
+3. **`^`, `~` and other accents typed alone vanished** in German, French and Spanish. *Cause:* PSO's dead keys wait for a letter (chat window
+   `+0x70`), but the host's keyboard has already combined them. *Fix:* set to 3, off, outside Japanese.
+4. **Japanese: most symbols came out as others.** *Cause:* the game keeps its Japanese layout, which kana input needs, while we sent US
+   positions. *Fix:* a table of the Japanese positions; `\ | _` go straight into the text.
+
+**Verified** headless, muted, on testsave copies (`Nort`), against a local newserv, comparing the lines it received with those typed:
+- 182 stress lines of 14 symbols on 4 and then 5 clients at once, no key lost. (The first 112 ran before a correction to which codes count as
+  modifiers, which had doubled spaces; the last 70 after it.)
+- 60 lines (1,474 characters) in the five languages at once: 59 exact. The other was `]` in Japanese, a wrong position in the table; corrected,
+  then 3 of 3 lines with brackets exact.
+- Kana from romaji with `\ | _` among them; team names with accents on the German, French and Spanish on-screen keyboards.
+- By picture in all five: start menus, main menu, item pack, a conversation on Pioneer 2, Forest 1. The lobby's in the four new ones. No crash
+  or failed ICALL.
+- `text_input.c`, `hud_font.c`, `settings.c`, `usb_keyboard.c` and `kernel_xbox.c` pass gcc's syntax check on Linux.
+
+- The setting: PSO started with each value in `pso.ini`, a wrong one ("german") and none, and its own language (`0x6344F8`) was right each time,
+  English for the last two. On the settings screen, drawn unseen by a test program, the row steps with the keys and saves to `pso.ini`; the
+  buttons and the help line fit at 1280 x 960.
+
+**Known limits:** `œ` and others outside 0xA1-0xFF are dropped.
+
+**Not tested:** the Language row over a running game, typing in a visible window, quests, shops, damage numbers and the clean HUD font in play in other languages (the font's page is
+the same in all five), Japanese typing into the on-screen keyboard beyond ASCII, Linux and Android builds.

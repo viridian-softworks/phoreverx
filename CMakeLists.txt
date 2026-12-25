@@ -70,6 +70,7 @@ set(GAME_SOURCES
     src/xnet_shim.c
     src/nv2a_hlsl.c          # HLSL generators, shared by both renderers
     src/nv2a_tex.c           # texture sizes, hashes and decoding, shared likewise
+    src/hud_font.c           # the clean HUD font (pso.ini HudFont)
     src/nv2a_vk_backend.c    # Vulkan renderer (RECOMP_GPU=vk)
     # Add game-specific sources here, e.g.:
     # src/asset_loader.c

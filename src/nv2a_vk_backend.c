@@ -86,6 +86,7 @@ static void vk_lock_game(void)
 #include "nv2a_backend.h"
 #include "nv2a_hlsl.h"
 #include "nv2a_tex.h"
+#include "hud_font.h"
 #include "d3d8_swizzle.h"
 #include "guest_frame.h"
 
@@ -160,6 +161,7 @@ typedef struct {
     uint32_t off, w, h, pitch, color, palette, cube, levels;
     uint64_t hash, last_use;
     uint32_t checked_frame;
+    uint32_t font;              /* hud_font_scale: drawn anew at this many times its size, or 0 */
     Img im;
 } Tex;
 
@@ -1689,10 +1691,10 @@ static int tex_upload_body(Tex *e, const Nv2aTexture *t, uint32_t stride)
 {
     VkBufferImageCopy c[6 * 13];
     VkDeviceSize total = 0;
-    uint32_t f, l, n = 0, faces = e->cube ? 6u : 1u;
+    uint32_t f, l, n = 0, faces = e->cube ? 6u : 1u, big = e->font ? e->font : 1;
 
     for (l = 0; l < e->levels; l++)
-        total += (VkDeviceSize)nv2a_tex_mip_dim(t->width, l) * nv2a_tex_mip_dim(t->height, l) * 4 + 16;
+        total += (VkDeviceSize)nv2a_tex_mip_dim(t->width, l) * nv2a_tex_mip_dim(t->height, l) * big * big * 4 + 16;
     if (!ring_reserve(total * faces, 0))
         return 0;
     end_rendering();
@@ -1705,17 +1707,17 @@ static int tex_upload_body(Tex *e, const Nv2aTexture *t, uint32_t stride)
             const uint32_t *px;
             lv.width = nv2a_tex_mip_dim(t->width, l);
             lv.height = nv2a_tex_mip_dim(t->height, l);
-            px = nv2a_tex_decode(&lv);
+            px = e->font ? hud_font_draw(&lv, big) : nv2a_tex_decode(&lv);
             if (!px)
                 return 0;
             memset(&c[n], 0, sizeof c[n]);
-            c[n].bufferOffset = ring_put(px, (VkDeviceSize)lv.width * lv.height * 4, 16);
+            c[n].bufferOffset = ring_put(px, (VkDeviceSize)lv.width * big * lv.height * big * 4, 16);
             c[n].imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
             c[n].imageSubresource.mipLevel = l;
             c[n].imageSubresource.baseArrayLayer = f;
             c[n].imageSubresource.layerCount = 1;
-            c[n].imageExtent.width = lv.width;
-            c[n].imageExtent.height = lv.height;
+            c[n].imageExtent.width = lv.width * big;
+            c[n].imageExtent.height = lv.height * big;
             c[n].imageExtent.depth = 1;
             n++;
             lv.offset += nv2a_tex_level_bytes(t->color, lv.width, lv.height);
@@ -1750,8 +1752,9 @@ static int surf_reads_as(const Surf *r, const Nv2aTexture *t)
 static VkImageView tex_get_body(const Nv2aTexture *t, int *cube_out)
 {
     Tex *e = NULL, *victim = NULL;
-    uint32_t i, stride = 0, cube = t->cube ? 1 : 0, levels, pitch, slot, faces, bytes;
+    uint32_t i, stride = 0, cube = t->cube ? 1 : 0, levels, pitch, slot, faces, bytes, font, big;
     uint64_t h;
+    float fx, fy;
 
     *cube_out = 0;
     if (!t->width || !t->height || t->width > 4096 || t->height > 4096)
@@ -1818,7 +1821,10 @@ static VkImageView tex_get_body(const Nv2aTexture *t, int *cube_out)
         k.cube = cube;
         h = nv2a_tex_hash(&k, stride);
     }
-    if (e && e->hash == h) {
+    scale_xy(&fx, &fy);
+    font = hud_font_scale(t, fy);
+    big = font ? font : 1;
+    if (e && e->hash == h && e->font == font) {
         e->checked_frame = s_frame;
         e->last_use = ++s_use;
         *cube_out = (int)cube;
@@ -1839,7 +1845,7 @@ static VkImageView tex_get_body(const Nv2aTexture *t, int *cube_out)
         evicted = e->im.image != NULL;
         late_retire(&e->im);
         memset(e, 0, sizeof *e);
-        if (!img_create(&e->im, VK_FORMAT_B8G8R8A8_UNORM, t->width, t->height, levels, faces,
+        if (!img_create(&e->im, VK_FORMAT_B8G8R8A8_UNORM, t->width * big, t->height * big, levels, faces,
                         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                         VK_IMAGE_ASPECT_COLOR_BIT)) {
             img_destroy(&e->im);
@@ -1859,11 +1865,11 @@ static VkImageView tex_get_body(const Nv2aTexture *t, int *cube_out)
             s_tex_ht[slot] = (uint16_t)(e - s_tex + 1);
         }
     }
-    else if (guest_frame_get_interp()) {
+    else if (guest_frame_get_interp() || e->font != font) {
         /* Changed in guest memory. Recorded frames may still draw with the old
          * one: leave it to them and upload into a new one (as D3D11). */
         late_retire(&e->im);
-        if (!img_create(&e->im, VK_FORMAT_B8G8R8A8_UNORM, e->w, e->h, levels, faces,
+        if (!img_create(&e->im, VK_FORMAT_B8G8R8A8_UNORM, e->w * big, e->h * big, levels, faces,
                         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                         VK_IMAGE_ASPECT_COLOR_BIT)) {
             img_destroy(&e->im);
@@ -1871,6 +1877,7 @@ static VkImageView tex_get_body(const Nv2aTexture *t, int *cube_out)
             return VK_NULL_HANDLE;
         }
     }
+    e->font = font;
     if (!tex_upload(e, t, stride)) {
         e->hash = 0;
         return VK_NULL_HANDLE;

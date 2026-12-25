@@ -10,6 +10,7 @@
 
 #include "platform/xbox_winnt.h"     /* SRWLOCK: windows.h, or the SDK's */
 #include "platform/win32_compat.h"  /* POSIX version of it */
+#include "usb/usb_keyboard.h"
 #include "gen/recomp_types.h"
 
 #include <string.h>
@@ -29,10 +30,13 @@ extern void sub_00267DB0(void);     /* text: cursor right */
 extern void sub_00267DF0(void);     /* text: cursor left */
 
 #define LANGUAGE        0x006344F8u /* 0: Japanese */
+#define KEYBOARD_LAYOUT 0x00634441u /* 0 Japanese, 1 US, 2 French, 3 German, 4 Spanish */
+#define KEYS_DOWN       0x006344D0u /* a bit for each of 128 keys, as the chat window has them this frame */
 
 /* TWindowKeyBoardHard */
 #define HARD_FLAGS      0x60        /* 0x100 hidden, 0x200 chat not allowed */
 #define HARD_SHOWN_FOR  0x68
+#define HARD_DEAD_KEYS  0x70        /* 0 to 2: an accent waits for its letter, 3: it doesn't */
 #define HARD_TEXT       0x74
 /* TWindowKeyBoardSoft */
 #define SOFT_STATE      0x2C        /* 1 open, 4 closing */
@@ -46,7 +50,7 @@ extern void sub_00267DF0(void);     /* text: cursor left */
 /* A window that hasn't been updated for this long is gone. */
 #define SEEN_MS 250u
 
-static volatile LONG s_chat_seen, s_chat_open, s_soft_seen, s_open_chat, s_chat_typing;
+static volatile LONG s_japanese, s_chat_seen, s_chat_open, s_soft_seen, s_open_chat, s_chat_typing;
 
 /* The on-screen keyboard's queue: a character, or 0x100 + a TextKey. */
 #define QUEUE 256
@@ -88,9 +92,47 @@ static void push(uint16_t item)
     ReleaseSRWLockExclusive(&s_lock);
 }
 
+/* The accented letters and signs of Windows-1252, as PSO's Western text has them. */
+static int is_western(unsigned ch)
+{
+    return ch > 0xA0 && ch <= 0xFF;
+}
+
+/* Our USB keyboard has a US keyboard's keys, and PSO reads them as such outside
+ * Japanese. What those don't make goes straight into the text, in its turn. The
+ * Japanese game keeps its own layout, as its kana input needs it. */
+int text_input_chat_char(unsigned ch)
+{
+    static const char keys[] = "!\"#$%&'()-=^~@`[{;+:*]}";
+    static const struct { uint8_t usage, shift; } japanese[] = {
+        { 0x1E, 1 }, { 0x1F, 1 }, { 0x20, 1 }, { 0x21, 1 }, { 0x22, 1 }, { 0x23, 1 },
+        { 0x24, 1 }, { 0x25, 1 }, { 0x26, 1 }, { 0x2D, 0 }, { 0x2D, 1 }, { 0x2E, 0 },
+        { 0x2E, 1 }, { 0x2F, 0 }, { 0x35, 0 }, { 0x30, 0 }, { 0x30, 1 }, { 0x33, 0 },
+        { 0x33, 1 }, { 0x34, 0 }, { 0x34, 1 }, { 0x32, 0 }, { 0x32, 1 },
+    };
+    const char *p;
+
+    if (InterlockedCompareExchange(&s_japanese, 0, 0)) {
+        if (ch == '\\' || ch == '|' || ch == '_') {     /* keys only a Japanese keyboard has */
+            usb_keyboard_queue_char((uint8_t)ch);
+            return 1;
+        }
+        if (ch && ch < 0x80 && (p = strchr(keys, (int)ch)) != NULL) {
+            usb_keyboard_tap(japanese[p - keys].usage, japanese[p - keys].shift ? USB_KB_LSHIFT : 0);
+            return 1;
+        }
+        return usb_keyboard_type_char(ch);
+    }
+    if (is_western(ch) || ch == '\\' || ch == '|' || ch == '~') {
+        usb_keyboard_queue_char((uint8_t)ch);
+        return 1;
+    }
+    return usb_keyboard_type_char(ch);
+}
+
 void text_input_soft_char(unsigned ch)
 {
-    if (ch >= 0x20 && ch < 0x7F)
+    if ((ch >= 0x20 && ch < 0x7F) || is_western(ch))
         push((uint16_t)ch);
 }
 
@@ -120,15 +162,38 @@ static uint32_t call_regs(void (*fn)(void), uint32_t eax, uint32_t ecx, uint32_t
     return result;
 }
 
+/* The chat window has taken this frame's keys: the USB keyboard may go on. */
+static void keys_seen(void)
+{
+    static const uint32_t modifiers = 0x00F00000u;      /* keys 0x54 to 0x57 */
+    const uint32_t shift = MEM32(KEYS_DOWN + 8) & 0x00300000u;
+    unsigned key, down = 0;
+
+    for (key = 0; key < 128 && !down; key++) {
+        const uint32_t bits = MEM32(KEYS_DOWN + key / 32 * 4) & (key / 32 == 2 ? ~modifiers : ~0u);
+        if (bits >> (key % 32) & 1)
+            down = key;
+    }
+    usb_keyboard_seen((uint8_t)down, shift != 0);
+}
+
 /* The chat window opens itself when a letter is typed into it; Enter opens it
  * here the same way, with nothing typed yet. Until it has first been closed it
  * isn't marked hidden, though nothing shows. */
 static void hard_update(void)
 {
     const uint32_t win = g_ecx, text = MEM32(win + HARD_TEXT);
+    const uint8_t ch = usb_keyboard_take_char();
 
+    InterlockedExchange(&s_japanese, !MEM32(LANGUAGE));
+    /* PSO leaves the layout Japanese, so that most symbols come out as others.
+     * Ours has a US keyboard's keys, whatever the host's (usb_keyboard.c). */
+    if (MEM32(LANGUAGE)) {
+        MEM8(KEYBOARD_LAYOUT) = 1;
+        MEM32(win + HARD_DEAD_KEYS) = 3;        /* the host's keyboard has put them together */
+    }
     if (text && !(MEM32(win + HARD_FLAGS) & 0x200) && !(MEM8(text + TEXT_FLAGS) & 1)) {
-        if (InterlockedExchange(&s_open_chat, 0)) {
+        if (InterlockedExchange(&s_open_chat, 0) || ch) {
             if (!MEM32(LANGUAGE))
                 MEM32(win + HARD_SHOWN_FOR) = 0x3C;
             MEM32(win + HARD_FLAGS) &= ~0x100u;
@@ -137,11 +202,17 @@ static void hard_update(void)
                 call_regs(sub_002676B0, g_eax, g_ecx, text);
         }
         sub_00268230();
+        if (ch) {
+            MEM8(text + TEXT_INSERT) = 1;       /* as a key's */
+            call_regs(sub_00267AC0, ch, g_ecx, text);
+        }
+        keys_seen();
         InterlockedExchange(&s_chat_open, !(MEM32(win + HARD_FLAGS) & 0x100));
         InterlockedExchange(&s_chat_seen, (LONG)GetTickCount());
         return;
     }
     sub_00268230();
+    keys_seen();
 }
 
 static void soft_type(uint32_t win, uint32_t text, uint16_t item)

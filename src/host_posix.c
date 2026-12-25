@@ -32,6 +32,7 @@
 
 #include "analog_camera.h"
 #include "analog_move.h"
+#include "hud_font.h"
 #include "controls.h"
 #include "guest_frame.h"
 #include "host.h"
@@ -182,6 +183,7 @@ static DWORD read_pad(DWORD port, XBOX_INPUT_STATE *state)
     const DWORD result = xbox_InputGetPadState(port, &pad);
 
     analog_move_enable(*setting_value(SET_ANALOG_MOVE) != '0');     /* as the settings change */
+    hud_font_enable(*setting_value(SET_HUD_FONT) == 'c');
     analog_camera_mode(camera_mode());
     memset(state, 0, sizeof *state);
     state->dwPacketNumber = ++packet;
@@ -390,6 +392,7 @@ int main(int argc, char **argv)
     settings_load();
     settings_export();
     analog_move_enable(*setting_value(SET_ANALOG_MOVE) != '0');
+    hud_font_enable(*setting_value(SET_HUD_FONT) == 'c');
     analog_camera_mode(camera_mode());
     pso_set_defaults();
     {
