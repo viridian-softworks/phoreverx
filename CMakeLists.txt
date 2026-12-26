@@ -59,6 +59,17 @@ add_subdirectory(${XBOXRECOMP_DIR} ${CMAKE_BINARY_DIR}/xboxrecomp)
 # is silently left out of the build and shows up as unresolved externals.
 file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "src/recomp/gen/*.c")
 
+# MSVC 14.52's optimizer never finishes one function (0x003202CE, in the C
+# library's number printing). Its file goes without that one pass.
+if(MSVC)
+    foreach(f ${RECOMP_GEN_SOURCES})
+        file(STRINGS ${f} hit REGEX "^loc_003202CE:" LIMIT_COUNT 1)
+        if(hit)
+            set_source_files_properties(${f} PROPERTIES COMPILE_OPTIONS "/d2SSAOptimizer-")
+        endif()
+    endforeach()
+endif()
+
 # Core game sources
 set(GAME_SOURCES
     src/main.c

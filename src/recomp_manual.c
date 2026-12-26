@@ -175,6 +175,81 @@ static void cri_wait_frame(void)
     }
 }
 
+/* ── DirectSound's lock ────────────────────────────────────── */
+
+/*
+ * DirectSound's voice lists have three users: game threads, which raise to
+ * DISPATCH_LEVEL first (its lock object's constructor, 0x003B1AA0; the
+ * destructor, 0x003B1AD3, lowers), its deferred routine (0x003B236E) and its
+ * interrupt (0x003B1E7F). On the console's one CPU no two of them overlap. Here
+ * they run on the game's, the timer's and the APU's threads: the interrupt could
+ * append a voice to the deferred list while the routine took one off, which left
+ * a wild pointer in the list and crashed 0x003B1D7C.
+ *
+ * One real lock covers all three. It is taken after the raise and released
+ * before the lowering, so with RECOMP_DISPATCH_GATE=1 the order is always gate,
+ * lock. The interrupt waits only DSOUND_ISR_WAIT_NS: the holder may itself be
+ * waiting for the APU's thread, and then it isn't touching the lists.
+ */
+extern void sub_003B1AA0_gen(void);
+extern void sub_003B1AD3_gen(void);
+extern void sub_003B1E7F_gen(void);
+extern void sub_003B236E_gen(void);
+
+#define DSOUND_ISR_WAIT_NS 2000000ull
+static SRWLOCK s_dsound_lock = SRWLOCK_INIT;
+static RECOMP_TLS int t_dsound_depth;
+
+static void dsound_acquire(void)
+{
+    if (t_dsound_depth++ == 0)
+        AcquireSRWLockExclusive(&s_dsound_lock);
+}
+
+static void dsound_release(void)
+{
+    if (t_dsound_depth > 0 && --t_dsound_depth == 0)
+        ReleaseSRWLockExclusive(&s_dsound_lock);
+}
+
+/* The object (ecx): +0 the level before, +4 whether this one raised it. */
+void sub_003B1AA0(void)
+{
+    uint32_t lock = g_ecx;
+
+    sub_003B1AA0_gen();
+    if (MEM32(lock + 4))
+        dsound_acquire();
+}
+
+void sub_003B1AD3(void)
+{
+    if (MEM32(g_ecx + 4))
+        dsound_release();
+    sub_003B1AD3_gen();
+}
+
+void sub_003B236E(void)
+{
+    dsound_acquire();
+    sub_003B236E_gen();
+    dsound_release();
+}
+
+void sub_003B1E7F(void)
+{
+    uint64_t start = xbox_HostNowNs();
+    int taken = 0;
+
+    while (t_dsound_depth == 0 && !taken && xbox_HostNowNs() - start < DSOUND_ISR_WAIT_NS)
+        if (!(taken = TryAcquireSRWLockExclusive(&s_dsound_lock)))
+            YieldProcessor();
+    t_dsound_depth += taken;
+    sub_003B1E7F_gen();
+    if (taken)
+        dsound_release();
+}
+
 /*
  * The functions below are called directly, so the lookup cannot catch them. The
  * recompiler is pointed at this file instead (--exclude-manual): it emits each

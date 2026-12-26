@@ -145,17 +145,19 @@ Next is room-code co-op; the order of the rest isn't settled.
 - [ ] The rest of the two-network checklist (pass 75): the Dragon, 30 minutes in one session, cutting the link mid-game, both
       saves loading offline afterwards. All of it passed on one PC (passes 75 and 81); two real networks are left
 - [ ] More networks: how often does a direct link fail, and is a TURN relay needed?
-- [ ] The room-code bridge inside the game instead of a separate program (a design decision: ask first)
+- [ ] The room-code bridge inside the game instead of a separate program (a design decision: ask first;
+      options in `notes/bridge-options.md`)
 - [x] A letter lost in chat ("ou" for "you", 2026-12-23): fixed, and most symbols too (pass 81)
 - [x] Typing a team name, a password and Guild Card text (pass 81)
 - [ ] Typing the server on the settings screen
 - [ ] newserv's client patches (command `B2`) would fail; voice chat isn't started (both in the newserv notes)
 
 **Offline parity** (`notes/parity-checklist.md` has the full list)
-- [ ] Seen once each: the freeze on changing GAME DATA, the crash in DirectSound's deferred routine
+- [ ] The freeze on changing GAME DATA, seen once (145 scripted changes didn't bring it back)
+- [x] The crash in DirectSound's deferred routine, and a freeze when the PC is too busy (pass 83)
 - [ ] Music hitches in the Forest: likely fixed (pass 24), to confirm by ear
-- [ ] Split-screen with Battle and Challenge, 22 of the 25 quests, the Cave, Mine, Ruins and most Episode II floors played through,
-      Ultimate, quests and shops in the other languages (menus, chat and talking: pass 82), sound compared with xemu
+- [ ] Finishing 12 of the 25 quests (4, 7-9, 15-17, 19-21, 23, 24), Battle rules 2-6, Challenge Stages 2-9, Ultimate's bosses and endings,
+      four players' speed on Pioneer 2 (about 19 fps), quests and shops in the other languages (menus, chat and talking: pass 82), sound compared with xemu
 
 **Android** (`notes/android-app.md`)
 - [ ] The sync folder: lasting access to a folder the player picks

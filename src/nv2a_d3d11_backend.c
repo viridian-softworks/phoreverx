@@ -1460,8 +1460,11 @@ typedef struct {
     ID3D11ShaderResourceView *srv;
 } TexE;
 
-#define MAX_TEX 512
-#define TEX_HT_SIZE 1024
+/* More than one frame uses: past that, evicting the oldest throws out each texture
+ * just before it is needed, and all of them are decoded again every frame. Two
+ * players on Pioneer 2 with the main menu open need over 512 (10 fps). */
+#define MAX_TEX 2048
+#define TEX_HT_SIZE 4096
 static TexE s_tex[MAX_TEX];
 static uint16_t s_tex_ht[TEX_HT_SIZE];
 

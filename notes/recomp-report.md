@@ -585,7 +585,7 @@ in a menu.
 (DirectSound's deferred routine walking its voice lists), in the city. Not seen again in over an hour of city runs. Likely
 cause, not proven: without `RECOMP_DISPATCH_GATE=1` that routine can run while a game thread is inside DirectSound's
 raised-IRQL section. Two 6-minute city runs with the switch on were fine. It stays off for now: the SDK warns that it changes
-scheduling, and nothing yet shows that it helps.
+scheduling, and nothing yet shows that it helps. *Fixed in pass 83: the switch doesn't help, a real lock does.*
 
 **Left over.** The game's main thread still keeps most of a core busy, partly in D3D's own wait loop (`0x0039E4E4`).
 
@@ -670,7 +670,7 @@ learn at the class's highest level, one weapon of each of the 12 basic types and
 `RECOMP_SAVE_DIR` set to that folder. The first GAME DATA is the real one's copy: leave its characters alone.
 
 ### Open: freeze, then quit to the dashboard, on changing GAME DATA
-Seen once, about 36 minutes into a session of making test characters, on the second change of GAME DATA: the picture froze
+Not seen again in 145 scripted changes of GAME DATA (2026-12-26, pass 83). Seen once, about 36 minutes into a session of making test characters, on the second change of GAME DATA: the picture froze
 when the character list opened, and 30 seconds later the game quit (`HalReturnToFirmware`, routine 2). The log is kept in
 `private/parity/phor/e-freeze-cri-shutdown.txt`.
 - The main thread was shutting down CRI's file system (`0x0034BB50`, then `0x0034E650`): it asks the worker thread's exit code
@@ -2746,3 +2746,58 @@ the next start. The settings screen's rows are a little closer together: with on
 
 **Not tested:** the Language row over a running game, typing in a visible window, quests, shops, damage numbers and the clean HUD font in play in other languages (the font's page is
 the same in all five), Japanese typing into the on-screen keyboard beyond ASCII, Linux and Android builds.
+
+## Pass 83: rare freezes and crashes, a slow menu in split-screen; quests and floors played by script (2026-12-26)
+
+### Fixes
+
+1. **The game froze for good when the PC was too busy.** Seen in Ultimate Cave 3, in quests 5 (at the reward), 7 and 9, and in two runs that
+   changed floors in a loop. *Cause:* the SDK gave up on a graphics software-method trap after 100 ms (`[GPU] trap not serviced in 100 ms;
+   cleared`). If that trap was D3D's own wait for the GPU (trap value 5, sent by `sub_0039E640`), D3D waited for it without end (`0x39E760`).
+   *Fix:* the SDK now waits up to 5 s, sleeping after the first 100 ms, and stops at once when the game ends (`xbox_Nv2aPgraphWaitAck`).
+2. **Crash in DirectSound's deferred routine** (`sub_003B1D7C`, open since pass 20). Caught twice, both on the build without this fix, in
+   quests 4 and 13, with the same addresses. *Cause:* DirectSound's voice lists have three users: game threads (which raise the IRQL), its
+   deferred routine (`0x3B236E`) and its interrupt (`0x3B1E7F`). The console's one CPU never runs two at once; here they are on three host
+   threads. The interrupt could append a voice (`0x3B3155`) while the routine took one off, and leave a wild pointer in the list.
+   *Fix:* one real lock around all three (`sub_003B1AA0`, `sub_003B1AD3`, `sub_003B236E` and `sub_003B1E7F` in `recomp_manual.c`). The
+   interrupt waits for it 2 ms at most, since its holder may be waiting for the interrupt's own thread.
+   `TryAcquireSRWLockExclusive` is new in the SDK's Linux layer. **Needs a recompile** (`tools.recomp`): the four are now wrappers.
+   `RECOMP_DISPATCH_GATE=1`, once thought the likely fix, isn't one: with it on, the routine still overlapped raised threads.
+3. **Split-screen: opening the main menu on Pioneer 2 dropped the game to 10 fps** (two players; 5 with four). *Cause:* the D3D11 renderer kept
+   512 textures. Two views and the menu need a few more, and throwing out the oldest then loses each one just before it is needed: about 250
+   were decoded again every frame (60 ms). *Fix:* 2,048 (`MAX_TEX`). The Vulkan renderer already kept 1,024. `RECOMP_GPUBE_TEXSTATS=1` shows it.
+4. **The MSVC build never finished** after Visual Studio's update of 2026-12-25 (toolset 14.52.37025). *Cause:* its optimiser hangs on
+   `sub_003202CE`. *Fix:* `CMakeLists.txt` gives that one file `/d2SSAOptimizer-`. The Zig build players use isn't affected.
+
+### Verified (headless, muted, on copies of the test saves)
+- Trap: losing trap 5 on purpose froze the game at once, 2 of 2; the same build losing none, or only other traps, kept running. Under a
+  deliberate overload, 5 of 6 old builds gave up on traps, none of 6 fixed ones did. No old build froze in that round.
+- Sound: with the interrupt's append held open for 5 ms, the list changed under it in 2 of 2 runs without the lock, and DirectSound stopped
+  retiring voices after about 75; in 2 of 2 with it the list never changed, and they went on past 150. That shows the race, not the
+  crash itself: neither of those runs crashed.
+- Three loops of changing floors for 40 minutes on the build with both fixes: 1,289 changes, no crash. Quest 13 finished on it, past the
+  place of the old build's crash.
+- Menu, frame rate shut / open / shut: two players 30.0 / 9.7 / 30.0 before, 30.0 / 30.0 / 30.0 after; four players 17.5 / 5.1 / 19.3 before,
+  18.2 / 19.8 / 19.5 after (with other games running); one player 30 throughout.
+- Windows, Linux and Android builds pass. The Linux one of passes 80-82 was run in WSL; the new Linux and Android ones weren't run.
+
+### Played by script
+- **Floors**, up to 5.5 minutes each, visiting doors, switches, boxes and wave triggers, and killing each enemy met: Episode I 3-10 and Episode II 1-11 on Normal, Episode I 1-10 and Episode II 1-11
+  on Ultimate. No crash, no failed ICALL. Ultimate was unlocked by writing the flags, not by clearing Very Hard. By the code
+  (`0x2BAAB0`), it opens on Very Hard's flag `0x37` or `0x57`.
+- **Quests**, finished with the Guild's reward or done flag: 1, 2, 3, 5, 6, 10, 12, 13, 14, 18 and 22 (11 and 25 were done on 2026-12-16: 13 of 25).
+  Partly played, script stuck before the end, no crash or failed ICALL on the fixed build: 4, 7, 8, 9, 15, 16, 17, 19, 20, 21, 23 and 24. Whether each can be finished is open;
+  the script doesn't follow every request.
+- **Two failures put down to the script, not the game.** Quest 19 crashed once in `0x2ED990`: a pointer in a scene list read `0x01720001`, its
+  low half overwritten with 1, which is what the script writes as an enemy's HP. It wrote without checking that the enemy still existed; now it
+  checks, and the rerun was clean. Quest 24 once logged thousands of `[ICALL] target 0x61775F6A is not code` on going from floor 8 to 9 and
+  stopped drawing: probably the same (not proven), not seen in two reruns.
+- **GAME DATA:** 145 changes in 40 minutes, no freeze.
+- **Split-screen:** 2 and 4 players, Battle rule 1 (timer, score, respawns, ranking), Challenge Stage 1 to its end (its last door opened by
+  hand). Quit Game with two
+  players saves both characters (a new game loaded both with their changed Meseta). Two players hold 30 fps on Pioneer 2.
+- **Open:** four players on Pioneer 2 run at about 19 fps here, measured with four other games running. What the Xbox does there isn't known.
+- **Linux** (WSL): the Vulkan renderer on a software driver stalls in the offline menus, also in the build of 2026-12-20; `RECOMP_GPU=cpu`
+  gets to Forest 1. Not looked into further.
+- **Known fault:** the stand-alone ARM64 program no longer links (`android_cores_back`, `android_pick` and `android_picked` exist only in the
+  app's `host_android.c`). The app isn't affected.

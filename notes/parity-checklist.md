@@ -21,8 +21,9 @@ A first stop before full parity: one player, Normal to Very Hard, a new characte
 saves that hold, no crashes, picture and sound as in xemu (the real Xbox where xemu can't settle it).
 
 Known bugs (details in `recomp-report.md`):
-- [ ] Freeze, then quit to the dashboard, on changing GAME DATA (CRI's file worker stuck on a read). Seen once; not reproduced in 12 consecutive GAME DATA switches (2026-12-15, pass 25)
-- [ ] Crash in DirectSound's deferred routine (`sub_003B1D7C`). Seen once; `RECOMP_DISPATCH_GATE=1` may fix it
+- [ ] Freeze, then quit to the dashboard, on changing GAME DATA (CRI's file worker stuck on a read). Seen once; not reproduced in 12 consecutive GAME DATA switches (2026-12-15, pass 25) or in 145 more (2026-12-26)
+- [~] Crash in DirectSound's deferred routine (`sub_003B1D7C`): seen three times, fixed 2026-12-26 with a real lock (pass 83)
+- [~] Freeze for good when the PC is too busy (a dropped graphics trap): fixed 2026-12-26 (pass 83)
 - [ ] Brief music hitches in the Forest. Again in a play-through on 2026-12-14: sporadic, maybe more often between rooms, no
       clear pattern. Likely fixed 2026-12-15 (pass 24); to confirm by ear
 
@@ -132,13 +133,13 @@ Ran 2026-12-14: every area loads (arrival room only), and every boss fights for 
 - [~] FOREST 1 and 2, played through 2026-12-14 (butterflies and water `[x]`, fog `[~]`): Booma, Gobooma, Gigobooma, Savage Wolf,
       Barbarous Wolf, Rag Rappy, Al Rappy, Mothmant, Monest, Hildebear, Hildeblue
 - [~] Under the Dome: Dragon, beaten 2026-12-14
-- [ ] CAVE 1, 2 and 3: Evil Shark, Pal Shark, Guil Shark, Poison Lily, Nar Lily, Grass Assassin, Nano Dragon,
-      Pofuilly Slime, Pouilly Slime, Pan Arms (Migium, Hidoom)
+- [~] CAVE 1, 2 and 3: Evil Shark, Pal Shark, Guil Shark, Poison Lily, Nar Lily, Grass Assassin, Nano Dragon,
+      Pofuilly Slime, Pouilly Slime, Pan Arms (Migium, Hidoom) `Ran 2026-12-26` (Normal and Ultimate by script: spots visited, enemies met killed)
 - [~] Underground Channel: De Rol Le (*) `Ran 2026-12-15` (beaten on Normal; docked cleanly)
-- [ ] MINE 1 and 2: Gillchic, Dubchic, Dubwitch, Canadine, Canane, Sinow Beat, Sinow Gold, Garanz
+- [~] MINE 1 and 2: Gillchic, Dubchic, Dubwitch, Canadine, Canane, Sinow Beat, Sinow Gold, Garanz `Ran 2026-12-26` (Normal and Ultimate by script: spots visited, enemies met killed)
 - [~] Monitor Room: Vol Opt (*) `Ran 2026-12-15` (beaten on Normal, both forms, loot and exit warp spawned)
-- [ ] RUINS 1, 2 and 3: Dimenian, La Dimenian, So Dimenian, Claw, Bulk, Bulclaw, Delsaber, Chaos Sorcerer,
-      Dark Gunner, Death Gunner, Chaos Bringer, Dark Belra
+- [~] RUINS 1, 2 and 3: Dimenian, La Dimenian, So Dimenian, Claw, Bulk, Bulclaw, Delsaber, Chaos Sorcerer,
+      Dark Gunner, Death Gunner, Chaos Bringer, Dark Belra `Ran 2026-12-26` (Normal and Ultimate by script: spots visited, enemies met killed)
 - [~] Dark Falz, every form (*) `Ran 2026-12-16` (verified Normal Darvants + Form 1 + Form 2, and Hard Darvants + Form 1 + Form 2 + Form 2->3 cutscene + Form 3 `4000 HP -> 0` kill with zero errors)
 - [~] Ending movie (`ending_normal`), credits, and what opens afterwards `Ran 2026-12-16` (verified Episode I `AdEnding.rel` Red Ring / mirror / scrolling credits / Pioneer 2 + `PSO_CHARACTER_03` auto-save on Normal Form 2 and Hard Form 3 clear, Normal -> Hard -> Very Hard difficulty progression, and Episode II `ending_normal.sfd` movie dispatch via `0x725408 == 1` in `sub_001E88C0`)
 
@@ -150,52 +151,52 @@ Same checks as section 4.
 
 Ran 2026-12-14: every area loads (arrival room only), and every boss fights for two minutes; none was beaten. Pass 23.
 
-- [ ] VR Temple Alpha and Beta (returning Episode I enemies)
+- [~] VR Temple Alpha and Beta (returning Episode I enemies) `Ran 2026-12-26` (Normal and Ultimate by script: spots visited, enemies met killed)
 - [~] VR Temple Final: Barba Ray (Pig Ray, Ul Ray) `Ran 2026-12-15` (beaten on Normal; death cutscene and dock)
-- [ ] VR Spaceship Alpha and Beta (returning Episode I enemies)
+- [~] VR Spaceship Alpha and Beta (returning Episode I enemies) `Ran 2026-12-26` (Normal and Ultimate by script: spots visited, enemies met killed)
 - [~] VR Spaceship Final: Gol Dragon `Ran 2026-12-15` (beaten on Normal; death animation and clear arena)
-- [ ] Central Control Area, Jungle Area North, Jungle Area East, Mountain Area, Seaside Area: Merillia, Meriltas,
-      Gee, Gi Gue, Mericarol, Merikle, Mericus, Ul Gibbon, Zol Gibbon, Gibbles, Sinow Berill, Sinow Spigell
+- [~] Central Control Area, Jungle Area North, Jungle Area East, Mountain Area, Seaside Area: Merillia, Meriltas,
+      Gee, Gi Gue, Mericarol, Merikle, Mericus, Ul Gibbon, Zol Gibbon, Gibbles, Sinow Berill, Sinow Spigell `Ran 2026-12-26` (Normal and Ultimate by script: spots visited, enemies met killed)
 - [~] Cliffs of Gal Da Val: Gal Gryphon `Ran 2026-12-15` (beaten on Normal; drops spawned)
-- [ ] Seabed Upper and Lower levels: Dolmolm, Dolmdarl, Morfos, Recobox, Recon, Sinow Zoa, Sinow Zele, Deldepth,
-      Delbiter
+- [~] Seabed Upper and Lower levels: Dolmolm, Dolmdarl, Morfos, Recobox, Recon, Sinow Zoa, Sinow Zele, Deldepth,
+      Delbiter `Ran 2026-12-26` (Normal and Ultimate by script: spots visited, enemies met killed)
 - [~] Test Subject Disposal Area: Olga Flow, every form `Ran 2026-12-15` (Form 1 and Form 2 beaten on Normal; exit teleporter spawned)
 - [~] Episode II ending `Ran 2026-12-16` (Olga Flow Form 1 and Form 2 beaten on Normal -> red exit teleporter -> Flowen's sword spotlight, water ripples, photon particles and full credits cleanly, zero errors)
 
 ## 6. Difficulties
-- [~] Normal, Hard, Very Hard and Ultimate unlock as on the Xbox `Ran 2026-12-16` (verified authentic Normal -> Hard -> Very Hard progression chain with `diff=2` loaded on Pioneer 2; Very Hard -> Ultimate unlock still to check)
-- [ ] Ultimate, Episode I: it has its own maps (`map_a*`) and enemy names (Bartle, Hildelt, Sil Dragon, Dal Ra Lie,
+- [~] Normal, Hard, Very Hard and Ultimate unlock as on the Xbox `Ran 2026-12-16` (verified authentic Normal -> Hard -> Very Hard progression chain with `diff=2` loaded on Pioneer 2; Very Hard -> Ultimate unlock still to check: by the code it needs Very Hard's flag `0x37` or `0x57`)
+- [ ] Ultimate, Episode I (`Ran 2026-12-26`: floors 1-10 by script, clean; bosses, endings and looks left): it has its own maps (`map_a*`) and enemy names (Bartle, Hildelt, Sil Dragon, Dal Ra Lie,
       Vol Opt ver.2 and so on), so play all of section 4 again
-- [ ] Ultimate, Episode II: same maps as the lower difficulties
+- [ ] Ultimate, Episode II: same maps as the lower difficulties (`Ran 2026-12-26`: floors 1-11 by script, clean; bosses and ending left)
 - [ ] Movies `ult01` to `ult04` (find out when they play)
 
 ## 7. Hunter's Guild quests
-The disc has 25, and all of them are in the game's offline list. For each: start, finish, reward, and back to Pioneer 2.
+The disc has 25, and all of them are in the game's offline list. For each: start, finish, reward, and back to Pioneer 2. Meseta of 2026-12-26 includes pickups.
 
 - [~] 1 Magnitude of Metal `Ran 2026-12-16` (Elenor + Missing MAG in Forest 1, Garon + Guild `+500 Meseta`, `flag 0x65=1`, persisted cleared across Quit Game reboot)
-- [ ] 2 Claiming a Stake
-- [ ] 3 The Value of Money
-- [ ] 4 Battle Training
-- [ ] 5 Journalistic Pursuit
-- [ ] 6 The Fake in Yellow
-- [ ] 7 Native Research
-- [ ] 8 Forest of Sorrow
-- [ ] 9 Gran Squall
-- [ ] 10 Addicting Food
+- [~] 2 Claiming a Stake `Ran 2026-12-26` (finished by script, done flag set, Meseta +700)
+- [~] 3 The Value of Money `Ran 2026-12-26` (finished by script, done flag set, Meseta +300)
+- [ ] 4 Battle Training (`Ran 2026-12-26`: partly by script, clean; not finished)
+- [~] 5 Journalistic Pursuit `Ran 2026-12-26` (finished by script, done flag set, Meseta +1200)
+- [~] 6 The Fake in Yellow `Ran 2026-12-26` (finished by script, done flag set, Meseta +800)
+- [ ] 7 Native Research (`Ran 2026-12-26`: partly by script, clean; not finished)
+- [ ] 8 Forest of Sorrow (`Ran 2026-12-26`: partly by script, clean; not finished)
+- [ ] 9 Gran Squall (`Ran 2026-12-26`: partly by script, clean; not finished)
+- [~] 10 Addicting Food `Ran 2026-12-26` (finished by script, done flag set, Meseta +1549)
 - [~] 11 The Lost Bride `Ran 2026-12-16` (Cicil at `86/98 HP` through Cave 1 -> Cave 2 Waterfall cutscene, Ryuker return, Cicil debrief + Guild `+2,500 Meseta`, `flag 0x79=1`)
-- [ ] 12 Waterfall Tears
-- [ ] 13 Black Paper
-- [ ] 14 Secret Delivery
-- [ ] 15 Soul of a Blacksmith
-- [ ] 16 Letter from Lionel
-- [ ] 17 The Grave's Butler
-- [ ] 18 Knowing One's Heart
-- [ ] 19 The Retired Hunter
-- [ ] 20 Dr. Osto's Research
-- [ ] 21 Unsealed Door
-- [ ] 22 Soul of Steel
-- [ ] 23 Doc's Secret Plan
-- [ ] 24 Seek my Master
+- [~] 12 Waterfall Tears `Ran 2026-12-26` (finished by script, done flag set, Meseta +1800)
+- [~] 13 Black Paper `Ran 2026-12-26` (finished by script, done flag set, Meseta +2099)
+- [~] 14 Secret Delivery `Ran 2026-12-26` (finished by script, done flag set, Meseta +4500)
+- [ ] 15 Soul of a Blacksmith (`Ran 2026-12-26`: partly by script, clean; not finished)
+- [ ] 16 Letter from Lionel (`Ran 2026-12-26`: partly by script, clean; not finished)
+- [ ] 17 The Grave's Butler (`Ran 2026-12-26`: partly by script, clean; not finished)
+- [~] 18 Knowing One's Heart `Ran 2026-12-26` (finished by script, done flag set, Meseta +3500)
+- [ ] 19 The Retired Hunter (`Ran 2026-12-26`: partly by script, clean; not finished)
+- [ ] 20 Dr. Osto's Research (`Ran 2026-12-26`: partly by script, clean; not finished)
+- [ ] 21 Unsealed Door (`Ran 2026-12-26`: partly by script, clean; not finished)
+- [~] 22 Soul of Steel `Ran 2026-12-26` (finished by script, done flag set, no Meseta)
+- [ ] 23 Doc's Secret Plan (`Ran 2026-12-26`: partly by script, clean; not finished)
+- [ ] 24 Seek my Master (`Ran 2026-12-26`: partly by script, clean; not finished)
 - [~] 25 From the Depths `Ran 2026-12-16` (Ruins 2 -> Ruins 3 with Ash, Monument Machine `Got Monument Data!` / `Machine stopped...`, Ryuker return, Irene debrief + Guild `+8,000 Meseta`, `flag 0x95=1`)
 
 ## 8. Combat, items and menus
@@ -211,13 +212,13 @@ The disc has 25, and all of them are in the game's offline list. For each: start
       Options (Button Config, Cursor Position, Message Speed, Vibration, Map Direction) `Ran 2026-12-16` (visually verified `Items`, `Equip`, `MAG`, `Area Map` in Forest 1, active `Quest Board` during *1 Magnitude of Metal* and greyed out when inactive, `Customize -> Action Menu / Technique`, `Chat -> Shortcut / Symbol Chat + editor / Guild Card / Info Board`, `Status -> Player Parameter 1-3 / Offline Score`, and all 6 `Options` screens including `Auto Disconnect`)
 
 ## 9. Split-screen, 2 to 4 players
-- [ ] Choosing this mode, with a controller and a character for each player
+- [~] Choosing this mode, with a controller and a character for each player `Ran 2026-12-26` (2 and 4 players)
 - [ ] Each player's input, menus, camera and vibration
-- [ ] Episodes I and II with 2, 3 and 4 players, at 30 fps wherever the Xbox holds it
-- [ ] Saving every player's character
-- [ ] Battle: rules 1 to 6, on SPACESHIP and PALACE. The disc also has 7 and 8, but the executable doesn't name them,
+- [ ] Episodes I and II with 2, 3 and 4 players, at 30 fps wherever the Xbox holds it (`Ran 2026-12-26`: Pioneer 2 at 30 fps with 2, menu open too; about 19 with 4 on a busy PC)
+- [~] Saving every player's character `Ran 2026-12-26` (Quit Game with 2 players; both loaded in a new game with their changed Meseta)
+- [ ] Battle (`Ran 2026-12-26`: rule 1 with 2 players on SPACESHIP: timer, score, respawns, ranking): rules 1 to 6, on SPACESHIP and PALACE. The disc also has 7 and 8, but the executable doesn't name them,
       so they may be unused
-- [ ] Challenge: Stages 1 to 9, with retry, results, records and prizes
+- [ ] Challenge: Stages 1 to 9, with retry, results, records and prizes (`Ran 2026-12-26`: Stage 1 to its end and back to Pioneer 2, its last door opened by hand; Stage 2 then listed)
 - [ ] Unplugging a controller shows the reconnect message, and plugging it in continues. Also with one player
 
 ## 10. Across the whole game
