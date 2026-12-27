@@ -102,7 +102,11 @@ def add_runtime(z):
 
     def add(path):
         name = "rt/%02d_%s" % (len(order), os.path.basename(path))
-        z.put(name, read(path))
+        data = read(path)
+        for slash in "/", "\\":       # libraries name the files they were made from
+            home = ("Users" + slash + os.environ["USERNAME"]).encode()
+            data = data.replace(home, home[:6] + b"x" * (len(home) - 6))
+        z.put(name, data)
         order.append(name)
 
     with ThreadPoolExecutor(8) as pool:
@@ -217,6 +221,25 @@ def add_termux(z):
     z.put("links.txt", "\n".join(links) + "\n")
 
 
+def add_licences(z):
+    z.put("licenses/THIRD_PARTY_NOTICES.md", read(REPO + "/THIRD_PARTY_NOTICES.md"))
+    z.put("licenses/SDL2/LICENSE.txt", read(TOOLS + "/sdl/LICENSE.txt"))
+    wanted = re.compile(r"(licen[sc]e|copying|notice|copyright|ftl)[^/]*$", re.I)
+    for name, folder in (("xboxrecomp", REPO + "/sdk"), *((d, REPO + "/extern/" + d) for d in os.listdir(REPO + "/extern"))):
+        for where in ("", "/LICENSES", "/docs", *("/deps/" + d for d in ("json", "libjuice", "plog", "usrsctp"))):
+            for f in os.listdir(folder + where) if os.path.isdir(folder + where) else ():
+                path = "%s%s/%s" % (folder, where, f)
+                if os.path.isfile(path) and (wanted.search(f) or where == "/LICENSES"):
+                    z.put("licenses/%s%s/%s" % (name, where, f), read(path))
+    with tarfile.open(TOOLS + "/termux.tar") as tar:
+        for m in tar:
+            if m.isfile() and m.name.startswith("t/share/doc/") and wanted.search(m.name):
+                z.put("licenses/termux/" + m.name[len("t/share/doc/"):], tar.extractfile(m).read())
+        # These two are links to texts Termux has elsewhere; xz has the same ones.
+        for name, text in (("libiconv", "COPYING.LGPLv2.1"), ("zstd", "COPYING.GPLv2")):
+            z.put("licenses/termux/%s/%s" % (name, text), tar.extractfile("t/share/doc/liblzma/" + text).read())
+
+
 def package():
     sources = [HERE + "/java/org/phorever/" + f for f in os.listdir(HERE + "/java/org/phorever")]
     sdl = TOOLS + "/sdl/android-project/app/src/main/java/org/libsdl/app/"
@@ -250,5 +273,6 @@ with Tools(OUT + "/tools.zip", "w", zipfile.ZIP_DEFLATED) as z:
     add_sources(z)
     add_sysroot(z)
     add_termux(z)
+    add_licences(z)
 package()
 print("%s/phorever.apk: %.0f MB" % (OUT, os.path.getsize(OUT + "/phorever.apk") / 1e6))

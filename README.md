@@ -20,7 +20,7 @@ This is a heavily AI-driven project as many recomps are. Nearly all code was wri
 
 ## Status
 
-Alpha (`v0.2.0`; `main` is ahead of it). The offline game is playable from start to finish at its
+Alpha (`v0.3.0`). The offline game is playable from start to finish at its
 native 30 fps.
 
 **Offline, single player**
@@ -30,17 +30,16 @@ native 30 fps.
   Hunter's Guild, The Lab and quests; creating, deleting and switching GAME DATA, and saving.
 - Most of this was checked by AI-scripted test runs (with test cheats such as area warp and
   invincibility). Human play so far has found nothing that differs from the Xbox, but there has
-  been less of it. Two rare bugs, each seen once: a freeze on switching GAME DATA and a crash in
-  DirectSound.
-- Not tested yet: split-screen, Ultimate, most quests, and most of the game in languages other than English. The full
-  list is in [`notes/parity-checklist.md`](notes/parity-checklist.md).
+  been less of it.
+- Tested less: split-screen, Ultimate, about half of the quests, and most of the game in languages other than English.
+  The full list is in [`notes/parity-checklist.md`](notes/parity-checklist.md).
 
 **Online**
 - ONLINE GAME connects to a [newserv](https://github.com/fuzziqersoftware/newserv) server, with
   Xbox Live faked. Two players have met in the lobby, formed a team and played together.
   Voice chat isn't supported.
-- Room-code co-op (playing together without a server, through WebRTC) is a standalone prototype,
-  not yet part of the game.
+- Rooms: co-op with friends by a code, without setting up a server (see [Playing with friends](#playing-with-friends)). New
+  in v0.3.0, and tested mostly on one PC so far.
 
 **Enhancements.** All optional: the Pure preset is as on the Xbox, Enhanced turns them all on.
 - Internal resolution up to 6x, and widescreen (Hor+) with the 4:3 HUD centred.
@@ -59,11 +58,10 @@ native 30 fps.
 - **Android:** early, and tested on one device only, an Anbernic RG476H handheld (Android 13), where
   it holds the game's 30 fps, also with 60 fps interpolation at 1280 x 960. The app builds the game on
   the device from your disc image, without a PC, in about 16 minutes. It needs 64-bit ARM, Vulkan 1.3
-  and a controller: there are no touch controls yet. There is no download yet either; see
-  [Android](#android) below.
+  and a controller: there are no touch controls yet. See [Android](#android) below.
 
-**Next** (see [`notes/plan.md`](notes/plan.md)): multiplayer across PCs and the Deck, and
-room-code co-op; more Android devices and a quicker setup there; mod support later.
+**Next** (see [`notes/plan.md`](notes/plan.md)): rooms across more
+networks, and hosting on Linux; more Android devices and a quicker setup there; mod support later.
 
 ## Playing
 
@@ -109,8 +107,8 @@ Builds from before 2026-12-19 showed no 3D under Proton (Wine's shader compiler 
 
 ### Android
 
-For now you build the app yourself, on a Windows PC: `android/build.py` lists the tools it needs. The APK has no
-game code. On the device, choose your disc image when the app asks; it unpacks, recompiles and compiles the game
+Download `Phorever-Android.apk` and open it on the device (Android asks to allow apps from outside the store). It has no
+game code. To build it yourself, on a Windows PC: `android/build.py` lists the tools it needs. On the device, choose your disc image when the app asks; it unpacks, recompiles and compiles the game
 there, also with the screen off, and goes on where it stopped if interrupted. The plan and what has been tested are in
 [`notes/android-app.md`](notes/android-app.md).
 
