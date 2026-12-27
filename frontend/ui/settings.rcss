@@ -59,12 +59,19 @@ h1 {
 }
 
 /* Side by side: three. */
-#controls, #gamertags, #back, #exit {
+#controls, #friends, #gamertags, #back, #exit {
     float: left;
     width: 243dp;
     margin: 10dp 10dp 10dp 0dp;
     padding: 9dp 18dp;
     nav: auto;
+}
+
+/* Four over the game. */
+body.ingame #controls, body.ingame #friends, body.ingame #back, body.ingame #exit {
+    width: 180dp;
+    padding: 9dp 12dp;
+    font-size: 17dp;
 }
 
 #help {

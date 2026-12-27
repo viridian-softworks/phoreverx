@@ -1,6 +1,9 @@
 # Room codes inside the game: options
 
-For the user to decide; nothing here is built. Today co-op with a friend takes three programs on the host (newserv, `p2p_bridge host`,
+**Decided 2026-12-26 and built (pass 84): B, 1, and no relay but the `pso.ini` line; newserv is downloaded, not bundled.** The rest is as
+written before.
+
+Before pass 84, co-op with a friend took three programs on the host (newserv, `p2p_bridge host`,
 Phorever) and two on the friend's PC (`p2p_bridge join`, Phorever), each started by hand.
 
 **What we already have.** The game connects wherever `PSO_SERVER` says, 127.0.0.1:9500 by default (`src/xnet_shim.c`), and the bridge listens there.

@@ -649,6 +649,7 @@ int window_main(const WindowGame *game, const WindowOptions *o)
     if (!RmlGL3::Initialize(&gl_message) || !open_picture())
         return fail("Could not start " GL_NAME ". The game needs a graphics driver that supports it.");
     fprintf(stderr, "[WINDOW] %s %s\n", gl_message.c_str(), (const char *)glGetString(GL_RENDERER));
+    frontend_rooms(game ? game->rooms : nullptr);
     if (!frontend_init(s_win, game ? game->read_pad : nullptr))
         return fail("Could not load the screens from the \"ui\" folder beside the program.");
     s_ready = true;

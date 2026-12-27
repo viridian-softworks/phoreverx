@@ -77,9 +77,14 @@ New-Item -ItemType Directory -Force $downloads, $licenses | Out-Null
 # ── The repository ────────────────────────────────────────────────
 $source = Join-Path $out 'source.tar'
 foreach ($path in '', 'sdk', 'extern/RmlUi', 'extern/freetype', 'extern/Vulkan-Headers', 'extern/volk',
-                  'extern/glslang') {
-    # The submodule commit HEAD names, whatever is checked out.
-    $commit = git -C $root rev-parse "HEAD:$path"
+                  'extern/glslang', 'extern/libdatachannel', 'extern/libdatachannel/deps/json',
+                  'extern/libdatachannel/deps/libjuice', 'extern/libdatachannel/deps/plog',
+                  'extern/libdatachannel/deps/usrsctp', 'extern/mbedtls', 'extern/mbedtls/framework') {
+    # The commit HEAD names, whatever is checked out; for a submodule's own, the
+    # one that submodule's names.
+    $in = $path -replace '^(extern/[^/]+)/.+$', '$1'
+    if ($in -eq $path) { $commit = git -C $root rev-parse "HEAD:$path" }
+    else { $commit = git -C (Join-Path $root $in) rev-parse "$(git -C $root rev-parse "HEAD:$in"):$($path.Substring($in.Length + 1))" }
     if (-not $path) { $commit = 'HEAD' }
     git -C (Join-Path $root $path) archive --format=tar -o $source $commit
     & $tar -xf $source -C (Join-Path $stage $path)

@@ -21,6 +21,10 @@ bool frontend_init(SDL_Window *window, int (*read_pad)(int port, WindowPad *pad)
 #endif
 void frontend_shutdown();
 
+/* Before frontend_init: the rooms (rooms/rooms.h), for a program that has them. */
+struct RoomsApi;
+void frontend_rooms(const RoomsApi *api);
+
 /* True when the screens used the message. While the controls screen waits for a
  * key, that is every key and mouse button. */
 #if defined(_WIN32)

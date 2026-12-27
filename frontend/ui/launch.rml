@@ -12,6 +12,7 @@
     </div>
     <div id="menu">
         <button id="play" autofocus>Play</button>
+        <button id="friends">Play with friends</button>
         <button id="saves">Saves</button>
         <button id="settings">Settings</button>
         <button id="controls">Controls</button>

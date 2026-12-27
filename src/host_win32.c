@@ -26,6 +26,7 @@
 
 #include "guest_frame.h"
 #include "host.h"
+#include "rooms.h"
 #include "text_input.h"
 #include "analog_move.h"
 #include "hud_font.h"
@@ -689,7 +690,7 @@ static int run_window(int skip_launch)
     static const WindowGame game = { pso_boot, guest_frame_copy, game_input, block_input, guest_frame_title, game_closing,
                                      game_saving, guest_frame_set_target_size, guest_frame_set_aspect,
                                      acquire_shared_cb, guest_frame_disable_shared, guest_frame_stats,
-                                     guest_frame_set_interp, render_interp_cb, window_typing, pause_game };
+                                     guest_frame_set_interp, render_interp_cb, window_typing, pause_game, &g_rooms };
     WindowOptions o = { 0 };
 
     o.skip_launch = skip_launch;
@@ -788,9 +789,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         }
         if (getenv("RECOMP_TYPE_LIVE"))
             CreateThread(NULL, 0, headless_type_thread, getenv("RECOMP_TYPE_LIVE"), 0, NULL);
+        rooms_from_env();
         return pso_boot();
     }
-    return run_window(strstr(lpCmdLine, "--play") != NULL);
+    {
+        const int rc = run_window(strstr(lpCmdLine, "--play") != NULL);
+        rooms_end();
+        return rc;
+    }
 }
 
 /* Console entry point (for debugging -- lets you see printf output) */

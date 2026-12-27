@@ -129,10 +129,21 @@ static char s_value[SETTING_COUNT][32];     /* empty: the default */
 #define SERVER_DEF "127.0.0.1:9500"
 static char s_server[256];
 static int s_server_read, s_server_given;
+/* [Online] Relay, likewise; rooms/rooms.cpp reads it. */
+#define RELAY_ENV "PSO_ROOM_RELAY"
+static char s_relay[256];
+static int s_relay_read;
 
 static int server_read(const char *section, const char *key, const char *value)
 {
-    if (!ini_same(section, "Online") || !ini_same(key, "Server"))
+    if (!ini_same(section, "Online"))
+        return 0;
+    if (ini_same(key, "Relay")) {
+        snprintf(s_relay, sizeof s_relay, "%s", value);
+        s_relay_read = 1;
+        return 1;
+    }
+    if (!ini_same(key, "Server"))
         return 0;
     snprintf(s_server, sizeof s_server, "%s", value);
     s_server_read = 1;
@@ -205,8 +216,13 @@ void settings_load(void)
     if (!s_server_read) {
         snprintf(s_server, sizeof s_server, "%s", SERVER_DEF);
         ini_write("Online", "Server", SERVER_DEF,
-                  "The PSO server ONLINE GAME connects to: host or host:port (port 9500 if left out).");
+                  "The PSO server ONLINE GAME connects to: host or host:port (port 9500 if left out). "
+                  "In a friend's room it is that room's instead.");
     }
+    if (!s_relay_read)
+        ini_write("Online", "Relay", "",
+                  "For rooms, if your network and a friend's can't be joined directly: a TURN server of your own, as "
+                  "turn:user:password@host:port. One of the two needs it.");
     for (i = 0; i < SETTING_COUNT; i++) {
         const char *e = g_settings[i].env ? getenv(g_settings[i].env) : NULL;
         if (e)
@@ -223,6 +239,8 @@ void settings_export(void)
             _putenv_s(g_settings[i].env, setting_value(i));
     if (!s_server_given && *s_server)
         _putenv_s(SERVER_ENV, s_server);
+    if (!getenv(RELAY_ENV) && *s_relay)
+        _putenv_s(RELAY_ENV, s_relay);
     gamertags_export();
 }
 

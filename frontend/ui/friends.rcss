@@ -1,0 +1,82 @@
+#panel {
+    position: absolute;
+    left: 8%;
+    top: 12%;
+    width: 640dp;
+}
+
+h1 { margin-bottom: 20dp; }
+
+.text {
+    margin-bottom: 14dp;
+    color: #7fd0e8;
+}
+
+#back, #roomback { margin-top: 24dp; }
+
+#roomcode {
+    margin-bottom: 14dp;
+    font-size: 64dp;
+    font-weight: bold;
+    letter-spacing: 6dp;
+    color: #ffb347;
+}
+
+.person {
+    margin-bottom: 6dp;
+    padding-left: 20dp;
+    font-size: 24dp;
+    border-left: 4dp #ffb347;
+}
+
+#state, #go { margin-top: 10dp; }
+
+input {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    margin-bottom: 16dp;
+    padding: 12dp 20dp;
+    border-left: 4dp #ffb347;
+    background-color: #0a2a40c0;
+    font-size: 34dp;
+    letter-spacing: 6dp;
+    caret-color: #ffb347;
+    nav: vertical;
+    tab-index: auto;
+}
+
+input selection { background-color: #1b6f93; color: #d8f4ff; }
+
+#keys {
+    height: 232dp;
+    margin-bottom: 8dp;
+}
+
+/* Eight in a row, for a pad or a finger. */
+.key {
+    float: left;
+    width: 72dp;
+    margin: 0dp 8dp 8dp 0dp;
+    padding: 10dp 0dp;
+    text-align: center;
+    font-size: 24dp;
+    nav: auto;
+}
+
+.key:focus { padding-left: 0dp; }
+
+#enter, #erase, #nocode {
+    float: left;
+    width: 205dp;
+    margin-right: 8dp;
+    nav: auto;
+}
+
+#help {
+    clear: both;
+    margin-top: 14dp;
+    min-height: 24dp;
+    font-size: 18dp;
+    color: #7fd0e8;
+}

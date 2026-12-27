@@ -24,6 +24,7 @@
 #include "online_shim.h"
 #include "host.h"
 #include "host_net.h"
+#include "rooms.h"
 
 #define XS_INVALID      0xFFFFFFFFu /* INVALID_SOCKET */
 #define XS_ERROR        0xFFFFFFFFu /* SOCKET_ERROR */
@@ -310,10 +311,21 @@ void sub_003E4E71(void)
     host_socket h = host_of(gs);
 
     if (h) {
-        r = host_result(host_net_connect(h, guest(sa), (int)SHIM_ARG(2)));
-        fprintf(stderr, "[XNET] connect(%u, %u.%u.%u.%u:%u) = %d (error %d)\n", gs,
-                MEM8(sa + 4), MEM8(sa + 5), MEM8(sa + 6), MEM8(sa + 7),
-                (MEM8(sa + 2) << 8) | MEM8(sa + 3), (int)r, r == XS_ERROR ? t_error : 0);
+        /* In a room the server is behind a port on this PC, wherever PSO or the
+         * server itself says it is. */
+        unsigned short room = rooms_port();
+        uint8_t to[16];
+
+        memset(to, 0, sizeof to);
+        memcpy(to, guest(sa), SHIM_ARG(2) < sizeof to ? SHIM_ARG(2) : sizeof to);
+        if (room) {
+            to[2] = (uint8_t)(room >> 8);
+            to[3] = (uint8_t)room;
+            to[4] = 127; to[5] = 0; to[6] = 0; to[7] = 1;
+        }
+        r = host_result(host_net_connect(h, to, sizeof to));
+        fprintf(stderr, "[XNET] connect(%u, %u.%u.%u.%u:%u%s) = %d (error %d)\n", gs,
+                to[4], to[5], to[6], to[7], (to[2] << 8) | to[3], room ? ", a room" : "", (int)r, r == XS_ERROR ? t_error : 0);
         fflush(stderr);
     }
     shim_return(r, 12);

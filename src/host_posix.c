@@ -36,6 +36,7 @@
 #include "controls.h"
 #include "guest_frame.h"
 #include "host.h"
+#include "rooms.h"
 #include "settings.h"
 #include "window.h"
 
@@ -359,6 +360,7 @@ static int run_window(int skip_launch)
     game.saving = game_saving;
     game.hold = hold;
     game.pause = pause_game;
+    game.rooms = &g_rooms;
     game.set_resolution = guest_frame_set_target_size;
     game.set_aspect = guest_frame_set_aspect;
     game.stats = guest_frame_stats;
@@ -412,6 +414,11 @@ int main(int argc, char **argv)
      * that a headless run never reads. */
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     if (getenv("RECOMP_FB_WINDOW") && !env_on("RECOMP_HEADLESS"))
-        return run_window(play);
+    {
+        const int rc = run_window(play);
+        rooms_end();
+        return rc;
+    }
+    rooms_from_env();
     return pso_boot();
 }

@@ -134,6 +134,20 @@ Both can be rebound in Settings > Controls.
 - **Esc**, or **L3 + R3** (both stick clicks), opens the settings in the game.
 - **F11** or **Alt+Enter** switches fullscreen.
 
+### Playing with friends
+
+**Play with friends** on the launch screen (or **Friends** in the settings, over the game) joins up to four players over the
+internet:
+
+- **Host a room** on a Windows PC and give your friends the code. Hosting needs newserv, a PSO server; the first time,
+  Phorever asks before it downloads it (47 MB) from newserv's own page.
+- **Join a room** with that code, on Windows, Linux, Steam Deck or Android.
+
+Then choose ONLINE GAME, meet in the lobby and make a team. The room lasts as long as the host's game runs.
+
+The players' devices connect directly, so in a room you see each other's IP addresses. Some pairs of networks can't be
+joined that way; the game says so. If you have a TURN server of your own, put it in `pso.ini` as `[Online] Relay`.
+
 ### Settings
 
 Settings are kept in `pso.ini` in the game folder (the working directory), written on the first run. Delete it to get
@@ -143,7 +157,7 @@ the defaults back. Each setting is described in the file. They include the game'
 font (Original or Clean), keyboard input, rumble, analog movement (any direction, and walking at a light tilt, as on the GameCube) and a
 right-stick camera (Hybrid holds where you turn it until you move; Manual never follows), and mouselook. The Preset row at
 the top switches the enhancements together: Pure is as on the Xbox, Enhanced turns them all on.
-`[Online] Server` is the server ONLINE GAME connects to (`host` or `host:port`).
+`[Online] Server` is the server ONLINE GAME connects to (`host` or `host:port`) when you aren't in a room.
 
 Saves go to `%LOCALAPPDATA%\xboxrecomp`, or `~/.local/share/xboxrecomp` on Linux.
 
@@ -269,14 +283,14 @@ the code for `0xXXXXXXXX` instead.
 | `src/text_input.c`                      | Keyboard typing in chat and the on-screen keyboards               |
 | `src/recomp/gen/`                       | Generated code (not committed)                                    |
 | `frontend/`                             | Launch screen, settings, controls and the setup program (RmlUi)   |
+| `rooms/`                                | Rooms: co-op with friends by a code (WebRTC), and newserv for the host |
 | `android/`                              | The Android app and its build script                              |
 | `config/`                               | Seed functions, manually replaced functions, traces               |
 | `tools/`                                | Player setup, packaging, XBE helpers, name mapping                |
-| `tools/p2p-bridge/`                     | Room-code co-op prototype (standalone, WebRTC)                    |
 | `setup-linux.sh`                        | Linux / Steam Deck setup: native, or `--proton`                   |
 | `patches/sdk-local.patch`               | Our changes to the SDK                                            |
 | `sdk/`                                  | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) (submodule) |
-| `extern/`                               | RmlUi, FreeType, Vulkan-Headers, volk and glslang (submodules)    |
+| `extern/`                               | RmlUi, FreeType, Vulkan-Headers, volk, glslang, libdatachannel and Mbed TLS (submodules) |
 | `notes/`                                | Plan, recompile report, parity checklist, future features         |
 
 When fixing something, read [`notes/plan.md`](notes/plan.md) and

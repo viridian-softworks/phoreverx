@@ -16,3 +16,9 @@
 [submodule "extern/glslang"]
 	path = extern/glslang
 	url = https://github.com/KhronosGroup/glslang
+[submodule "extern/libdatachannel"]
+	path = extern/libdatachannel
+	url = https://github.com/paullouisageneau/libdatachannel
+[submodule "extern/mbedtls"]
+	path = extern/mbedtls
+	url = https://github.com/Mbed-TLS/mbedtls

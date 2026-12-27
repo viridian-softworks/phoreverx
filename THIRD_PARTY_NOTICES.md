@@ -16,6 +16,9 @@
 | `extern/Vulkan-Headers/` (submodule) | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) vulkan-sdk-1.4.370.0, for the Vulkan renderer | Apache-2.0 or MIT; see its `LICENSE.md` and `LICENSES/`. |
 | `extern/volk/` (submodule) | [volk](https://github.com/zeux/volk) vulkan-sdk-1.4.370.0, loads Vulkan at run time | MIT; see its `LICENSE.md`. |
 | `extern/glslang/` (submodule) | [glslang](https://github.com/KhronosGroup/glslang) 16.7.0, compiles the renderer's HLSL to SPIR-V at run time | Several licences for different parts (BSD-3-Clause, BSD-2-Clause, MIT, Apache-2.0, and GPL-3.0-or-later with the Bison exception for its generated parser); see its `LICENSE.txt` and `LICENSES/`. |
+| `extern/libdatachannel/` (submodule) | [libdatachannel](https://github.com/paullouisageneau/libdatachannel) 0.25.0, the links between friends in a room | MPL-2.0; see its `LICENSE`. It includes, as its own submodules: [libjuice](https://github.com/paullouisageneau/libjuice) (MPL-2.0), [usrsctp](https://github.com/sctplab/usrsctp) (BSD-3-Clause), [plog](https://github.com/SergiusTheBest/plog) (MIT) and [JSON for Modern C++](https://github.com/nlohmann/json) (MIT). |
+| `extern/mbedtls/` (submodule) | [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) 3.6.8, their encryption | Apache-2.0 or GPL-2.0-or-later; see its `LICENSE`. |
+| Not included: downloaded by the game, if the player agrees, to host a room | [newserv](https://github.com/fuzziqersoftware/newserv), its release of 2026-12-10, a PSO server, unmodified but for its settings | MIT, (c) 2026 Martin Michelsen |
 
 ## Nightfire-Recomp
 

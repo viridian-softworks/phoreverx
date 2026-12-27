@@ -2801,3 +2801,34 @@ the same in all five), Japanese typing into the on-screen keyboard beyond ASCII,
   gets to Forest 1. Not looked into further.
 - **Known fault:** the stand-alone ARM64 program no longer links (`android_cores_back`, `android_pick` and `android_picked` exist only in the
   app's `host_android.c`). The app isn't affected.
+
+## Pass 84: rooms, co-op with friends from the menu (2026-12-26)
+
+The room-code bridge is now part of the game (`rooms/`; how it works: "Notes: rooms" in `notes/plan.md`). `tools/p2p-bridge/`, the prototype, is gone.
+New: Play with friends on the launch screen, Friends in the settings over the game (`frontend/ui/friends.*`), `[Online] Relay` in `pso.ini`.
+Submodules libdatachannel 0.25.0 and Mbed TLS 3.6.8.
+
+### Against the prototype
+- Codes are made by the game, offers are encrypted (they crossed the tracker in the open), and two trackers are used at once.
+- A friend who loses the host looks for the room again by itself; after two tries without a direct link the game says so.
+- PSO no longer has to be told a server, and the host needn't have port 9500 free.
+
+### Found while testing
+1. **Linux: `rooms.cpp` didn't compile.** *Cause:* `close` in a class with a method of that name. *Fix:* `::close` (`rooms/net.h`).
+2. **newserv logged everything players said.** *Fix:* its `CommandData` log level is WARNING. The first try missed the key, which is one
+   level deeper, and stopped hosting altogether; a stale test program hid it, as `build/rooms` had become the game's own folder.
+
+### Verified (public trackers, headless and muted, copies of the test save)
+- Two games on one PC, `PSO_SERVER` pointing nowhere: `Nort` hosted, `Claude` joined by the code. Lobby, chat both ways, a team on Pioneer 2;
+  each game had both players at the same places.
+- `rooms_test`: first download, unpack and start; two friends and a wrong code; a friend leaving; the host leaving.
+- A friend on Linux (WSL) with a Windows host. The same with its direct packets dropped: "can't be joined directly", after about 85 s.
+- Every state of the screens by picture; the code typed by pad.
+- Windows (MSVC), Linux and Android builds pass.
+- The setup's own way: sources packed as `tools/package_setup.ps1` does (now with the submodules' submodules), compiled with Zig. That build
+  downloaded newserv, hosted, and met the MSVC build in the lobby.
+- Without a room `PSO_SERVER` works as before. When the host's game ended, newserv ended too; the friend's game kept running and noticed after 17 s.
+
+### Not tested
+Two real networks; a TURN relay; stopping halfway through the download; three or four whole games in one room; Linux and Android games
+(only `rooms_test` ran on Linux, nothing on a device). Scripts: `private/parity/roomgame.py`, `roomserve.py`, `private/p2p-test/*.py`.

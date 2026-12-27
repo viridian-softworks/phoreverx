@@ -37,6 +37,7 @@ typedef uint16_t WORD;
 
 #include "controls.h"
 #include "frontend.h"
+#include "../rooms/rooms.h"
 #include "gamertags.h"
 #include "savesync.h"
 #include "settings.h"
@@ -131,15 +132,26 @@ static FrontendAction s_action;
 static void open_controls();
 static void open_gamertags(bool create);
 static void open_saves();
+static void open_friends();
+
+static const RoomsApi *s_rooms;         /* or NULL: none in this program */
+
+static void play()
+{
+    if (!gamertag_count())
+        open_gamertags(true);           /* PSO needs an account to put GAME DATA in */
+    else
+        s_action = FRONTEND_PLAY;
+}
 
 class MenuListener : public Rml::EventListener {
     void ProcessEvent(Rml::Event &event) override
     {
         const Rml::String &id = event.GetTargetElement()->GetId();
-        if (id == "play" && !gamertag_count())
-            open_gamertags(true);       /* PSO needs an account to put GAME DATA in */
-        else if (id == "play")
-            s_action = FRONTEND_PLAY;
+        if (id == "play")
+            play();
+        else if (id == "friends")
+            open_friends();
         else if (id == "saves")
             open_saves();
         else if (id == "settings")
@@ -191,6 +203,10 @@ class SavesKeys : public Rml::EventListener {
     void ProcessEvent(Rml::Event &event) override;
 };
 
+class FriendsKeys : public Rml::EventListener {
+    void ProcessEvent(Rml::Event &event) override;
+};
+
 /* Controls screen: a block is one part of the pad, a cell one layout's answer
  * for one control. */
 struct Cell {
@@ -224,9 +240,10 @@ struct Frontend {
     ControlsKeys controls_keys;
     GamertagsKeys gamertags_keys;
     SavesKeys saves_keys;
+    FriendsKeys friends_keys;
     Rml::Context *context = nullptr;
     Rml::ElementDocument *launch = nullptr, *settings = nullptr, *controls = nullptr, *gamertags = nullptr;
-    Rml::ElementDocument *saves = nullptr;
+    Rml::ElementDocument *saves = nullptr, *friends = nullptr;
     Rml::ElementDocument *setup = nullptr;      /* only in the setup program, which has no others */
 
     Rml::DataModelHandle model;
@@ -279,6 +296,16 @@ struct Frontend {
     bool play_next = false;             /* --play: the game starts once the question is answered */
     bool started = false;               /* the game has the save now */
     Rml::String saves_focus;
+
+    Rml::DataModelHandle friends_model;
+    Rml::String friends_mode = "main";  /* or download, code, room */
+    Rml::String friends_help, friends_focus;
+    bool has_rooms = false, can_host = false;
+    RoomStatus room = {};
+    bool room_ready = false;            /* PSO can go online in it */
+    Rml::String room_code, room_text;
+    std::vector<Rml::String> people, code_keys;
+    bool leaving = false;               /* Leave has been pressed once */
 
     Rml::DataModelHandle setup_model;
     Rml::String setup_state, setup_text;
@@ -409,6 +436,7 @@ static bool bind_settings()
     m.Bind("paused", &s_ui->paused);
     m.Bind("exiting", &s_ui->exiting);
     m.Bind("hide_unsupported", &s_ui->hide_unsupported);
+    m.Bind("rooms", &s_ui->has_rooms);
     m.BindEventCallback("focus", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
         s_ui->exiting = false;
         s_ui->model.DirtyVariable("exiting");
@@ -434,6 +462,9 @@ static bool bind_settings()
     });
     m.BindEventCallback("controls", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
         open_controls();
+    });
+    m.BindEventCallback("friends", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        open_friends();
     });
     m.BindEventCallback("gamertags", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
         open_gamertags(false);
@@ -1156,6 +1187,221 @@ bool frontend_sync(bool play)
     return false;
 }
 
+/* ── Friends screen: rooms (rooms/rooms.h) ─────────────────── */
+
+static const char s_code_letters[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+void frontend_rooms(const RoomsApi *api) { s_rooms = api; }
+
+static void friends_show(const char *mode, const char *focus, const char *help = "")
+{
+    s_ui->friends_mode = mode;
+    s_ui->friends_help = help;
+    s_ui->friends_focus = focus;
+    s_ui->leaving = false;
+    s_ui->friends_model.DirtyAllVariables();
+}
+
+/* What to press next, in each state of a room. */
+static const char *room_focus()
+{
+    const RoomStatus &r = s_ui->room;
+
+    if (r.state == ROOM_FAILED)
+        return "#roomback";
+    if (!s_ui->room_ready)
+        return "#leave";
+    return !s_ui->ingame ? "#go" : r.hosting ? "#copy" : "#roomback";
+}
+
+/* The room's state, which changes by itself. */
+static void refresh_friends()
+{
+    RoomStatus now;
+
+    if (!s_rooms)
+        return;
+    s_rooms->status(&now);
+    if (!memcmp(&now, &s_ui->room, sizeof now))
+        return;
+    const bool moved = now.state != s_ui->room.state;
+    s_ui->room = now;
+    s_ui->room_ready = now.hosting ? now.state == ROOM_WAITING : now.state == ROOM_LINKED;
+    s_ui->room_code = Rml::String(now.code, strnlen(now.code, 4)) + "-" + (strlen(now.code) > 4 ? now.code + 4 : "");
+    s_ui->room_text = now.text;
+    s_ui->people.clear();
+    if (now.hosting)
+        for (int i = 0; i < now.friends; i++)
+            s_ui->people.push_back(now.names[i]);
+    s_ui->friends_model.DirtyAllVariables();
+    if (moved && s_ui->friends_mode == "room") {
+        if (now.state == ROOM_OFF)
+            friends_show("main", "#join");
+        else
+            s_ui->friends_focus = room_focus();
+    }
+}
+
+static void open_friends()
+{
+    s_ui->launch->Hide();
+    s_ui->settings->Hide();
+    s_ui->friends->Show();
+    refresh_friends();
+    s_ui->can_host = s_rooms->server() != ROOM_SERVER_NONE;
+    if (s_ui->room.state == ROOM_OFF)
+        friends_show("main", s_ui->can_host ? "#host" : "#join");
+    else
+        friends_show("room", room_focus());
+}
+
+static void close_friends()
+{
+    Rml::ElementDocument *to = s_ui->ingame ? s_ui->settings : s_ui->launch;
+
+    s_ui->friends->Hide();
+    to->Show();
+    to->GetElementById("friends")->Focus();
+}
+
+static const char *my_name() { return gamertag_count() ? gamertag_get(0)->name : "Player"; }
+
+static void host_room()
+{
+    s_rooms->host(my_name());
+    refresh_friends();
+    friends_show("room", "#leave");
+}
+
+static Rml::String typed_code() { return s_ui->friends->GetElementById("code")->GetAttribute<Rml::String>("value", ""); }
+
+static void type_code(const Rml::String &code)
+{
+    s_ui->friends->GetElementById("code")->SetAttribute("value", code);
+}
+
+static void join_room()
+{
+    char code[ROOM_CODE_LEN + 1];
+
+    if (!s_rooms->read_code(typed_code().c_str(), code)) {
+        s_ui->friends_help = "A code has 8 letters and digits, and never I, O, 0 or 1.";
+        s_ui->friends_model.DirtyVariable("help");
+        return;
+    }
+    s_rooms->join(code, my_name());
+    refresh_friends();
+    friends_show("room", "#leave");
+}
+
+static void friends_back()
+{
+    if (s_ui->friends_mode == "download")
+        friends_show("main", "#host");
+    else if (s_ui->friends_mode == "code")
+        friends_show("main", "#join");
+    else {
+        if (s_ui->friends_mode == "room" && s_ui->room.state == ROOM_FAILED) {
+            s_rooms->leave();
+            refresh_friends();
+            return;
+        }
+        close_friends();
+    }
+}
+
+void FriendsKeys::ProcessEvent(Rml::Event &event)
+{
+    if (event.GetParameter<int>("key_identifier", 0) == Rml::Input::KI_ESCAPE)
+        friends_back();
+}
+
+static bool bind_friends()
+{
+    Rml::DataModelConstructor m = s_ui->context->CreateDataModel("friends");
+    if (!m)
+        return false;
+    for (const char *c = s_code_letters; *c; c++)
+        s_ui->code_keys.push_back(Rml::String(1, *c));
+    m.Bind("mode", &s_ui->friends_mode);
+    m.Bind("help", &s_ui->friends_help);
+    m.Bind("ingame", &s_ui->ingame);
+    m.Bind("can_host", &s_ui->can_host);
+    m.Bind("keys", &s_ui->code_keys);
+    m.Bind("state", &s_ui->room.state);
+    m.Bind("hosting", &s_ui->room.hosting);
+    m.Bind("percent", &s_ui->room.percent);
+    m.Bind("ready", &s_ui->room_ready);
+    m.Bind("code", &s_ui->room_code);
+    m.Bind("text", &s_ui->room_text);
+    m.Bind("people", &s_ui->people);
+    m.Bind("leaving", &s_ui->leaving);
+    m.BindEventCallback("focus", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        s_ui->leaving = false;
+        s_ui->friends_model.DirtyVariable("leaving");
+    });
+    m.BindEventCallback("host", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        if (s_rooms->server() == ROOM_SERVER_MISSING)
+            friends_show("download", "#download");
+        else
+            host_room();
+    });
+    m.BindEventCallback("download", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        host_room();
+    });
+    m.BindEventCallback("join", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        type_code("");
+#if defined(__ANDROID__)
+        friends_show("code", "button.key");     /* the box would bring up the keyboard */
+#else
+        friends_show("code", "#code");
+#endif
+    });
+    m.BindEventCallback("key", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        const Rml::String code = typed_code();
+        if (code.size() < ROOM_CODE_LEN)
+            type_code(code + s_ui->code_keys[args[0].Get<int>()]);
+        if (code.size() + 1 >= ROOM_CODE_LEN)
+            s_ui->friends_focus = "#enter";
+    });
+    m.BindEventCallback("erase", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        const Rml::String code = typed_code();
+        type_code(code.substr(0, code.empty() ? 0 : code.size() - 1));
+    });
+    m.BindEventCallback("enter", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        join_room();
+    });
+    /* Enter in the box. */
+    m.BindEventCallback("typed", [](Rml::DataModelHandle, Rml::Event &event, const Rml::VariantList &) {
+        if (event.GetParameter<bool>("linebreak", false))
+            join_room();
+    });
+    m.BindEventCallback("play", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        close_friends();
+        play();
+    });
+    m.BindEventCallback("copy", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        s_ui->system.SetClipboardText(s_ui->room_code);
+        s_ui->friends_help = "Copied. Paste it in a message to your friends.";
+        s_ui->friends_model.DirtyVariable("help");
+    });
+    /* Twice, if it cuts anybody off. */
+    m.BindEventCallback("leave", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        if (!s_ui->leaving && (s_ui->room.friends || s_ui->room.state == ROOM_LINKED)) {
+            s_ui->leaving = true;
+            s_ui->friends_model.DirtyVariable("leaving");
+            return;
+        }
+        s_rooms->leave();
+        refresh_friends();
+    });
+    m.BindEventCallback("back", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        friends_back();
+    });
+    s_ui->friends_model = m.GetModelHandle();
+    return true;
+}
+
 /* ── Setup screen ──────────────────────────────────────────── */
 #if defined(_WIN32)
 
@@ -1229,7 +1475,7 @@ static void keep_focus()
 bool frontend_visible()
 {
     return s_ui->setup || s_ui->launch->IsVisible() || s_ui->settings->IsVisible() || s_ui->controls->IsVisible()
-        || s_ui->gamertags->IsVisible() || s_ui->saves->IsVisible();
+        || s_ui->gamertags->IsVisible() || s_ui->saves->IsVisible() || s_ui->friends->IsVisible();
 }
 
 #if !defined(_WIN32)
@@ -1244,6 +1490,7 @@ void frontend_in_game()
     s_ui->ingame = true;
     s_ui->model.DirtyVariable("ingame");
     s_ui->controls_model.DirtyVariable("ingame");
+    s_ui->friends_model.DirtyVariable("ingame");
     s_ui->from_settings = true;     /* there is no launch screen to go back to */
     s_ui->launch->Hide();
 }
@@ -1305,14 +1552,16 @@ static bool load_screens(bool setup)
         return false;
 #endif
     }
-    if (s_ui->context && bind_settings() && bind_controls() && bind_gamertags() && bind_saves()) {
+    if (s_ui->context && bind_settings() && bind_controls() && bind_gamertags() && bind_saves()
+        && bind_friends()) {
         s_ui->launch = s_ui->context->LoadDocument("ui/launch.rml");
         s_ui->settings = s_ui->context->LoadDocument("ui/settings.rml");
         s_ui->controls = s_ui->context->LoadDocument("ui/controls.rml");
         s_ui->gamertags = s_ui->context->LoadDocument("ui/gamertags.rml");
         s_ui->saves = s_ui->context->LoadDocument("ui/saves.rml");
+        s_ui->friends = s_ui->context->LoadDocument("ui/friends.rml");
     }
-    if (!s_ui->launch || !s_ui->settings || !s_ui->controls || !s_ui->gamertags || !s_ui->saves) {
+    if (!s_ui->launch || !s_ui->settings || !s_ui->controls || !s_ui->gamertags || !s_ui->saves || !s_ui->friends) {
         frontend_shutdown();
         return false;
     }
@@ -1326,6 +1575,11 @@ static bool load_screens(bool setup)
     s_ui->gamertags->AddEventListener(Rml::EventId::Keydown, &s_ui->gamertags_keys);
     s_ui->saves->AddEventListener(Rml::EventId::Mousemove, &s_ui->hover);
     s_ui->saves->AddEventListener(Rml::EventId::Keydown, &s_ui->saves_keys);
+    s_ui->friends->AddEventListener(Rml::EventId::Mousemove, &s_ui->hover);
+    s_ui->friends->AddEventListener(Rml::EventId::Keydown, &s_ui->friends_keys);
+    s_ui->has_rooms = s_rooms != nullptr;
+    if (!s_rooms)
+        s_ui->launch->GetElementById("friends")->SetProperty("display", "none");
     s_ui->context->Update();    /* makes the rows */
     s_ui->launch->Show();
     return true;
@@ -1493,6 +1747,7 @@ void frontend_draw(int width, int height)
     {
         refresh_rows();
         refresh_controls();
+        refresh_friends();
 #if defined(__ANDROID__)
         poll_picker();
 #endif
@@ -1507,6 +1762,11 @@ void frontend_draw(int width, int height)
         if (Rml::Element *e = s_ui->saves->QuerySelector(s_ui->saves_focus))
             e->Focus();
         s_ui->saves_focus.clear();
+    }
+    if (!s_ui->friends_focus.empty() && s_ui->friends->IsVisible()) {
+        if (Rml::Element *e = s_ui->friends->QuerySelector(s_ui->friends_focus))
+            e->Focus();
+        s_ui->friends_focus.clear();
     }
     s_ui->render.BeginFrame();
     s_ui->context->Render();

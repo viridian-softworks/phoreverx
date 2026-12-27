@@ -16,3 +16,7 @@ logs/
 /Phorever
 /ui/
 toolchain/
+
+# newserv, downloaded by the game for hosting (rooms/server_win32.cpp)
+/newserv/
+/newserv.part/

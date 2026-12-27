@@ -20,6 +20,7 @@
             </button>
         </div>
         <button id="controls" data-event-focus="focus(-1)" data-event-click="controls">Controls</button>
+        <button id="friends" data-if="ingame && rooms" data-event-focus="focus(-1)" data-event-click="friends">Friends</button>
         <button id="gamertags" data-if="!ingame" data-event-focus="focus(-1)" data-event-click="gamertags">Gamertags</button>
         <button id="back" data-event-focus="focus(-1)" data-event-click="back">{{ingame ? 'Back to the game' : 'Back'}}</button>
         <button id="exit" data-if="ingame" data-event-focus="focus(-1)" data-event-click="exit">{{exiting ? 'Press again to exit' : 'Exit game'}}</button>

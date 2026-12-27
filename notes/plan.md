@@ -145,8 +145,9 @@ Next is room-code co-op; the order of the rest isn't settled.
 - [ ] The rest of the two-network checklist (pass 75): the Dragon, 30 minutes in one session, cutting the link mid-game, both
       saves loading offline afterwards. All of it passed on one PC (passes 75 and 81); two real networks are left
 - [ ] More networks: how often does a direct link fail, and is a TURN relay needed?
-- [ ] The room-code bridge inside the game instead of a separate program (a design decision: ask first;
-      options in `notes/bridge-options.md`)
+- [x] Rooms: the room-code bridge inside the game, with Host and Join screens (pass 84; "Notes: rooms" below)
+- [ ] A room across two real networks with the version inside the game
+- [ ] Hosting on Linux and the Steam Deck: newserv has no ready-made Linux build
 - [x] A letter lost in chat ("ou" for "you", 2026-12-23): fixed, and most symbols too (pass 81)
 - [x] Typing a team name, a password and Guild Card text (pass 81)
 - [ ] Typing the server on the settings screen
@@ -265,17 +266,22 @@ scripted runs. The full list is in `notes/parity-checklist.md`; reopen this if a
 - [x] A clean HUD font as an option (pass 80)
 
 ### Further out
-- P2P online with room codes, for easy co-op with friends. Prototype `tools/p2p-bridge/` (pass 40): the host runs a
-  server, and PSO's TCP connections cross WebRTC data channels (libdatachannel), with signaling through a public
-  WebTorrent tracker and Google STUN, so there is nothing to administer. Worked on one PC through whole team games in
-  both episodes (pass 75, with the checklist for the real test), and across two real networks with a direct link
-  (2026-12-23, end of the report). Next: the rest of that checklist, and more networks to find how often a TURN relay
-  is needed (Cloudflare Realtime TURN's free tier is the candidate; Metered's Open Relay may be gone).
-  Two-PC test: both run `fetch_deps.ps1` and build (pass 40). Host: newserv with its xb port on 127.0.0.1:9500, then
-  `p2p_bridge host <ROOM>`. Friend: `p2p_bridge join <ROOM> --listen 127.0.0.1:9500`, then Phorever with the default
-  server. Listening on 9500 means any newserv reconnect to its address (127.0.0.1:9500) also goes through the bridge;
-  on one PC that port is newserv's, hence 9600 there. The logs print the gathered candidates and the chosen route (`typ host` / `srflx` / `relay`).
+- [x] P2P online with room codes, for easy co-op with friends: prototype (pass 40), one PC (pass 75), two real networks with a direct link
+  (2026-12-23), then inside the game (pass 84). Open: how often a TURN relay is needed (Cloudflare Realtime TURN's free tier is the
+  candidate for one of ours).
 - [x] Linux and Android (notes below; what is left on Android is above)
+
+### Notes: rooms
+`rooms/` is a library in the game (C interface: `rooms.h`). Decided with the user on 2026-12-26, options in `notes/bridge-options.md`: on
+threads of its own; the host's game starts newserv; no relay of ours; newserv downloaded on the host's yes, never shipped.
+- **Finding each other.** The code (8 of 32 letters and digits) gives, through PBKDF2, the room's name on two public WebTorrent trackers and
+  an AES-256-GCM key. Offers and answers, which hold IP addresses, are sealed with it, so the trackers' certificates needn't be checked.
+- **The link.** One WebRTC connection per friend (libdatachannel); each of PSO's TCP connections is a data channel in it. PSO still speaks TCP to
+  127.0.0.1: in a room `connect()` in `src/xnet_shim.c` goes to `rooms_port()`, whatever the address. Outside one, `[Online] Server` counts.
+- **The server.** `rooms/server_win32.cpp`: one fixed release, checked by SHA-256, unpacked to `newserv/`. Its own `config.json` is edited to
+  listen on 127.0.0.1 only and not to log what players send. It runs in a job that ends with the game. `server_none.cpp`: no hosting.
+- **Tests.** `rooms_test` (`cmake -S rooms`; not into `build/rooms`, which is the game's). `PSO_ROOM=host` or `PSO_ROOM=<code>` for games without a
+  window; `PSO_ROOM_LOG=1` for the library's log; `PSO_ROOM_TRACKER`, `PSO_ROOM_RELAY`.
 
 ### Furthest out
 - Mod support

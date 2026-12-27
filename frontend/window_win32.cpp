@@ -945,6 +945,7 @@ int window_main(const WindowGame *game, const WindowOptions *o)
         timeEndPeriod(1);
         return fail(L"Could not start Direct3D 11. The game needs a graphics card that supports it.");
     }
+    frontend_rooms(game ? game->rooms : nullptr);
     if (!frontend_init(s_hwnd, s_dev, o->setup != 0)) {
         timeEndPeriod(1);
         return fail(L"Could not load the screens from the \"ui\" folder beside the program.");
