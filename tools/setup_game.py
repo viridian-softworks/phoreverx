@@ -36,7 +36,7 @@ DISC = os.path.join(ROOT, "private", "disc")
 BUILD = os.path.join(ROOT, "build", "player")
 LOG = os.path.join(ROOT, "logs", "setup.log")
 NATIVE = "--native" in sys.argv[1:]
-GAME = "Phorever" if NATIVE else "Phorever.exe"
+GAME = "PhoreverX" if NATIVE else "PhoreverX.exe"
 
 sys.path.insert(0, SDK)
 from tools.xiso.xdvdfs import Xiso, XisoError  # noqa: E402

@@ -1,4 +1,4 @@
-package org.phorever;
+package org.phoreverx;
 
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
@@ -17,7 +17,7 @@ public class Game extends SDLActivity {
 
     @Override public void loadLibraries() { System.load(library()); }
     @Override protected String getMainSharedObject() { return library(); }
-    @Override protected String getMainFunction() { return "phorever_main"; }        // host_android.c
+    @Override protected String getMainFunction() { return "phoreverx_main"; }        // host_android.c
     @Override protected String[] getArguments() { return new String[] { getExternalFilesDir(null).getPath() }; }
 
     private static native boolean saving();                                         // host_android.c
@@ -53,7 +53,7 @@ public class Game extends SDLActivity {
                 for (int n; (n = in.read(b)) > 0; out.write(b, 0, n))
                     if ((total += n) > 100L << 20) throw new IOException("too large for a save");
             } catch (Exception e) {
-                android.util.Log.e("Phorever", "save file", e);
+                android.util.Log.e("PhoreverX", "save file", e);
                 picked(3);
                 return;
             }

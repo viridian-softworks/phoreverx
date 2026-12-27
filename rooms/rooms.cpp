@@ -107,7 +107,7 @@ struct Keys {
 
     explicit Keys(const string &code)
     {
-        static const char salt[] = "phorever room 1";       /* another number: rooms of another kind */
+        static const char salt[] = "phorever room 1";       /* another text: rooms of another kind */
         unsigned char out[10 + sizeof key];
         char hex[21];
         mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256, (const unsigned char *)code.data(), code.size(),

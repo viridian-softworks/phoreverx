@@ -57,7 +57,7 @@ Order: sections 1-3 with Forest (the plan's Forest run), then the rest of Episod
 xemu can't settle these, or nothing has been compared yet. For pictures, use the same class, spot and camera angle
 on both, and note the Xbox's video mode (480i or 480p, widescreen or not).
 
-| Check                         | What to look for                                        | Phorever so far       | Real Xbox |
+| Check                         | What to look for                                        | PhoreverX so far       | Real Xbox |
 |-------------------------------|---------------------------------------------------------|-----------------------|-----------|
 | Combat in Forest 1            | enemy behavior, hit timing, damage numbers, drops       | feels right; damage the same | damage: below |
 | Lens flare in Forest 1        | circles and rays when the camera faces the sun          | present; as bright as xemu | present |
@@ -70,7 +70,7 @@ on both, and note the Xbox's video mode (480i or 480p, widescreen or not).
 | Forest 1 map on arrival       | a grey floor shape, or only red doors and the arrow?    | depends on the layout | grey shape on arrival and in room 3 (one layout) |
 
 Lens flare brightness depends strongly on the angle: opacity is 0.7 x ((c - 0.6) x 3)^4, where c is the cosine of the angle
-between the camera and the sun (`0x000D8930`). 34 degrees off gives 0.16, 27 degrees 0.41. Measured in Forest 1, Phorever and
+between the camera and the sun (`0x000D8930`). 34 degrees off gives 0.16, 27 degrees 0.41. Measured in Forest 1, PhoreverX and
 xemu both fit it (2026-12-14). Compare only with the sun at the same height on the screen.
 
 City speed on the Xbox: a 23 s run across Pioneer 2, filmed at 59.8 fps. The picture changed on every second video frame,
@@ -87,7 +87,7 @@ To compare, make a new HUmar with section ID SKYLY and keep the starting equipme
 - Carried by then: 3 Sabers (one equipped), Frame, Mag, 7 Monomate, 5 Monofluid, 1 Antiparalysis, 364 Meseta. Drops are
   random, so only the kinds and rough amounts compare.
 
-Phorever: the same at level 1 (all three Status pages' numbers and the Item List) and at level 2 (HP, TP and the six main stats).
+PhoreverX: the same at level 1 (all three Status pages' numbers and the Item List) and at level 2 (HP, TP and the six main stats).
 The damage below is the same too.
 
 | Forest 1, against a Booma | Damage |

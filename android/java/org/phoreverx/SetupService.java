@@ -1,4 +1,4 @@
-package org.phorever;
+package org.phoreverx;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -55,7 +55,7 @@ public class SetupService extends Service {
     private Notification note(String s, boolean done) {
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, Setup.class), PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, "setup").setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(done ? "Phorever is ready" : "Setting up Phorever").setContentText(s)
+            .setContentTitle(done ? "PhoreverX is ready" : "Setting up PhoreverX").setContentText(s)
             .setContentIntent(open).setOngoing(!done).setAutoCancel(done).setOnlyAlertOnce(true).build();
     }
 
@@ -72,7 +72,7 @@ public class SetupService extends Service {
     private void work(Uri iso) {
         File files = getFilesDir(), data = getExternalFilesDir(null);
         PowerManager.WakeLock lock = getSystemService(PowerManager.class)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "phorever:setup");
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "phoreverx:setup");
         lock.acquire();
         boolean done = false;
         try {
@@ -88,7 +88,7 @@ public class SetupService extends Service {
                 copy(iso, new File(data, "pso.iso"));
             if (!unpacked && !new File(data, "pso.iso").exists()) {
                 needDisc = true;
-                show("Phorever builds the game from your own disc image: the US version of Phantasy Star Online "
+                show("PhoreverX builds the game from your own disc image: the US version of Phantasy Star Online "
                      + "Episode I & II for the Xbox. Choose the file, an .iso of about 2 GB, on this device. "
                      + "It takes about 20 minutes, and 6 GB of free space.");
                 return;

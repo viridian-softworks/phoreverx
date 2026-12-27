@@ -120,7 +120,7 @@ def link():
     if os.path.exists(SO):
         os.remove(SO)
     run([FILES + "/bin/clang++", *TARGET, "--ld-path=" + FILES + "/bin/ld.lld", "-shared", "-nostdlib++", "-pthread",
-         "-Wl,-Bsymbolic", "-Wl,--gc-sections", "-Wl,--undefined=phorever_main", "-Wl,--undefined=JNI_OnLoad", *args,
+         "-Wl,-Bsymbolic", "-Wl,--gc-sections", "-Wl,--undefined=phoreverx_main", "-Wl,--undefined=JNI_OnLoad", *args,
          "-Wl,-Bstatic", "-lc++_static", "-lc++abi", "-Wl,-Bdynamic", "-o", SO])
     # Not stripped: SuspendThread looks the game's functions up in it (win32_compat.c).
     os.chmod(SO, 0o500)

@@ -33,7 +33,7 @@ using std::string;
 #define KEEP          10                /* snapshots in the sync folder, and backups */
 #define PARENTS_MAX   200
 #define SAVE_MAX      (64u << 20)       /* bytes; PSO's is 1.4 MB */
-#define MANIFEST      "phorever.ini"    /* in the zip */
+#define MANIFEST      "phorever.ini"    /* in the zip; the name before 0.3.0, kept so that older saves still open */
 #define STATE         "sync.ini"        /* the same in the save folder: the snapshot this save is */
 #define READY         "sync.ready"      /* a whole save, to replace the one here */
 
@@ -238,7 +238,7 @@ static string new_id()
 
 static string stamp_text(const Stamp &s)
 {
-    string t = "; Which snapshot of the save this is, for Phorever's sync folder.\r\nFormat = 1\r\nId = " + s.id +
+    string t = "; Which snapshot of the save this is, for PhoreverX's sync folder.\r\nFormat = 1\r\nId = " + s.id +
                "\r\nDevice = " + s.device + "\r\nTime = " + std::to_string(s.time) + "\r\nSave = " + s.print + "\r\n";
     if (!s.same.empty())
         t += "Same = " + s.same + "\r\n";
@@ -423,7 +423,7 @@ static Save zip_read(const fs::path &path, Stamp &stamp)
         const size_t local = get(in, at + 42, 4);
         if (get(in, at, 4) != 0x02014B50 || get(in, at + 10, 2) != 0 || get(in, at + 20, 4) != size ||
             get(in, local, 4) != 0x04034B50)
-            throw std::runtime_error("not a zip Phorever made");
+            throw std::runtime_error("not a zip PhoreverX made");
         const size_t data = local + 30 + get(in, local + 26, 2) + get(in, local + 28, 2);
         if (data > in.size() || in.size() - data < size || in.size() - at < 46 + (size_t)name)
             throw std::runtime_error("not a whole zip");
@@ -535,7 +535,7 @@ static std::vector<Snapshot> read_snapshots(const fs::path &folder, int &bad)
     bad = 0;
     for (const auto &e : fs::directory_iterator(folder)) {
         const string name = e.path().filename().u8string();
-        if (name.compare(0, 9, "Phorever-") || e.path().extension() != ".zip")
+        if (name.compare(0, 8, "Phorever") /* "Phorever-" before 0.3.0 */ || e.path().extension() != ".zip")
             continue;
         try {
             Snapshot s{ e.path(), {} };
@@ -553,7 +553,7 @@ static std::vector<Snapshot> read_snapshots(const fs::path &folder, int &bad)
 /* Written under another name first: the sync program should never take half a zip. */
 static void publish(const fs::path &folder, const Save &save, const Stamp &stamp)
 {
-    const string name = "Phorever-" + time_text(stamp.time, "%Y-%m-%d-%H%M%S") + "-" + stamp.device +
+    const string name = "PhoreverX-" + time_text(stamp.time, "%Y-%m-%d-%H%M%S") + "-" + stamp.device +
                         "-" + stamp.id.substr(0, 4);
     const fs::path file = folder / (name + ".zip");
     const fs::path part = folder / ("." + name + ".tmp");
@@ -666,7 +666,7 @@ SyncResult sync_start(string &message)
             return SYNC_OFF;
         fs::create_directories(save_path());
         if (!lock_save()) {
-            message = "Not synced: another Phorever is using this save.";
+            message = "Not synced: another PhoreverX is using this save.";
             return SYNC_DONE;
         }
         if (unfinished)
@@ -784,7 +784,7 @@ string save_about()
 
 string save_export_name()
 {
-    return "Phorever-" + time_text(std::time(nullptr), "%Y-%m-%d-%H%M%S") + "-" + this_device() + ".zip";
+    return "PhoreverX-" + time_text(std::time(nullptr), "%Y-%m-%d-%H%M%S") + "-" + this_device() + ".zip";
 }
 
 bool save_export(const string &to, string &message)
@@ -830,7 +830,7 @@ bool save_import_check(const string &path, string &about, string &warning, strin
         s_import = zip_read(fs::u8path(path), stamp);
     } catch (const std::exception &e) {
         fprintf(stderr, "[SYNC] %s: %s\n", path.c_str(), e.what());
-        message = "That file isn't a whole Phorever save. Your save hasn't changed.";
+        message = "That file isn't a whole PhoreverX save. Your save hasn't changed.";
         return false;
     }
     try {
@@ -869,7 +869,7 @@ bool save_import(string &message)
     try {
         fs::create_directories(save_path());
         if (!lock_save()) {
-            message = "Not imported: another Phorever is using this save.";
+            message = "Not imported: another PhoreverX is using this save.";
             return false;
         }
         replace_save(save_path(), s_import, s_import_as);

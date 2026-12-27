@@ -1,4 +1,4 @@
-package org.phorever;
+package org.phoreverx;
 
 import android.Manifest;
 import android.app.Activity;

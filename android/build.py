@@ -2,7 +2,7 @@
 
     python android/build.py <tools folder>
 
-The APK, android/build/phorever.apk, has no game code: our own code compiled, the
+The APK, android/build/phoreverx.apk, has no game code: our own code compiled, the
 recompiler, and Clang and Python (Termux's) to build the game on the device
 (build_game.py). The tools folder has:
 
@@ -159,7 +159,7 @@ def add_termux(z):
     the app run; links.txt gives their real names back. The rest goes in tools.zip."""
     tar = tarfile.open(TOOLS + "/termux.tar")
     members = {m.name: m for m in tar}
-    prefix = "/data/local/tmp/phorever/rc/"
+    prefix = "/data/local/tmp/phorever/rc/"    # where termux.tar was made
     done, links = {}, []
 
     def real(name):
@@ -241,7 +241,7 @@ def add_licences(z):
 
 
 def package():
-    sources = [HERE + "/java/org/phorever/" + f for f in os.listdir(HERE + "/java/org/phorever")]
+    sources = [HERE + "/java/org/phoreverx/" + f for f in os.listdir(HERE + "/java/org/phoreverx")]
     sdl = TOOLS + "/sdl/android-project/app/src/main/java/org/libsdl/app/"
     sources += [sdl + f for f in os.listdir(sdl)]
     run(JDK + "javac.exe", "-nowarn", "-source", "11", "-target", "11", "-encoding", "UTF-8", "-cp", ANDROID_JAR,
@@ -260,9 +260,9 @@ def package():
     key = REPO + "/private/android-debug.keystore"
     if not os.path.exists(key):
         run(JDK + "keytool.exe", "-genkeypair", "-keystore", key, "-storepass", "android", "-keypass", "android",
-            "-alias", "debug", "-keyalg", "RSA", "-validity", "10000", "-dname", "CN=Phorever debug")
+            "-alias", "debug", "-keyalg", "RSA", "-validity", "10000", "-dname", "CN=PhoreverX debug")
     run(JDK + "java.exe", "-jar", BUILD_TOOLS + "lib/apksigner.jar", "sign", "--ks", key, "--ks-pass", "pass:android",
-        "--out", OUT + "/phorever.apk", OUT + "/aligned.apk")
+        "--out", OUT + "/phoreverx.apk", OUT + "/aligned.apk")
 
 
 shutil.rmtree(OUT, ignore_errors=True)
@@ -275,4 +275,4 @@ with Tools(OUT + "/tools.zip", "w", zipfile.ZIP_DEFLATED) as z:
     add_termux(z)
     add_licences(z)
 package()
-print("%s/phorever.apk: %.0f MB" % (OUT, os.path.getsize(OUT + "/phorever.apk") / 1e6))
+print("%s/phoreverx.apk: %.0f MB" % (OUT, os.path.getsize(OUT + "/phoreverx.apk") / 1e6))

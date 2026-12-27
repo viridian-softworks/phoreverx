@@ -368,8 +368,8 @@ the game's input, and pauses it offline if "Pause in this menu" is on (pass 76);
 - [x] Setup app in the same style (below, and pass 21)
 
 ### Notes: guided setup
-Works (pass 21). `tools/package_setup.ps1` makes `out/Phorever-Setup.zip`; the player unpacks it, starts
-`Phorever Setup.exe` and picks their ISO. From a clone, `python tools/setup_game.py <iso>` does the same work.
+Works (pass 21). `tools/package_setup.ps1` makes `out/PhoreverX-Setup.zip`; the player unpacks it, starts
+`PhoreverX Setup.exe` and picks their ISO. From a clone, `python tools/setup_game.py <iso>` does the same work.
 Still to do:
 - [ ] Try it on a PC that has never had developer tools
 - [ ] Updating an installed game without starting over
@@ -405,7 +405,7 @@ launch screen says so).
 into it, so a sync can catch a save half written. Linux has only `RECOMP_SAVE_DIR`, and Android's saves are in the
 app's `Android/data` folder, which other apps generally can't reach.
 
-**Snapshot.** One zip, such as `Phorever-2026-12-22-1845-Deck.zip`, with `UDATA`, `TDATA`, `gamertags.ini` and a
+**Snapshot.** One zip, such as `PhoreverX-2026-12-22-1845-Deck.zip`, with `UDATA`, `TDATA`, `gamertags.ini` and a
 manifest: format version, snapshot ID, parent snapshot ID, device name, time, and a checksum for each file. No
 `Partition*.img`, `Cache` or `TitleCache`. The checksums catch a partly synced file. It is written under a temporary
 name and renamed when whole, where the platform allows that.

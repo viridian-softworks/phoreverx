@@ -167,7 +167,7 @@ bool setup_play()
 {
     STARTUPINFOW si = {};
     PROCESS_INFORMATION pi = {};
-    const std::wstring game = beside(L"Phorever.exe"), root = beside(L"");
+    const std::wstring game = beside(L"PhoreverX.exe"), root = beside(L"");
 
     si.cb = sizeof si;
     if (!CreateProcessW(game.c_str(), nullptr, nullptr, nullptr, FALSE, 0, nullptr, root.c_str(), &si, &pi))

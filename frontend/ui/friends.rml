@@ -16,8 +16,8 @@
         </div>
         <div data-if="mode == 'download'">
             <p class="text">The host's PC runs the PSO server for the room. That is newserv, a free program by Martin Michelsen,
-                which isn't part of Phorever.</p>
-            <p class="text">Phorever can download it from its page, github.com/fuzziqersoftware/newserv (47 MB), into its own folder.
+                which isn't part of PhoreverX.</p>
+            <p class="text">PhoreverX can download it from its page, github.com/fuzziqersoftware/newserv (47 MB), into its own folder.
                 This is needed only once, and only by the host.</p>
             <button id="download" data-event-click="download">Download and host</button>
             <button id="cancel" data-event-click="back">Cancel</button>

@@ -1,9 +1,9 @@
 <#
 .SYNOPSIS
-    Makes out\Phorever-Setup.zip, the download for players.
+    Makes out\PhoreverX-Setup.zip, the download for players.
 
 .DESCRIPTION
-    Players unpack it, start "Phorever Setup.exe" and choose their disc image; the
+    Players unpack it, start "PhoreverX Setup.exe" and choose their disc image; the
     setup builds the game in that folder (tools/setup_game.py). In the zip:
       - this repository and its submodules at HEAD, with patches/sdk-local.patch
         applied. Only committed files go in, so nothing from private/, no
@@ -11,7 +11,7 @@
       - toolchain\: Zig, Python with capstone, CMake and Ninja, so that players
         need no compiler of their own. Each is the official download, checked
         against its published SHA-256 and shipped as it is, with its licence
-      - "Phorever Setup.exe", built here with that same Zig
+      - "PhoreverX Setup.exe", built here with that same Zig
     Downloads are kept in out\downloads.
 
     The list of tools and how they are packed follow Nightfire-Recomp's
@@ -24,10 +24,10 @@ $ProgressPreference = 'SilentlyContinue'
 $root = Split-Path -Parent $PSScriptRoot
 $out = Join-Path $root 'out'
 $downloads = Join-Path $out 'downloads'
-$stage = Join-Path $out 'Phorever'
+$stage = Join-Path $out 'PhoreverX'
 $toolchain = Join-Path $stage 'toolchain'
 $licenses = Join-Path $toolchain 'licenses'
-$zip = Join-Path $out 'Phorever-Setup.zip'
+$zip = Join-Path $out 'PhoreverX-Setup.zip'
 $tar = Join-Path $env:SystemRoot 'System32\tar.exe'    # Git's tar can't read zips
 
 # The versions the game has been built with. A different capstone may read the
@@ -126,10 +126,10 @@ if (Test-Path $build) { Remove-Item -Recurse -Force $build }
 & $cmake -S (Join-Path $stage 'frontend') -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release `
     "-DCMAKE_MAKE_PROGRAM=$toolchain\ninja\ninja.exe" "-DZIG_EXE=$toolchain\zig\zig.exe" `
     "-DCMAKE_TOOLCHAIN_FILE=$stage\cmake\zig-windows.cmake" | Out-Null
-& $cmake --build $build --target phorever_setup -- --quiet
-Copy-Item (Join-Path $build 'bin\phorever_setup.exe') (Join-Path $stage 'Phorever Setup.exe')
+& $cmake --build $build --target phoreverx_setup -- --quiet
+Copy-Item (Join-Path $build 'bin\phoreverx_setup.exe') (Join-Path $stage 'PhoreverX Setup.exe')
 Copy-Item -Recurse (Join-Path $build 'bin\ui') (Join-Path $stage 'ui')
 
 if (Test-Path $zip) { Remove-Item $zip }
-& $tar -a -cf $zip -C $out Phorever
+& $tar -a -cf $zip -C $out PhoreverX
 Write-Host ("{0}, {1:N0} MB" -f $zip, ((Get-Item $zip).Length / 1MB)) -ForegroundColor Green

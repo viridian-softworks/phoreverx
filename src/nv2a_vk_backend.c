@@ -4,7 +4,7 @@
  * A port of nv2a_d3d11_backend.c, step by step, checked against it frame by
  * frame on Windows before it carries the Linux and Android builds. It compiles
  * the same HLSL (nv2a_hlsl.c) to SPIR-V with glslang's HLSL front end and
- * decodes textures with the same code (nv2a_tex.c). Written for Phorever,
+ * decodes textures with the same code (nv2a_tex.c). Written for PhoreverX,
  * with burnout3-sw's nv2a_vk (MIT) as the reference for Vulkan plumbing.
  *
  * Step 3 (this file so far): vertex programs and fixed-function T&L run on
@@ -446,7 +446,7 @@ static int instance_up(void)
 
     if (!vk_ok(volkInitialize(), "loading the Vulkan loader (vulkan-1)"))
         return 0;
-    app.pApplicationName = "Phorever";
+    app.pApplicationName = "PhoreverX";
     app.apiVersion = VK_API_VERSION_1_3;
     ci.pApplicationInfo = &app;
     if (val && val[0] == '1') {          /* needs the SDK's layer installed */

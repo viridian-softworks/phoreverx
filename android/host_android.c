@@ -38,9 +38,9 @@ static int fastest_cpu(void)
 
 static int s_cores;              /* how many the app may use, in front */
 
-__attribute__((visibility("default"))) int phorever_main(int argc, char **argv)
+__attribute__((visibility("default"))) int phoreverx_main(int argc, char **argv)
 {
-    char text[1024], *value, *args[] = { "phorever", NULL };
+    char text[1024], *value, *args[] = { "phoreverx", NULL };
     cpu_set_t set;
     int fd;
     FILE *f;
@@ -80,7 +80,7 @@ __attribute__((visibility("default"))) int phorever_main(int argc, char **argv)
 static struct { pid_t tid; cpu_set_t set; } s_kept[256];
 static int s_kept_count;
 
-JNIEXPORT void JNICALL Java_org_phorever_Game_keepCores(JNIEnv *env, jclass cls)
+JNIEXPORT void JNICALL Java_org_phoreverx_Game_keepCores(JNIEnv *env, jclass cls)
 {
     struct dirent *e;
     cpu_set_t own;
@@ -136,7 +136,7 @@ int android_picked(void)
     return __atomic_exchange_n(&s_picked, 0, __ATOMIC_ACQ_REL);
 }
 
-JNIEXPORT void JNICALL Java_org_phorever_Game_picked(JNIEnv *env, jclass cls, jint answer)
+JNIEXPORT void JNICALL Java_org_phoreverx_Game_picked(JNIEnv *env, jclass cls, jint answer)
 {
     (void)env;
     (void)cls;
@@ -144,7 +144,7 @@ JNIEXPORT void JNICALL Java_org_phorever_Game_picked(JNIEnv *env, jclass cls, ji
 }
 
 /* Game.java's saving(). */
-JNIEXPORT jboolean JNICALL Java_org_phorever_Game_saving(JNIEnv *env, jclass cls)
+JNIEXPORT jboolean JNICALL Java_org_phoreverx_Game_saving(JNIEnv *env, jclass cls)
 {
     (void)env;
     (void)cls;

@@ -1,15 +1,15 @@
-# Phorever
+# PhoreverX
 
-Phantasy Star Online Episode I & II for the Xbox, as a native 64-bit program for Windows and Linux
+Phantasy Star Online Episode I & II for the original Xbox, as a native 64-bit program for Windows and Linux
 (the Steam Deck included), with an early Android version.
 
-Phorever is a static recompilation: the game's x86 code is translated to C ahead of time and
+PhoreverX is a static recompilation: the game's x86 code is translated to C ahead of time and
 compiled for your machine. It is not an emulator. Only the Xbox kernel is replaced; the
 XDK libraries the game was built with (D3D8, DirectSound, XAPI, XNet, XOnline) are recompiled
 along with it and drive emulated hardware. Drawing goes through Direct3D 11 on Windows and Vulkan
 on Linux and Android.
 
-**No game data is included.** You need your own copy of the US disc. Phorever builds the game
+**No game data is included.** You need your own copy of the US disc. PhoreverX builds the game
 from your disc image on your own device.
 
 ##  Intent
@@ -71,23 +71,23 @@ US version**. Other versions are refused: the fixes in `src/` are made for that 
 
 ### Windows
 
-1. Download `Phorever-Setup.zip` and unpack it into the folder you want the game in.
-2. Start `Phorever Setup.exe` and choose your disc image.
+1. Download `PhoreverX-Setup.zip` and unpack it into the folder you want the game in.
+2. Start `PhoreverX Setup.exe` and choose your disc image.
 3. The setup unpacks the disc, recompiles the game and compiles it. It brings its own build
    tools (Zig, Python, CMake, Ninja), so you don't need a compiler. This takes a while.
-4. Start `Phorever.exe`.
+4. Start `PhoreverX.exe`.
 
 If the setup fails, its log is `logs\setup.log`. Running it again goes on from where it stopped.
 
 ### Linux and Steam Deck
 
-Unpack the same `Phorever-Setup.zip`, then in a terminal (Desktop Mode on a Deck), in that folder:
+Unpack the same `PhoreverX-Setup.zip`, then in a terminal (Desktop Mode on a Deck), in that folder:
 
 ```sh
 bash setup-linux.sh ~/path/to/pso.iso
 ```
 
-It fetches CMake, Ninja and Python into `toolchain/linux` and builds a native Linux `Phorever`
+It fetches CMake, Ninja and Python into `toolchain/linux` and builds a native Linux `PhoreverX`
 with your system's compiler, which took about 12 minutes on a Steam Deck. Start it from that folder,
 or add it to Steam as a non-Steam game (no Proton). It needs a graphics driver with Vulkan 1.3, a
 C/C++ compiler and the SDL2, OpenSSL and libepoxy development packages;
@@ -98,8 +98,8 @@ undoes it and those packages: the built game keeps working, but rebuilding needs
 If the Deck's buttons act as keyboard keys in Desktop Mode, your build is from before 2026-12-22: build
 it again, or set the game's launch options in Steam to `SDL_VIDEODRIVER=x11 %command%`.
 
-`bash setup-linux.sh --proton ~/path/to/pso.iso` builds `Phorever.exe` for Proton instead, with
-no packages to install. (`Phorever Setup.exe` itself can't build under Wine or Proton: Zig can't
+`bash setup-linux.sh --proton ~/path/to/pso.iso` builds `PhoreverX.exe` for Proton instead, with
+no packages to install. (`PhoreverX Setup.exe` itself can't build under Wine or Proton: Zig can't
 lock its cache there.)
 
 Builds from before 2026-12-19 showed no 3D under Proton (Wine's shader compiler refused the game's
@@ -107,7 +107,7 @@ Builds from before 2026-12-19 showed no 3D under Proton (Wine's shader compiler 
 
 ### Android
 
-Download `Phorever-Android.apk` and open it on the device (Android asks to allow apps from outside the store). It has no
+Download `PhoreverX-Android.apk` and open it on the device (Android asks to allow apps from outside the store). It has no
 game code. To build it yourself, on a Windows PC: `android/build.py` lists the tools it needs. On the device, choose your disc image when the app asks; it unpacks, recompiles and compiles the game
 there, also with the screen off, and goes on where it stopped if interrupted. The plan and what has been tested are in
 [`notes/android-app.md`](notes/android-app.md).
@@ -138,7 +138,7 @@ Both can be rebound in Settings > Controls.
 internet:
 
 - **Host a room** on a Windows PC and give your friends the code. Hosting needs newserv, a PSO server; the first time,
-  Phorever asks before it downloads it (47 MB) from newserv's own page.
+  PhoreverX asks before it downloads it (47 MB) from newserv's own page.
 - **Join a room** with that code, on Windows, Linux, Steam Deck or Android.
 
 Then choose ONLINE GAME, meet in the lobby and make a team. The room lasts as long as the host's game runs.
@@ -183,8 +183,8 @@ This is the developer path. Players should use the setup above.
 ### Clone
 
 ```powershell
-git clone --recurse-submodules https://github.com/viridian-softworks/phorever.git
-cd phorever
+git clone --recurse-submodules https://github.com/viridian-softworks/phoreverx.git
+cd phoreverx
 git -C sdk apply ..\patches\sdk-local.patch
 python -m venv .venv
 .venv\Scripts\pip install capstone
@@ -301,8 +301,8 @@ reason.
 .\tools\package_setup.ps1
 ```
 
-Makes `out\Phorever-Setup.zip`: the repository at HEAD (committed files only, so nothing from
-`private\`), the build tools checked against their published SHA-256, and `Phorever Setup.exe`.
+Makes `out\PhoreverX-Setup.zip`: the repository at HEAD (committed files only, so nothing from
+`private\`), the build tools checked against their published SHA-256, and `PhoreverX Setup.exe`.
 
 ## Credits
 
@@ -319,15 +319,15 @@ Licences for all of these are in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.
 
 Copyright (C) 2026 Viridian Softworks
 
-Phorever is free software: you can redistribute it and/or modify it under the terms of the GNU
+PhoreverX is free software: you can redistribute it and/or modify it under the terms of the GNU
 General Public License as published by the Free Software Foundation, either version 3 of the
 License, or (at your option) any later version. It is distributed in the hope that it will be
 useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
 FOR A PARTICULAR PURPOSE. See [`LICENSE`](LICENSE) for the full text.
 
-This covers Phorever's own code only. Third-party code keeps its own licence (see
+This covers PhoreverX's own code only. Third-party code keeps its own licence (see
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)). It does not cover Phantasy Star Online
 itself, or the code the setup generates from your disc, which remain SEGA's.
 
-Phantasy Star Online is a trademark of SEGA. Phorever is a fan project, not affiliated with or
+Phantasy Star Online is a trademark of SEGA. PhoreverX is a fan project, not affiliated with or
 endorsed by SEGA. It contains no game code or data.

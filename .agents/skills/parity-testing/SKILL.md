@@ -1,13 +1,13 @@
 ---
 name: parity-testing
 description: >-
-  Use this skill when running Phorever headless/muted test runs, isolating save
+  Use this skill when running PhoreverX headless/muted test runs, isolating save
   directories, using test cheats (RECOMP_INVINCIBLE, RECOMP_CHEAT_LIVE),
   checking runtime diagnostics, or running side-by-side xemu parity scripts in
   private/parity/.
 ---
 
-# Phorever Testing & Parity Harness
+# PhoreverX Testing & Parity Harness
 
 ## Mandatory Agent Guardrails
 
@@ -72,7 +72,7 @@ Add-Content cheat.txt "warp 11"
 
 ## Headless Scripted Verification (`private/parity/sweep_lib.py`)
 
-For fast Phorever-only scripted checks (no `xemu` needed), use `private\parity\sweep_lib.py` via `private\parity\venv\Scripts\python.exe`:
+For fast PhoreverX-only scripted checks (no `xemu` needed), use `private\parity\sweep_lib.py` via `private\parity\venv\Scripts\python.exe`:
 
 - `Session(name, save_dir=..., extra_env=..., work_dir=...)` launches `pso_recomp.exe` from repo root with `RECOMP_HEADLESS=1`, `RECOMP_MUTE=1`, an isolated copy of `private\parity\testsave`, `RECOMP_PAD_LIVE`, `RECOMP_CHEAT_LIVE`, and on-demand frame dumps (`RECOMP_FB_DUMP_FLIPS`).
 - Helpers: `wait_boot_to_title()`, `keys("a:1.0 down*2:0.5 a:2.0")`, `cheat("warp 14")`, `shot("tag.png")`, `pos()` / `set_pos(x, y, z)`, `floor()`, `loading()`, `difficulty()`, `rd()` / `wr()`, and `check_errors()`.
@@ -87,10 +87,10 @@ For fast Phorever-only scripted checks (no `xemu` needed), use `private\parity\s
 
 See `private\parity\README.md` for full usage. Key helpers:
 - Start both emulators/builds: `python -c "import xemu,phor; xemu.start(); phor.start()"` (remember to mute xemu; keep display awake with `python keep.py <xemu pid>`).
-- `both.py [x|p] button[*times][@hold ms]:wait[-] ...`: Sends matching inputs to both (or one) and writes side-by-side `s.png` (`xemu` left, Phorever right).
+- `both.py [x|p] button[*times][@hold ms]:wait[-] ...`: Sends matching inputs to both (or one) and writes side-by-side `s.png` (`xemu` left, PhoreverX right).
 - `cmpmem.py`: Compares player object and character record memory at the same spot.
 - `sync.py`: Checkpoints (`end_talk(g)`, `pos(g)`, `sync.jump(g,x,y,z)` with `xemu.start("-s")`).
-- `tour.py <tag> <floor>...` / `boss.py <tag> <secs> <floor>...`: Warps Phorever across floors/bosses with screenshot and log checks (`RECOMP_CHEAT_LIVE`, `RECOMP_INVINCIBLE=1`, isolated `RECOMP_SAVE_DIR`).
+- `tour.py <tag> <floor>...` / `boss.py <tag> <secs> <floor>...`: Warps PhoreverX across floors/bosses with screenshot and log checks (`RECOMP_CHEAT_LIVE`, `RECOMP_INVINCIBLE=1`, isolated `RECOMP_SAVE_DIR`).
 - `mkchar.py <slot> <class>` / `topup.py <slot>`: Create or level up test characters in `private\parity\testsave` (leave the first GAME DATA slot untouched).
 - `stacks.py`: Prints every thread's symbolized stack trace for diagnosing freezes.
 

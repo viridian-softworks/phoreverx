@@ -2832,3 +2832,26 @@ Submodules libdatachannel 0.25.0 and Mbed TLS 3.6.8.
 ### Not tested
 Two real networks; a TURN relay; stopping halfway through the download; three or four whole games in one room; Linux and Android games
 (only `rooms_test` ran on Linux, nothing on a device). Scripts: `private/parity/roomgame.py`, `roomserve.py`, `private/p2p-test/*.py`.
+
+## Pass 85: the project is called PhoreverX (2026-12-26)
+
+**Why.** Other recompilations of PSO exist (GameCube, Blue Burst); the X says this is the Xbox one. The project moved to a new repository,
+`viridian-softworks/phoreverx`, as GitHub still served old commits that no branch had any more. Older passes in this file keep the old name.
+
+**What.** The launch screen's title, all messages, the README, the programs (`PhoreverX.exe`, `PhoreverX Setup.exe`), the downloads
+(`PhoreverX-Setup.zip`, `PhoreverX-Android.apk`) and the Android app's ID (`org.phoreverx.app`: a new app to Android, with none of the old one's
+files).
+
+**Kept, as something else depends on them:**
+- `phorever.ini`, the manifest in a save's zip: older saves still open here, and new ones in older versions.
+- The salt of the room codes (`rooms/rooms.cpp`): older and newer builds still meet.
+- `/data/local/tmp/phorever/rc/` in `android/build.py`: where `termux.tar` was made.
+
+New snapshots in the sync folder are named `PhoreverX-...zip`; `Phorever-...zip` is still read. A version from before the rename doesn't see
+the new ones, so every device that syncs should be updated.
+
+**Verified.**
+- The sync code before and after the rename against each other, on a copy of the test save (`private/p2p-test/synccheck`): the new one takes the
+  old one's snapshot from the sync folder; exports open both ways; the saves are the same byte for byte.
+- The launch screen by picture. Two whole games in a room (Windows). The app's ID, label, signature and start function.
+- Not tested: the renamed app on a device.

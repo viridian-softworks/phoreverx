@@ -3,11 +3,11 @@ name: recomp-pipeline
 description: >-
   Use this skill when running the xboxrecomp static recompilation pipeline,
   updating seed or manual function lists, applying GameCube decomp names,
-  exporting or applying patches/sdk-local.patch, or building Phorever with
+  exporting or applying patches/sdk-local.patch, or building PhoreverX with
   MSVC or Zig.
 ---
 
-# Phorever Recompile & Build Pipeline
+# PhoreverX Recompile & Build Pipeline
 
 ## Prerequisites
 
@@ -89,7 +89,7 @@ cmake --build build-zig --target pso_recomp
 
 ### Packaging Player Setup
 
-Packs committed files at `HEAD` (with `AGENTS.md` and `.agents/` excluded via `.gitattributes`) plus verified build tools into `out\Phorever-Setup.zip`:
+Packs committed files at `HEAD` (with `AGENTS.md` and `.agents/` excluded via `.gitattributes`) plus verified build tools into `out\PhoreverX-Setup.zip`:
 
 ```powershell
 .\tools\package_setup.ps1

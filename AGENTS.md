@@ -1,12 +1,12 @@
-# Phorever — Project Rules
+# PhoreverX — Project Rules
 
-Phorever is a static recompilation of **Phantasy Star Online Episode I & II (Xbox, US disc `4OED`, XDK build 4831, Title ID `0x4D53004A`, entry `0x00311FAE`)** to native 64-bit Windows using [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) (`sdk/` submodule + `patches/sdk-local.patch`) and a Direct3D 11 renderer (`src/nv2a_d3d11_backend.c`).
+PhoreverX is a static recompilation of **Phantasy Star Online Episode I & II (Xbox, US disc `4OED`, XDK build 4831, Title ID `0x4D53004A`, entry `0x00311FAE`)** to native 64-bit Windows using [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) (`sdk/` submodule + `patches/sdk-local.patch`) and a Direct3D 11 renderer (`src/nv2a_d3d11_backend.c`).
 
 Before investigating or fixing bugs, check `notes/plan.md` (roadmap, setup, cheats, architecture notes), `notes/recomp-report.md` (pass-by-pass fix history), and `notes/parity-checklist.md` (offline parity status). Log every fix in `notes/recomp-report.md` with its cause and verification.
 
 ## Workflow (overrides global edit rule)
 
-- **Edit directly:** The global "I write my own code" directive does not apply to Phorever, which has been AI-driven from the beginning. Apply code, config, and documentation edits directly rather than only proposing them, and end with a detailed summary of what changed.
+- **Edit directly:** The global "I write my own code" directive does not apply to PhoreverX, which has been AI-driven from the beginning. Apply code, config, and documentation edits directly rather than only proposing them, and end with a detailed summary of what changed.
 - **Stop at design decisions:** Pause and ask before architectural choices (e.g., XOnline/XNet shim design, user-facing frontend/save-format changes) or scope expansions.
 
 ## Legal & distribution rules

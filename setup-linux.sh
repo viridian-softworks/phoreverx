@@ -4,13 +4,13 @@
 #
 #     bash setup-linux.sh ~/pso.iso
 #
-# or, with --proton, as Phorever.exe to play through Proton.
+# or, with --proton, as PhoreverX.exe to play through Proton.
 #
 # This fetches CMake, Ninja and Python (and Zig, for --proton) into
 # toolchain/linux, each checked against its published SHA-256, and runs
 # tools/setup_game.py with them. The native game is built with the system's
 # own compiler, SDL2, OpenSSL and libepoxy: if any is missing, this says what
-# to install. ("Phorever Setup.exe" can't build under Wine or Proton: zig.exe
+# to install. ("PhoreverX Setup.exe" can't build under Wine or Proton: zig.exe
 # can't lock its cache there, as Wine has no NtLockFile.)
 # From a clone, apply patches/sdk-local.patch to sdk/ first.
 set -euo pipefail
@@ -62,7 +62,7 @@ if [ -n "$native" ]; then
             *)
                 echo "    a C/C++ compiler, pkg-config, and the development packages of SDL2, OpenSSL and libepoxy" >&2 ;;
         esac
-        echo "Or run this with --proton to build Phorever.exe for Proton instead." >&2
+        echo "Or run this with --proton to build PhoreverX.exe for Proton instead." >&2
         exit 1
     fi
 fi
@@ -127,16 +127,16 @@ if ! "$python" -c "import capstone" 2>/dev/null; then
     "$python" -m zipfile -e "$file" "$("$python" -c "import sysconfig; print(sysconfig.get_path('purelib'))")"
 fi
 
-# The same messages "Phorever Setup.exe" shows; everything else is in logs/setup.log.
+# The same messages "PhoreverX Setup.exe" shows; everything else is in logs/setup.log.
 "$python" -u tools/setup_game.py $native "$iso" | while IFS= read -r line; do
     case $line in
         "@progress "*) line=${line#@progress }; printf '\r\033[K%3s%% %s' "${line%% *}" "${line#* }" ;;
         "@error "*) printf '\n%s\nSee logs/setup.log.\n' "${line#@error }"; exit 1 ;;
         "@done")
             if [ -n "$native" ]; then
-                printf '\n\nDone. Start %s, or add it to Steam as a non-Steam game (no Proton).\n' "$PWD/Phorever"
+                printf '\n\nDone. Start %s, or add it to Steam as a non-Steam game (no Proton).\n' "$PWD/PhoreverX"
             else
-                printf '\n\nDone. In Steam, add %s as a non-Steam game and set it to use Proton.\n' "$PWD/Phorever.exe"
+                printf '\n\nDone. In Steam, add %s as a non-Steam game and set it to use Proton.\n' "$PWD/PhoreverX.exe"
             fi ;;
         *) printf '\n%s\n' "$line" ;;
     esac

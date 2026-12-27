@@ -4,7 +4,7 @@
 written before.
 
 Before pass 84, co-op with a friend took three programs on the host (newserv, `p2p_bridge host`,
-Phorever) and two on the friend's PC (`p2p_bridge join`, Phorever), each started by hand.
+PhoreverX) and two on the friend's PC (`p2p_bridge join`, PhoreverX), each started by hand.
 
 **What we already have.** The game connects wherever `PSO_SERVER` says, 127.0.0.1:9500 by default (`src/xnet_shim.c`), and the bridge listens there.
 So the game's network code needs no change in options A and B. The bridge is about 480 lines plus libdatachannel and Mbed TLS (2.5 MB built).
@@ -13,7 +13,7 @@ So the game's network code needs no change in options A and B. The bridge is abo
 
 | | A. Separate program, started by the game | B. A library inside the game | C. Inside, without local TCP |
 |---|---|---|---|
-| How | Phorever starts `p2p_bridge` and reads its state from its output | Same code on its own threads, still listening on 127.0.0.1 | `connect`/`send`/`recv` in `xnet_shim.c` go straight to the data channel |
+| How | PhoreverX starts `p2p_bridge` and reads its state from its output | Same code on its own threads, still listening on 127.0.0.1 | `connect`/`send`/`recv` in `xnet_shim.c` go straight to the data channel |
 | Work | Small | Medium | Large |
 | If it crashes | The game keeps running, the link drops | It takes the game down | Same as B |
 | Windows firewall | May ask about a second program | Asks once, for the game | Asks once |

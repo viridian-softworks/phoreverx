@@ -371,7 +371,7 @@ enum Ask { ASK_SYNC_FOLDER, ASK_EXPORT, ASK_IMPORT };
 /* Windows' own pickers. UTF-8; empty if nothing was chosen. name: ASK_EXPORT's, to begin with. */
 static Rml::String ask_path(Ask what, const Rml::String &name)
 {
-    static const COMDLG_FILTERSPEC zips[] = { { L"Phorever saves (*.zip)", L"*.zip" } };
+    static const COMDLG_FILTERSPEC zips[] = { { L"PhoreverX saves (*.zip)", L"*.zip" } };
     Rml::String path;
     IFileDialog *dialog = nullptr;
     IShellItem *item = nullptr, *start = nullptr;

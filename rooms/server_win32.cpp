@@ -97,7 +97,7 @@ static const char s_no_download[] = "newserv could not be downloaded. Check the 
 
 static string fetch(const fs::path &to, const std::atomic<bool> &stop, const std::function<void(int)> &progress)
 {
-    Internet session(WinHttpOpen(L"Phorever", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0));
+    Internet session(WinHttpOpen(L"PhoreverX", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0));
     if (!session)
         return s_no_download;
     WinHttpSetTimeouts(session.get(), 8000, 8000, 8000, 8000);
@@ -139,7 +139,7 @@ static string fetch(const fs::path &to, const std::atomic<bool> &stop, const std
     if (!ok)
         return s_no_download;
     if (!file)
-        return "newserv could not be saved. It needs about 100 MB of free space in Phorever's folder.";
+        return "newserv could not be saved. It needs about 100 MB of free space in PhoreverX's folder.";
     if (memcmp(sha, s_release_sha, sizeof sha))
         return "The newserv that was downloaded isn't the one expected, so it wasn't used. Try again later.";
     return "";
@@ -153,7 +153,7 @@ string server_download(const std::atomic<bool> &stop, const std::function<void(i
 
     fs::remove_all(part, ec);
     if (!fs::create_directories(part, ec))
-        return "Phorever can't write to its own folder, so newserv has no place to go.";
+        return "PhoreverX can't write to its own folder, so newserv has no place to go.";
     string wrong = fetch(zip, stop, progress);
     if (wrong.empty()) {
         progress(100);
@@ -177,7 +177,7 @@ string server_download(const std::atomic<bool> &stop, const std::function<void(i
         if (stop)
             wrong = "Stopped.";
         else if (code)
-            wrong = "newserv could not be unpacked. It needs about 100 MB of free space in Phorever's folder.";
+            wrong = "newserv could not be unpacked. It needs about 100 MB of free space in PhoreverX's folder.";
         else
             fs::rename(part / "release", home(), ec);
         if (ec)
@@ -234,7 +234,7 @@ static bool write_config(unsigned short port)
     string s = text.str();
     /* Only this PC can reach it: friends come through the room. */
     const string local = "\"127.0.0.1\"";
-    if (!set_key(s, "ServerName", "\"Phorever\"") || !set_key(s, "LocalAddress", local)
+    if (!set_key(s, "ServerName", "\"PhoreverX\"") || !set_key(s, "LocalAddress", local)
         || !set_key(s, "ExternalAddress", local) || !set_key(s, "DNSServerPort", "0")
         || !set_key(s, "PortConfiguration",
                     "{ \"xb\": [[\"127.0.0.1\", " + std::to_string(port) + "], \"xb\", \"game_server\"] }")

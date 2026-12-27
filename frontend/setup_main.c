@@ -1,8 +1,8 @@
-/* Phorever Setup: builds the game from the player's own disc image.
+/* PhoreverX Setup: builds the game from the player's own disc image.
  *
- *     phorever_setup                     choose the disc image on the screen
- *     phorever_setup --iso pso.iso       start with this one
- *     phorever_setup --shot out.bmp      save the first screen without showing it
+ *     phoreverx_setup                     choose the disc image on the screen
+ *     phoreverx_setup --iso pso.iso       start with this one
+ *     phoreverx_setup --shot out.bmp      save the first screen without showing it
  */
 #include "window.h"
 #include <shellapi.h>

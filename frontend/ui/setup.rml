@@ -28,7 +28,7 @@
         <button data-event-click="quit">Quit</button>
     </div>
     <div class="step" data-if="state == 'done'">
-        <p>The game is ready. From now on, start Phorever.exe in this folder.</p>
+        <p>The game is ready. From now on, start PhoreverX.exe in this folder.</p>
         <button id="play" data-event-click="play">Play</button>
         <button data-event-click="quit">Quit</button>
     </div>
