@@ -51,6 +51,10 @@ int  guest_frame_get_target_size(uint32_t *w, uint32_t *h);
 void  guest_frame_set_aspect(float aspect);
 float guest_frame_get_aspect(void);
 
+/* The HUD at the screen's edges at widescreen (pso.ini [Display] HudEdges): 1 on. */
+void guest_frame_set_hud_edges(int on);
+int  guest_frame_get_hud_edges(void);
+
 /* The newest frame with the video overlay over it, 0xAARRGGBB.
  * Returns 0 until the game has shown one, -1 if dst_pixels < (*w)*(*h),
  * 1 on success, or 2 if unchanged since last copy (caller can reuse its

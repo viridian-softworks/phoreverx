@@ -67,6 +67,7 @@ static int                 s_next_is_shared, s_frame_is_shared;
 static uint64_t            s_frame_seq, s_copied_seq;
 static volatile LONG64     s_target_size;
 static volatile LONG       s_target_aspect_bits;
+static volatile LONG       s_hud_edges;
 
 static uint32_t      s_aa_rows = 1;     /* rows per shown row: 2 for 2x2 AA */
 static wchar_t       s_title[48] = L"Phantasy Star Online";
@@ -224,6 +225,16 @@ float guest_frame_get_aspect(void)
         InterlockedExchange(&env_init, 1);
     }
     return env_aspect;
+}
+
+void guest_frame_set_hud_edges(int on)
+{
+    InterlockedExchange(&s_hud_edges, on != 0);
+}
+
+int guest_frame_get_hud_edges(void)
+{
+    return (int)InterlockedCompareExchange(&s_hud_edges, 0, 0);
 }
 
 static int ensure_buf(FrameBuf *b, uint32_t need)

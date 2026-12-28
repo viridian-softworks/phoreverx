@@ -2855,3 +2855,41 @@ the new ones, so every device that syncs should be updated.
   old one's snapshot from the sync folder; exports open both ways; the saves are the same byte for byte.
 - The launch screen by picture. Two whole games in a room (Windows). The app's ID, label, signature and start function.
 - Not tested: the renamed app on a device.
+
+## Pass 86: the HUD at the screen's edges at widescreen (2026-12-28)
+
+New setting "HUD at screen edges" (`[Display] HudEdges` in `pso.ini`, `RECOMP_HUD_EDGES`), off by default, in neither preset, a local
+switch (only this screen's picture). When the aspect is wider than 4:3, the gameplay HUD keeps its 4:3 margin to the screen's edge
+instead of sitting in the middle 4:3: the HP/TP box, the name and information line under it, the target window (bottom left) and the
+party's status windows go left; the radar and the action palette go right. Menus, dialogue, shops, fades and FMVs stay in the middle.
+
+- **Telling the HUD apart.** By object, not by position or texture. `TWindowCtrl` (`0x724914`) holds `players[12]` at `+0x48`; each
+  `TWindowCtrlPlayer` has `main_menu +0x28`, `message_information +0x2C`, `simple_status +0x30` (a `TWindowStatus` on the Xbox),
+  `action_palette +0x34` and `lock_on_window +0x38`; the party's status windows are at `+0x78`. Their virtual `render` (`0x278530`,
+  `0x271420`, `0x274110`, `0x253370`, `0x26AC50`) and the radar's (`TRaderMapCore`, `0x2DFD90`) are hooked in `recomp_lookup_manual`, so
+  no regeneration. While one of them draws, `s_ws_hud_side` is -1 or 1. The windows have no children in the object tree
+  (`render_nodes`, `0x2ECC30`, needs no hook). Other windows of the same classes, in shops say, are not the player's and stay put.
+- **Drawing.** Pass 30's wrappers squeeze 2D around the viewport's middle; with a side set, around that edge instead
+  (`ws_squeeze_x`, used by `DrawVerticesUP` and the inline polygons). The radar's 3D view (`ws_set_3d_viewport_rect`) maps its rect the
+  same way and moves the screen-space offset by `(edge - 320)(1 - 1/r)`, so the map stays in its box.
+- **The field menu** is drawn around the status window and moves the information line beside it, so while a local player's menu is open
+  (`TWindowMainMenu +0x4C` bit 0) the left side goes back to the middle with the menu (the palette and radar close there anyway).
+- **Split screen** stays as it was (`0x53C5F8 > 1`). 4:3 is untouched: nothing is remapped at a ratio of 1.
+- **Plumbing.** `guest_frame_set_hud_edges` / `guest_frame_get_hud_edges` beside the aspect; `host_win32.c` and `host_posix.c` set it
+  at start and with each pad read, as the HUD font.
+
+**Verified** on Windows (D3D11), headless, muted, on testsave copies, screenshots looked at:
+- 16:9 and 21:9, on and off: Pioneer 2, the field menu in Pioneer 2 and Forest 1 (in the middle, whole, with the HP box in it), the Hunter's
+  Guild clerk's dialogue and quest menus (the same on and off), Forest 1 with the radar, palette and HP/TP box, and a Booma targeted (its
+  window goes left).
+- The radar's map, markers and arrow, on and off at the same three Forest 1 spots: the same places in the box, the box moved.
+- 4:3 on and off: the HUD in the same places. Two-player split screen at 16:9 (top and bottom halves), Pioneer 2, its menu and floor 1:
+  the same on and off.
+- The settings screen (`frontend_test --shot` with a temporary line to open it, removed): the row under Aspect ratio, everything fits.
+- The Vulkan renderer on Windows (`RECOMP_GPU=vk`), 16:9 on, Forest 1 with a target: the same picture as D3D11.
+- Linux (WSL, `~/pso-build`) builds without warnings in the changed files; run there at 16:9 on, llvmpipe managed about 1 fps and got only
+  as far as character select (in the middle, as it should be). The changed files also compile for Android arm64 (NDK 27 clang, syntax
+  only). No failed ICALL or crash in any run.
+
+**Not tested:** online (party windows, chat log, which stays in the middle as it isn't one of these windows), Episode II by itself, the
+Android app (no handheld connected), a visible window, switching the setting while playing, 16:10.

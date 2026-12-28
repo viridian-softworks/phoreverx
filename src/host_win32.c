@@ -573,6 +573,7 @@ static DWORD read_pad(DWORD port, XBOX_INPUT_STATE *state)
 
     analog_move_enable(*setting_value(SET_ANALOG_MOVE) != '0');     /* as the settings change */
     hud_font_enable(*setting_value(SET_HUD_FONT) == 'c');
+    guest_frame_set_hud_edges(*setting_value(SET_HUD_EDGES) != '0');
     analog_camera_mode(camera_mode());
     memset(state, 0, sizeof *state);
     state->dwPacketNumber = ++packet;
@@ -763,6 +764,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     settings_export();
     analog_move_enable(*setting_value(SET_ANALOG_MOVE) != '0');     /* read_pad follows changes */
     hud_font_enable(*setting_value(SET_HUD_FONT) == 'c');
+    guest_frame_set_hud_edges(*setting_value(SET_HUD_EDGES) != '0');
     analog_camera_mode(camera_mode());
     pso_set_defaults();
     {

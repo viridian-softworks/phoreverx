@@ -571,6 +571,12 @@ static float    s_ws_applied_proj_r = 1.0f;
 static int      s_ws_proj_main_rt = 0;
 static uint32_t s_ws_cur_fvf = 0;
 
+/* HUD at the screen's edges (pso.ini [Display] HudEdges): while one of the
+ * gameplay HUD's windows draws, its 2D is squeezed towards the edge it keeps
+ * to instead of the middle, so its margin to that edge stays what it was at
+ * 4:3. -1 left edge, 0 the middle (menus and everything else), 1 right edge. */
+static int s_ws_hud_side = 0;
+
 static float ws_ratio(void)
 {
     float r = guest_frame_get_aspect() / (4.0f / 3.0f);
@@ -705,7 +711,7 @@ static void ws_set_3d_viewport_rect(int clamped)
     int32_t right = left + w;
     int32_t bottom = top + h;
     int32_t l2, r2;
-    float fx, fy;
+    float fx, fy, edge = 320.0f + 320.0f * (float)s_ws_hud_side;
     uint32_t rva;
     WsSavedRegs s;
 
@@ -727,15 +733,17 @@ static void ws_set_3d_viewport_rect(int clamped)
         if (right > 640) right = 640;
         if (bottom > 480) bottom = 480;
     }
-    l2 = (int32_t)lrintf(320.0f + ((float)left - 320.0f) / r);
-    r2 = (int32_t)lrintf(320.0f + ((float)right - 320.0f) / r);
+    l2 = (int32_t)lrintf(edge + ((float)left - edge) / r);
+    r2 = (int32_t)lrintf(edge + ((float)right - edge) / r);
     if (clamped) {
         if (l2 < 0) l2 = 0;
         if (l2 > 640) l2 = 640;
         if (r2 < l2) r2 = l2;
         if (r2 > 640) r2 = 640;
     }
-    fx = MEMF(0x48C0C4) - (float)off_x / r;
+    /* The widened projection puts the view's 3D around the middle (320); the
+     * offset moves it to where the rect went. */
+    fx = MEMF(0x48C0C4) - (float)off_x / r + (edge - 320.0f) * (1.0f - 1.0f / r);
     fy = MEMF(0x48C0C4) - (float)off_y;
 
     ws_save_regs(&s);
@@ -778,6 +786,76 @@ void sub_002F8960(void)
     ws_set_3d_viewport_rect(0);
 }
 
+/* Where 2D x is squeezed towards: the middle of the viewport, or the edge
+ * the HUD window being drawn keeps to. */
+static float ws_squeeze_x(float sx, float ox)
+{
+    float left = 0.0f, width = 640.0f;
+    if (sx > 0.01f && sx <= 1.01f) {
+        left = ox;
+        width = 640.0f * sx;
+    }
+    return left + width * 0.5f * (float)(1 + s_ws_hud_side);
+}
+
+/* Which side a window keeps to with the HUD at the edges: the local player's
+ * status (HP and TP, level) and the name and information line under it, the
+ * target's name window (bottom left), the party's status windows, and the
+ * action palette. TWindowCtrl (0x724914): players[12] at +0x48, each a
+ * TWindowCtrlPlayer with main_menu +0x28, message_information +0x2C,
+ * simple_status +0x30, action_palette +0x34, lock_on_window +0x38; party
+ * status windows[3] at +0x78. The field menu is drawn around the status
+ * window and moves the information line next to it, so while a local
+ * player's menu (TWindowMainMenu flags +0x4C bit 0) is open the left side
+ * stays in the middle with the menu. Split screen stays as it was. */
+static int ws_hud_side_of(uint32_t obj)
+{
+    uint32_t ctrl = MEM32(0x724914), p, m, i;
+    int menu = 0, side = 0;
+
+    if (!ctrl || ws_ratio() <= 1.001f || !guest_frame_get_hud_edges() || MEM32(0x53C5F8) > 1)
+        return 0;
+    for (i = 0; i < 12; i++) {
+        if ((p = MEM32(ctrl + 0x48 + i * 4)) == 0)
+            continue;
+        if ((m = MEM32(p + 0x28)) != 0 && (MEM32(m + 0x4C) & 1))
+            menu = 1;
+        if (obj == MEM32(p + 0x2C) || obj == MEM32(p + 0x30) || obj == MEM32(p + 0x38))
+            side = -1;
+        else if (obj == MEM32(p + 0x34))
+            return 1;
+    }
+    for (i = 0; i < 3; i++)
+        if (obj == MEM32(ctrl + 0x78 + i * 4))
+            side = -1;
+    return menu ? 0 : side;
+}
+
+extern void sub_00278530(void); /* TWindowStatus::render */
+extern void sub_00271420(void); /* TWindowMessageInfomation::render */
+extern void sub_00274110(void); /* TWindowPartyStatus::render */
+extern void sub_0026AC50(void); /* TWindowLockOn::render */
+extern void sub_00253370(void); /* TWindowActionPalette::render */
+extern void sub_002DFD90(void); /* TRaderMapCore::render: the radar */
+
+static void ws_hud_render(recomp_func_t render, int side)
+{
+    int prev = s_ws_hud_side;
+    s_ws_hud_side = side;
+    render();
+    s_ws_hud_side = prev;
+}
+
+static void hud_status_render(void)  { ws_hud_render(sub_00278530, ws_hud_side_of(g_ecx)); }
+static void hud_info_render(void)    { ws_hud_render(sub_00271420, ws_hud_side_of(g_ecx)); }
+static void hud_party_render(void)   { ws_hud_render(sub_00274110, ws_hud_side_of(g_ecx)); }
+static void hud_target_render(void)  { ws_hud_render(sub_0026AC50, ws_hud_side_of(g_ecx)); }
+static void hud_palette_render(void) { ws_hud_render(sub_00253370, ws_hud_side_of(g_ecx)); }
+static void hud_radar_render(void)
+{
+    ws_hud_render(sub_002DFD90, ws_ratio() > 1.001f && guest_frame_get_hud_edges() && MEM32(0x53C5F8) <= 1);
+}
+
 void sub_0039E010(void)
 {
     s_ws_cur_fvf = MEM32(g_esp + 4);
@@ -813,7 +891,7 @@ void sub_0039CFD0(void)
             float *orig_x = vertCount <= 256 ? stack_x : (float *)malloc((size_t)vertCount * sizeof(float));
             if (orig_x) {
                 float sx = MEMF(0x589050), ox = MEMF(0x589048);
-                float vp_cx = (sx > 0.01f && sx <= 1.01f) ? (ox + 320.0f * sx) : 320.0f;
+                float vp_cx = ws_squeeze_x(sx, ox);
                 for (i = 0; i < vertCount; i++) {
                     orig_x[i] = MEMF(pVerts + i * stride);
                     MEMF(pVerts + i * stride) = vp_cx + (orig_x[i] - vp_cx) / r;
@@ -857,7 +935,7 @@ void sub_002F5DE0(void)
                 return;
             }
             {
-                float vp_cx = (sx > 0.01f && sx <= 1.01f) ? (ox + 320.0f * sx) : 320.0f;
+                float vp_cx = ws_squeeze_x(sx, ox);
                 MEMF(0x589050) = sx / r;
                 MEMF(0x589048) = vp_cx + (ox - vp_cx) / r;
                 sub_002F5DE0_gen();
@@ -923,6 +1001,12 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
     case 0x00268230:                    /* the chat and on-screen keyboards */
     case 0x002682B0:
     case 0x00268EC0: return text_input_lookup(xbox_va);
+    case 0x00278530: return hud_status_render;      /* the HUD at the screen's edges */
+    case 0x00271420: return hud_info_render;
+    case 0x00274110: return hud_party_render;
+    case 0x0026AC50: return hud_target_render;
+    case 0x00253370: return hud_palette_render;
+    case 0x002DFD90: return hud_radar_render;
     }
     return (recomp_func_t)0;
 }

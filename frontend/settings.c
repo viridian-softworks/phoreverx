@@ -92,6 +92,10 @@ const Setting g_settings[SETTING_COUNT] = {
         "The largest that fits is used if this one doesn't.", 0, s_scales },
     [SET_ASPECT_RATIO] = { "Display", "AspectRatio", "RECOMP_DISPLAY_ASPECT", "4:3", "Aspect ratio",
         "Wider shows more of the 3D world while keeping menus at 4:3. 4:3 is as on the Xbox.", 0, s_aspects },
+    /* A local switch: only this screen's picture changes. */
+    [SET_HUD_EDGES] = { "Display", "HudEdges", "RECOMP_HUD_EDGES", "0", "HUD at screen edges",
+        "When wider than 4:3, moves the HP box to the left edge and the radar and action palette to the right. "
+        "Menus stay in the middle. Off keeps the whole HUD in the middle 4:3, as on the Xbox.", 0, s_off_on },
     [SET_VSYNC] = { "Display", "VSync", "RECOMP_PRESENT_VSYNC", "1", "VSync",
         "Waits for the monitor, so the picture doesn't tear.", 0, s_off_on },
     [SET_FILTER] = { "Display", "Filter", "RECOMP_PRESENT_FILTER", "linear", "Picture scaling",
