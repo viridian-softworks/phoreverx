@@ -2893,3 +2893,46 @@ party's status windows go left; the radar and the action palette go right. Menus
 
 **Not tested:** online (party windows, chat log, which stays in the middle as it isn't one of these windows), Episode II by itself, the
 Android app (no handheld connected), a visible window, switching the setting while playing, 16:10.
+
+## Pass 87: object draw distance (2026-12-28)
+
+New setting "Object draw distance" (`[Graphics] DrawDistance` in `pso.ini`, `RECOMP_DRAW_DISTANCE`): Original (default, as on the Xbox),
+1.5x, 2x or 3x. In neither preset. A local switch: only this screen's picture changes. One setting covers enemies, boxes and the other field
+objects.
+
+- **How the game decides.** Not a global distance or a per-area table: each object's render calls a view test with a far depth of its own.
+  The base tests are `sub_002D2D50` (the decomp's `TObjBase::update_object_view_visibility(far, radius)`) and `sub_00156A50`
+  (`classify_actor_view_detail(near, far, radius)`, the detail-level version, used online and by the player model). They sit side by side
+  in hundreds of vtables. The test drops an object behind the camera, deeper than `far` in camera space, or past the screen's left or right
+  edge (pass 34). Far depths measured in Forest 1: mostly 400, some 300, 500 and 800, by class. Five classes have their own copies
+  (`sub_001568F0`, `sub_001CAF60`, `sub_001D5290`, `sub_001DD530` with (far, radius); `sub_001CB360` with (near, far, radius)). Boxes and
+  laser fences also fade out past a distance from the camera: `CameraDistanceFade::update_visibility` (`sub_001A3DD0`, the distance at
+  fade +0x1C, 300 for boxes: box +0x360; the box's render is `sub_001D2400`). The projection has no far plane; the areas' fog stays.
+- **Drawing only.** In the decomp the results gate drawing, some decorative particles, and a box's lock-on candidacy (`in_view`), which
+  is range-checked again (lock range, the camera's 70 units), so a farther candidate changes nothing. AI and spawning don't read them.
+  Enemy waves that appear on entering a room are spawned by the game, which this does not change.
+- **Fix.** `src/recomp_manual.c` wraps the seven tests (`sub_X_gen`, regenerated) and multiplies the far depth the caller pushed; the
+  near depth of the detail test (which model detail shows) stays. `sub_001A3DD0` scales the fade distance around the call. Wrappers, not
+  `recomp_lookup_manual` hooks, because five overrides tail-call the base test directly. Not covered: four helper copies called directly
+  (`sub_000A86C0`, `sub_000B7A10`, `sub_001737A0`, `sub_001D9780`; the first reads its depth from a shared constant).
+- **Plumbing.** `guest_frame_set_draw_distance` / `guest_frame_get_draw_distance`; `host_win32.c` and `host_posix.c` set it at start and
+  with each pad read, as the HUD edges. `RECOMP_DRAW_DISTANCE_LIVE=<file>` (tests): its first number overrides the setting, read every
+  0.2 s, so pictures can be compared from one spot in one frame. The settings panel was full: it now starts at 2% instead of 4% and the
+  section gaps are 6dp instead of 8dp, so the two-line help lines still fit.
+
+**Verified** on Windows (D3D11), headless, muted, on testsave copies, pictures looked at:
+- Same spot, same moment, Original then 3x (`private/parity/dd_sweep.py`: pairs of set objects 300-700 apart, ranked by picture difference):
+  Cave 1, boxes about 500 away appear; Mine 1, boxes about 410 away go from faded to solid and boxes about 670 away appear; Forest 1, one
+  more box at the far end of a long path. Forest 1's paths are short and winding, so the gain there is small. At 3x enemies are drawn to
+  1200 in depth instead of 400, and boxes to 900 from the camera instead of 300.
+- Frame times, a Mine 1 spot, alternating 1x and 3x for 25 s each, twice (`dd_perf.py`, `RECOMP_GPUBE_PROFILE=1`): 1430 to 1460 draws a
+  frame (+2%), draw time 3.1 ms a frame either way, within noise.
+- Whole floors played at 3x (`floor_run.py`): Forest 1 and Mine 1, every wave, door, switch and box visited, all enemies killed, none left
+  (Mine 1: 43 Dubchiks and 14 Canadines). Forest 1 at Original met and killed the same enemies (2 Boomas, a Savage Wolf, 2 Rag Rappies)
+  at the same 61 spots.
+- The settings screen (`frontend_test --shot` with a temporary line to open it, removed): the row under Graphics, the help lines fit.
+- The changed files compile for Android arm64 (NDK 27 clang, syntax only). No failed ICALL or crash in any run.
+
+**Not tested:** the Android handheld (not connected, so its extra GPU cost is unmeasured: in Pioneer 2 its GPU is already the limit,
+pass 72; Ragol fields draw fewer objects, and 1.5x is there for it), online (the detail test's far depth is scaled too), Episode II,
+Linux, a visible window, the Vulkan renderer.

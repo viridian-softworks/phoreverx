@@ -53,6 +53,10 @@ static const SettingChoice s_aniso[] = {
     { "1", "Off" }, { "2", "2x" }, { "4", "4x" }, { "8", "8x" }, { "16", "16x" }, { 0 }
 };
 
+static const SettingChoice s_draw_distances[] = {
+    { "1", "Original" }, { "1.5", "1.5x" }, { "2", "2x" }, { "3", "3x" }, { 0 }
+};
+
 static const SettingChoice s_hud_fonts[] = { { "original", "Original" }, { "clean", "Clean" }, { 0 } };
 
 /* Each preset is a choice of SET_PRESET, and a column of s_preset_values. */
@@ -111,6 +115,10 @@ const Setting g_settings[SETTING_COUNT] = {
     [SET_HUD_FONT] = { "Graphics", "HudFont", "RECOMP_HUD_FONT", "original", "HUD font",
         "Letters and numbers of the HUD, names and damage. Clean draws them anew, sharp at any resolution. "
         "Original is as on the Xbox, rough edges included.", 0, s_hud_fonts },
+    /* A local switch: only this screen's picture changes (pass 87). */
+    [SET_DRAW_DISTANCE] = { "Graphics", "DrawDistance", "RECOMP_DRAW_DISTANCE", "1", "Object draw distance",
+        "How far away enemies, boxes and other objects are drawn. Further costs some graphics speed; "
+        "enemies that appear when you enter a room still appear then. Original is as on the Xbox.", 0, s_draw_distances },
     [SET_KEYBOARD] = { "Input", "Keyboard", "RECOMP_KEYBOARD", "1", "Keyboard as controller 1",
         "Lets the keyboard play as controller 1.", 0, s_off_on },
     [SET_RUMBLE] = { "Input", "Rumble", "RECOMP_RUMBLE", "1", "Rumble",

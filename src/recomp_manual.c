@@ -696,6 +696,89 @@ void sub_002F8530(void)
     }
 }
 
+/* Object draw distance (pso.ini [Graphics] DrawDistance, pass 87): a local
+ * switch, only this screen's picture. Every enemy, box and other object draws
+ * only while its view test passes: in front of the camera, inside the screen's
+ * edges, and no deeper than a far depth its render passes in (mostly 400; 300
+ * to 800 by class). The base tests are TObjBase::update_object_view_visibility
+ * (far, radius) and classify_actor_view_detail (near, far, radius); five
+ * classes have copies of their own. Boxes and laser fences also fade out past
+ * a distance from the camera (CameraDistanceFade, 300 for boxes). These scale
+ * the far depths and the fade distance; the near depth of the detail test (the
+ * model's detail level) stays. The results gate drawing, not AI or spawning.
+ * RECOMP_DRAW_DISTANCE_LIVE=<file> (tests): its first number overrides the
+ * setting, read every 0.2 s, so pictures can be compared from one spot. */
+extern void sub_002D2D50_gen(void);  /* TObjBase::update_object_view_visibility */
+extern void sub_00156A50_gen(void);  /* TObjBase::classify_actor_view_detail */
+extern void sub_001568F0_gen(void);  /* class copies: (far, radius) */
+extern void sub_001CAF60_gen(void);
+extern void sub_001D5290_gen(void);
+extern void sub_001DD530_gen(void);
+extern void sub_001CB360_gen(void);  /* class copy: (near, far, radius) */
+extern void sub_001A3DD0_gen(void);  /* CameraDistanceFade::update_visibility */
+
+static float draw_distance(void)
+{
+    static int init;
+    static const char *live;
+    static float live_k;
+    static uint64_t next;
+
+    if (!init) {
+        live = getenv("RECOMP_DRAW_DISTANCE_LIVE");
+        init = 1;
+    }
+    if (live) {
+        uint64_t now = xbox_HostNowNs();
+        if (now >= next) {
+            FILE *f = fopen(live, "r");
+            char b[16] = { 0 };
+            next = now + 200000000ull;
+            live_k = 0.0f;
+            if (f) {
+                if (fgets(b, sizeof b, f))
+                    live_k = (float)atof(b);
+                fclose(f);
+            }
+        }
+        if (live_k >= 1.0f)
+            return live_k;
+    }
+    return guest_frame_get_draw_distance();
+}
+
+static void draw_distance_call(recomp_func_t gen, uint32_t far_arg)
+{
+    float k = draw_distance();
+    if (k > 1.0f)
+        MEMF(g_esp + far_arg) *= k;     /* the caller's pushed copy, popped by the test */
+    gen();
+}
+
+void sub_002D2D50(void) { draw_distance_call(sub_002D2D50_gen, 4); }
+void sub_001568F0(void) { draw_distance_call(sub_001568F0_gen, 4); }
+void sub_001CAF60(void) { draw_distance_call(sub_001CAF60_gen, 4); }
+void sub_001D5290(void) { draw_distance_call(sub_001D5290_gen, 4); }
+void sub_001DD530(void) { draw_distance_call(sub_001DD530_gen, 4); }
+void sub_00156A50(void) { draw_distance_call(sub_00156A50_gen, 8); }
+void sub_001CB360(void) { draw_distance_call(sub_001CB360_gen, 8); }
+
+void sub_001A3DD0(void)
+{
+    float k = draw_distance();
+    uint32_t fade = g_ecx;
+    float d;
+
+    if (k <= 1.0f) {
+        sub_001A3DD0_gen();
+        return;
+    }
+    d = MEMF(fade + 0x1C);
+    MEMF(fade + 0x1C) = d * k;
+    sub_001A3DD0_gen();
+    MEMF(fade + 0x1C) = d;
+}
+
 static void ws_set_3d_viewport_rect(int clamped)
 {
     float r = ws_ratio();

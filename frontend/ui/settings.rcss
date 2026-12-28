@@ -1,7 +1,7 @@
 #panel {
     position: absolute;
     left: 8%;
-    top: 4%;
+    top: 2%;
     width: 760dp;
 }
 
@@ -11,7 +11,7 @@ h1 {
 }
 
 .section {
-    margin: 8dp 0dp 3dp 0dp;
+    margin: 6dp 0dp 3dp 0dp;
     font-size: 15dp;
     font-weight: bold;
     letter-spacing: 2dp;

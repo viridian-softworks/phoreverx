@@ -38,6 +38,7 @@ Useful runtime switches (all set per-command, not persistently):
 - `RECOMP_FRAME_RATE=60` (or `120`, `monitor`): Also drives interpolation in headless runs.
 - `RECOMP_INTERP_DIAG=1`: Log `[INTERP]` every 120 subframes: draws matched, particles paired, speed of the shown motion (1.0 is right), replay time and how long the game waited for the lock.
 - `RECOMP_INTERP_LIVE=<file>`: The file's first character switches interpolation while running: `0` off, `1` on, `2` record only.
+- `RECOMP_DRAW_DISTANCE_LIVE=<file>`: The file's first number overrides the object draw distance while running (`1` Original, `3` three times), read every 0.2 s; `private\parity\dd_sweep.py` and `dd_perf.py` compare pictures and frame times from one spot with it.
 - `RECOMP_INTERP_DUMP=<file>`: While the file exists, append each frame's draws and their matches to `<file>.txt`; if it isn't empty, also write each subframe as a BMP (slow).
 - `RECOMP_GPUBE_SPEC_PS=0`: Use the generic combiner uber-shaders instead of per-setup specialized pixel shaders (A/B rendering checks).
 - `RECOMP_GPUBE_HLSL_DUMP=1`: Write each shader's HLSL beside its `shader_cache\` entry (`<name>.hlsl`, `<name>.txt` with entry/target/flags; fixed shaders as `src_<entry>`), e.g. to compile them with vkd3d (Wine's compiler, pass 42).

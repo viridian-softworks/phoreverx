@@ -68,6 +68,7 @@ static uint64_t            s_frame_seq, s_copied_seq;
 static volatile LONG64     s_target_size;
 static volatile LONG       s_target_aspect_bits;
 static volatile LONG       s_hud_edges;
+static volatile LONG       s_draw_distance_pct = 100;
 
 static uint32_t      s_aa_rows = 1;     /* rows per shown row: 2 for 2x2 AA */
 static wchar_t       s_title[48] = L"Phantasy Star Online";
@@ -235,6 +236,17 @@ void guest_frame_set_hud_edges(int on)
 int guest_frame_get_hud_edges(void)
 {
     return (int)InterlockedCompareExchange(&s_hud_edges, 0, 0);
+}
+
+void guest_frame_set_draw_distance(float scale)
+{
+    LONG pct = scale > 1.0f && scale <= 10.0f ? (LONG)(scale * 100.0f + 0.5f) : 100;
+    InterlockedExchange(&s_draw_distance_pct, pct);
+}
+
+float guest_frame_get_draw_distance(void)
+{
+    return (float)InterlockedCompareExchange(&s_draw_distance_pct, 0, 0) / 100.0f;
 }
 
 static int ensure_buf(FrameBuf *b, uint32_t need)
