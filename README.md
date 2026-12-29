@@ -145,6 +145,8 @@ Then choose ONLINE GAME, meet in the lobby and make a team. The room lasts as lo
 
 The players' devices connect directly, so in a room you see each other's IP addresses. Some pairs of networks can't be
 joined that way; the game says so. If you have a TURN server of your own, put it in `pso.ini` as `[Online] Relay`.
+Friends find each other through public WebTorrent trackers; to use others, such as one you run yourself, list them in
+`pso.ini` as `[Online] Trackers` (`wss://` addresses, separated by spaces). Everyone in the room needs at least one in common.
 
 ### Settings
 

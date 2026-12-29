@@ -2936,3 +2936,25 @@ objects.
 **Not tested:** the Android handheld (not connected, so its extra GPU cost is unmeasured: in Pioneer 2 its GPU is already the limit,
 pass 72; Ragol fields draw fewer objects, and 1.5x is there for it), online (the detail test's far depth is scaled too), Episode II,
 Linux, a visible window, the Vulkan renderer.
+
+## Pass 88: more trackers for rooms, and `[Online] Trackers` (2026-12-29)
+
+**Why.** Rooms find each other through two public WebTorrent trackers, hard-coded in `rooms/rooms.cpp`. Both are run by volunteers:
+if they went down, or started limiting connections once the project is public, nobody could find a room.
+
+**Change.**
+- Two more built-in trackers, `wss://webtorrent.opentrackr.com/announce` and `wss://open.ftorrent.com`, from the live-probed list at
+  torrenttrackerslist.com. Both sides still announce to all of them, so one in common is enough. Others on public lists
+  (`tracker.files.fm:7073`, `tracker.btorrent.xyz` and three more) refused a WebSocket connection and were left out.
+- `[Online] Trackers` in `pso.ini` (`frontend/settings.c`, `PSO_ROOM_TRACKERS`): `wss://` addresses separated by spaces, replacing the
+  built-in list, for a group running its own tracker. Empty uses the built-in list. Not on the settings screen: friends must share a
+  tracker, so a field there would let one player quietly break their rooms. Written to `pso.ini` with a comment, like `Relay`; the
+  README says how to use it. The ini reader's 255-character line limit leaves room for about five addresses.
+
+**Verified** (`rooms_test`, host and joiner on this PC, the host with newserv from `private/p2p-test`):
+- Each new tracker alone, through `PSO_ROOM_TRACKERS`: opentrackr linked host and joiner in 23 s, ftorrent in 13 s; webtorrent.dev, for
+  comparison, 13 s.
+- No setting: all four built-in trackers connected, and the room linked in 13 s.
+- The Windows Release build (`pso_recomp.exe`) builds with no warnings in the changed files.
+
+**Not tested:** two real networks, Linux and Android builds (the change is portable C and C++).

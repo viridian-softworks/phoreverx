@@ -31,8 +31,10 @@ using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using State = rtc::PeerConnection::State;
 
-/* Both sides try all of them; one in common is enough. */
-static const char *const s_trackers[] = { "wss://tracker.webtorrent.dev", "wss://tracker.openwebtorrent.com" };
+/* Both sides try all of them; one in common is enough. [Online] Trackers in pso.ini
+ * (PSO_ROOM_TRACKERS) replaces this list. */
+static const char *const s_trackers[] = { "wss://tracker.webtorrent.dev", "wss://tracker.openwebtorrent.com",
+                                          "wss://webtorrent.opentrackr.com/announce", "wss://open.ftorrent.com" };
 static const char *const s_stun[] = { "stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478" };
 
 #define LINK_TIME    30s        /* from the answer to a link, or it won't come */
@@ -269,9 +271,15 @@ public:
     Trackers(InboxPtr in, std::function<void(const json &)> heard) : in_(std::move(in)), heard_(std::move(heard))
     {
         const char *own = getenv("PSO_ROOM_TRACKER");       /* for tests */
+        const char *list = getenv("PSO_ROOM_TRACKERS");     /* pso.ini, [Online] Trackers */
         if (own && *own)
             all_.push_back({ own });
-        else
+        else if (list && *list) {
+            std::istringstream words(list);
+            for (string url; words >> url;)
+                all_.push_back({ url });
+        }
+        if (all_.empty())
             for (const char *url : s_trackers)
                 all_.push_back({ url });
     }

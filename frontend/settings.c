@@ -145,6 +145,10 @@ static int s_server_read, s_server_given;
 #define RELAY_ENV "PSO_ROOM_RELAY"
 static char s_relay[256];
 static int s_relay_read;
+/* [Online] Trackers, likewise: replaces rooms.cpp's own list when set. */
+#define TRACKERS_ENV "PSO_ROOM_TRACKERS"
+static char s_trackers[256];
+static int s_trackers_read;
 
 static int server_read(const char *section, const char *key, const char *value)
 {
@@ -153,6 +157,11 @@ static int server_read(const char *section, const char *key, const char *value)
     if (ini_same(key, "Relay")) {
         snprintf(s_relay, sizeof s_relay, "%s", value);
         s_relay_read = 1;
+        return 1;
+    }
+    if (ini_same(key, "Trackers")) {
+        snprintf(s_trackers, sizeof s_trackers, "%s", value);
+        s_trackers_read = 1;
         return 1;
     }
     if (!ini_same(key, "Server"))
@@ -235,6 +244,10 @@ void settings_load(void)
         ini_write("Online", "Relay", "",
                   "For rooms, if your network and a friend's can't be joined directly: a TURN server of your own, as "
                   "turn:user:password@host:port. One of the two needs it.");
+    if (!s_trackers_read)
+        ini_write("Online", "Trackers", "",
+                  "For rooms: the WebTorrent trackers (wss://...) that bring friends together, separated by spaces. "
+                  "Empty uses the built-in ones. Friends must share at least one, so change it only together.");
     for (i = 0; i < SETTING_COUNT; i++) {
         const char *e = g_settings[i].env ? getenv(g_settings[i].env) : NULL;
         if (e)
@@ -253,6 +266,8 @@ void settings_export(void)
         _putenv_s(SERVER_ENV, s_server);
     if (!getenv(RELAY_ENV) && *s_relay)
         _putenv_s(RELAY_ENV, s_relay);
+    if (!getenv(TRACKERS_ENV) && *s_trackers)
+        _putenv_s(TRACKERS_ENV, s_trackers);
     gamertags_export();
 }
 
