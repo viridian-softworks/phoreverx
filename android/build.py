@@ -249,8 +249,9 @@ def package():
     classes = [os.path.join(d, f) for d, _, fs in os.walk(OUT + "/classes") for f in fs]
     run(JDK + "java.exe", "-cp", BUILD_TOOLS + "lib/d8.jar", "com.android.tools.r8.D8", "--release", "--min-api", "30",
         "--lib", ANDROID_JAR, "--output", OUT, *classes)
+    run(BUILD_TOOLS + "aapt2.exe", "compile", "--dir", HERE + "/res", "-o", OUT + "/res.zip")
     run(BUILD_TOOLS + "aapt2.exe", "link", "-I", ANDROID_JAR, "--manifest", HERE + "/AndroidManifest.xml",
-        "-o", OUT + "/unsigned.apk")
+        "-o", OUT + "/unsigned.apk", OUT + "/res.zip")
     with zipfile.ZipFile(OUT + "/unsigned.apk", "a", zipfile.ZIP_DEFLATED) as z:
         z.write(OUT + "/classes.dex", "classes.dex")
         z.write(OUT + "/tools.zip", "assets/tools.zip", zipfile.ZIP_STORED)

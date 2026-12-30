@@ -2992,3 +2992,20 @@ with nothing overlapping. The arrow's colour was checked with the blink slowed.
 
 **Not tested:** the GL3 renderer (Linux, Android), which has the same transform and gradient support in RmlUi 6.3; other window sizes
 and aspect ratios; the Saves browser and the setup's working, failed and done states.
+
+## Pass 90: the Android app's icon, and its version (2026-12-29)
+
+**Why.** The user saw no icon for the v0.4.0 app. The app never had one: `art/icon.svg` (from the art commit) was not used by
+the manifest or `android/build.py`. The manifest also still said 0.3.0 (versionCode 2).
+
+**Change.**
+- `art/make_android_icon.py` draws `art/icon.svg` at 48, 72, 96, 144 and 192 px with headless Edge (no new Python package) into
+  `android/res/mipmap-*/ic_launcher.png`, committed like `cursor.tga`. A legacy icon, not adaptive: launchers that force a shape may
+  draw it smaller on a plain backing.
+- `android/build.py` compiles `android/res` with `aapt2 compile` and links it; the manifest's `<application>` has
+  `android:icon="@mipmap/ic_launcher"`. versionName 0.4.0, versionCode 3.
+
+**Verified.** The APK builds (113 MB); `aapt2 dump badging` lists the five icons and version 0.4.0 (3). The PNGs are RGBA with
+transparent corners, and look right.
+
+**Not tested:** on a device (none connected).
