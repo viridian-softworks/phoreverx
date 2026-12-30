@@ -1,3 +1,5 @@
+<p align="center"><img src="art/banner.svg" alt="PhoreverX: native recompilation for PC, Steam Deck and Android" width="100%"></p>
+
 # PhoreverX
 
 Phantasy Star Online Episode I & II for the original Xbox, as a native 64-bit program for Windows and Linux
@@ -13,14 +15,14 @@ on Linux and Android.
 from your disc image on your own device.
 
 ##  Intent
-This is a hobby project/experiment started by a fan curious to see what modern decomp/recomp tools plus LLMs were capable of. I'm excited about the potential of the project but it is not something I can personally dedicated large amounts of time to. Well-documented bug reports and pull requests will be looked at, but I can't promise any immediate response, fix, or merge. If the project takes on momentum beyond my own curiosity, rest assured I won't hold things hostage.
+This is a hobby project/experiment started by a fan curious to see what modern decomp/recomp tools plus LLMs were capable of. I'm excited about the potential of the project but it is not something I can personally dedicate large amounts of time to. Well-documented bug reports and pull requests will be looked at, but I can't promise any immediate response, fix, or merge. If the project takes on momentum beyond my own curiosity, rest assured I won't hold things hostage.
 
 ## AI Disclosure
 This is a heavily AI-driven project as many recomps are. Nearly all code was written with AI agents (started with Claude Opus 5.5, later continued with Gemini / Antigravity) with constant check-ins and discussion. Many tests are initially automated by the AI but confirmed by human testing. I'm not the biggest fan of AI or vibe coding and avoid it in my professional work but in a well-documented space like the recomp/emulation scene, with clear success criteria and no real stakes, it's hard to argue with the results and speed. If you have concerns about the use of AI, I get it and don't blame you for not wanting to engage with the project. Maybe when they add a few more hours to the day I'll really dig in and do this the right way.
 
 ## Status
 
-Alpha (`v0.3.0`). The offline game is playable from start to finish at its
+Alpha (`v0.4.0`). The offline game is playable from start to finish at its
 native 30 fps.
 
 **Offline, single player**
@@ -38,11 +40,12 @@ native 30 fps.
 - ONLINE GAME connects to a [newserv](https://github.com/fuzziqersoftware/newserv) server, with
   Xbox Live faked. Two players have met in the lobby, formed a team and played together.
   Voice chat isn't supported.
-- Rooms: co-op with friends by a code, without setting up a server (see [Playing with friends](#playing-with-friends)). New
-  in v0.3.0, and tested mostly on one PC so far.
+- Rooms: co-op with friends by a code, without setting up a server (see [Playing with friends](#playing-with-friends)). Added
+  in v0.3.0; tested mostly on one PC, and once across two real networks (a Windows host and an Android friend).
 
 **Enhancements.** All optional: the Pure preset is as on the Xbox, Enhanced turns them all on.
-- Internal resolution up to 6x, and widescreen (Hor+) with the 4:3 HUD centred.
+- Internal resolution up to 6x, and widescreen (Hor+), with the HUD in the middle 4:3 or at the screen's edges.
+- Objects drawn from further away: enemies, boxes and the rest at 1.5x, 2x or 3x the distance (drawing only).
 - A clean HUD font for the HUD, names and damage numbers, sharp at any resolution.
 - 60 fps, 120 fps or the monitor's refresh rate, by interpolating between the game's frames; the
   game itself still runs at 30.
@@ -154,7 +157,7 @@ Settings are kept in `pso.ini` in the game folder (the working directory), writt
 the defaults back. Each setting is described in the file. They include the game's language
 (English, Japanese, German, French or Spanish), fullscreen, window scale
 (640 x 480 up to 5120 x 3840), VSync, smooth or sharp scaling, anisotropic filtering, the HUD
-font (Original or Clean), keyboard input, rumble, analog movement (any direction, and walking at a light tilt, as on the GameCube) and a
+font (Original or Clean), the HUD at the screen's edges at widescreen, object draw distance, keyboard input, rumble, analog movement (any direction, and walking at a light tilt, as on the GameCube) and a
 right-stick camera (Hybrid holds where you turn it until you move; Manual never follows), and mouselook. The Preset row at
 the top switches the enhancements together: Pure is as on the Xbox, Enhanced turns them all on.
 `[Online] Server` is the server ONLINE GAME connects to (`host` or `host:port`) when you aren't in a room.
