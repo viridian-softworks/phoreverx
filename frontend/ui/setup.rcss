@@ -1,14 +1,17 @@
+/* As the launch screen: the title over a window in the middle. */
 #title {
     position: absolute;
-    left: 8%;
-    top: 14%;
+    left: 0dp;
+    right: 0dp;
+    top: 9%;
+    text-align: center;
 }
 
-.step {
-    position: absolute;
-    left: 8%;
-    top: 36%;
-    width: 760dp;
+#title h1 { font-size: 64dp; letter-spacing: 8dp; }
+
+h2 {
+    font-size: 22dp;
+    letter-spacing: 6dp;
 }
 
 p {
@@ -17,7 +20,15 @@ p {
     color: #7fd0e8;
 }
 
-.step p { color: #d8f4ff; }
+.step {
+    position: absolute;
+    left: 50%;
+    top: 35%;
+    width: 760dp;
+    margin-left: -380dp;
+}
+
+.step p { color: #d8f4ff; font-effect: shadow(1dp 1dp #000000); }
 .step p.small { font-size: 18dp; color: #7fd0e8; }
 .step p.problem { color: #ffb347; }
 

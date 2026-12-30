@@ -5,44 +5,49 @@
     <link type="text/rcss" href="friends.rcss"/>
 </head>
 <body data-model="friends" data-class-ingame="ingame">
-    <div id="panel">
+    <div id="grid"><div id="plane"/></div>
+    <div id="horizon"/>
+    <div id="panel" class="win">
         <h1>{{mode == 'code' ? 'JOIN A ROOM' : mode == 'room' ? (hosting ? 'YOUR ROOM' : 'ROOM') : 'PLAY WITH FRIENDS'}}</h1>
-        <div data-if="mode == 'main'">
-            <p class="text">One of you hosts a room and gives the others its code. Up to four can play.</p>
-            <button id="host" data-if="can_host" data-event-focus="focus" data-event-click="host">Host a room</button>
-            <button id="join" data-event-focus="focus" data-event-click="join">Join a room</button>
-            <p class="text" data-if="!can_host">Rooms are hosted on a Windows PC.</p>
-            <button id="back" data-event-click="back">Back</button>
-        </div>
-        <div data-if="mode == 'download'">
-            <p class="text">The host's PC runs the PSO server for the room. That is newserv, a free program by Martin Michelsen,
-                which isn't part of PhoreverX.</p>
-            <p class="text">PhoreverX can download it from its page, github.com/fuzziqersoftware/newserv (47 MB), into its own folder.
-                This is needed only once, and only by the host.</p>
-            <button id="download" data-event-click="download">Download and host</button>
-            <button id="cancel" data-event-click="back">Cancel</button>
-        </div>
-        <div data-if="mode == 'code'">
-            <p class="text">Enter the code your friend gave you.</p>
-            <input id="code" type="text" maxlength="12" data-event-change="typed"/>
-            <div id="keys">
-                <button class="key" data-for="key : keys" data-event-click="key(it_index)">{{key}}</button>
+        <div class="inner">
+            <div data-if="mode == 'main'">
+                <p class="text">One of you hosts a room and gives the others its code. Up to four can play.</p>
+                <button id="host" data-if="can_host" data-event-focus="focus" data-event-click="host">Host a room</button>
+                <button id="join" data-event-focus="focus" data-event-click="join">Join a room</button>
+                <p class="text" data-if="!can_host">Rooms are hosted on a Windows PC.</p>
+                <button id="back" data-event-click="back">Back</button>
             </div>
-            <button id="enter" data-event-click="enter">Join</button>
-            <button id="erase" data-event-click="erase">Erase</button>
-            <button id="nocode" data-event-click="back">Cancel</button>
+            <div data-if="mode == 'download'">
+                <p class="text">The host's PC runs the PSO server for the room. That is newserv, a free program by Martin Michelsen,
+                    which isn't part of PhoreverX.</p>
+                <p class="text">PhoreverX can download it from its page, github.com/fuzziqersoftware/newserv (47 MB), into its own folder.
+                    This is needed only once, and only by the host.</p>
+                <button id="download" data-event-click="download">Download and host</button>
+                <button id="cancel" data-event-click="back">Cancel</button>
+            </div>
+            <div data-if="mode == 'code'">
+                <p class="text">Enter the code your friend gave you.</p>
+                <input id="code" type="text" maxlength="12" data-event-change="typed"/>
+                <div id="keys">
+                    <button class="key" data-for="key : keys" data-event-click="key(it_index)">{{key}}</button>
+                </div>
+                <button id="enter" data-event-click="enter">Join</button>
+                <button id="erase" data-event-click="erase">Erase</button>
+                <button id="nocode" data-event-click="back">Cancel</button>
+                <div class="end"></div>
+            </div>
+            <div data-if="mode == 'room'">
+                <p id="roomcode" data-if="state != 4">{{code}}</p>
+                <p class="text" id="state">{{text}}{{percent >= 0 ? ' ' + percent + '%' : ''}}</p>
+                <p class="person" data-for="person : people">{{person}}</p>
+                <p class="text" data-if="ready">In the game choose ONLINE GAME, then meet in the lobby and make a team.</p>
+                <button id="go" data-if="ready && !ingame" data-event-focus="focus" data-event-click="play">Play</button>
+                <button id="copy" data-if="hosting && state == 2" data-event-focus="focus" data-event-click="copy">Copy the code</button>
+                <button id="leave" data-if="state != 4" data-event-click="leave">{{leaving ? 'Press again to leave' : state == 1 ? 'Cancel' : hosting ? 'Close the room' : 'Leave the room'}}</button>
+                <button id="roomback" data-event-focus="focus" data-event-click="back">Back</button>
+            </div>
         </div>
-        <div data-if="mode == 'room'">
-            <p id="roomcode" data-if="state != 4">{{code}}</p>
-            <p class="text" id="state">{{text}}{{percent >= 0 ? ' ' + percent + '%' : ''}}</p>
-            <p class="person" data-for="person : people">{{person}}</p>
-            <p class="text" data-if="ready">In the game choose ONLINE GAME, then meet in the lobby and make a team.</p>
-            <button id="go" data-if="ready && !ingame" data-event-focus="focus" data-event-click="play">Play</button>
-            <button id="copy" data-if="hosting && state == 2" data-event-focus="focus" data-event-click="copy">Copy the code</button>
-            <button id="leave" data-if="state != 4" data-event-click="leave">{{leaving ? 'Press again to leave' : state == 1 ? 'Cancel' : hosting ? 'Close the room' : 'Leave the room'}}</button>
-            <button id="roomback" data-event-focus="focus" data-event-click="back">Back</button>
-        </div>
-        <p id="help">{{help}}</p>
     </div>
+    <div id="helpbox" class="win" data-if="help != ''">{{help}}</div>
 </body>
 </rml>

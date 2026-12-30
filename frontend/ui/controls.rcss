@@ -1,24 +1,29 @@
 #panel {
     position: absolute;
     left: 50%;
-    top: 5%;
+    top: 3%;
     width: 1160dp;
     margin-left: -580dp;
 }
 
-h1 { margin-bottom: 6dp; }
+#helpbox {
+    left: 50%;
+    right: auto;
+    width: 1160dp;
+    margin-left: -580dp;
+}
 
 /* The first block has the left side to itself, the others stack on the right. */
 .block {
     float: right;
-    width: 560dp;
+    width: 556dp;
 }
 
-.block:first-child, h1 + .block { float: left; }
+.block:first-child { float: left; }
 
 .head {
     height: 24dp;
-    margin: 16dp 0dp 6dp 0dp;
+    margin: 10dp 0dp 6dp 0dp;
     font-size: 16dp;
     font-weight: bold;
     letter-spacing: 2dp;
@@ -29,24 +34,34 @@ h1 { margin-bottom: 6dp; }
     height: 40dp;
     margin-bottom: 6dp;
     line-height: 40dp;
+    font-effect: shadow(1dp 1dp #000000);
 }
 
 .column, .cell {
     float: right;
-    width: 190dp;
+    width: 188dp;
     margin: 0dp 0dp 0dp 8dp;
     text-align: center;
 }
 
 .column { font-weight: normal; letter-spacing: 0dp; }
 
+/* Boxes, so the table reads as one; the lit one is filled. */
 .cell, .cell:focus {
     height: 40dp;
     padding: 0dp 4dp;
     font-size: 18dp;
     line-height: 40dp;
     white-space: nowrap;
+    background-color: #0a2a4080;
     nav: auto;
+}
+
+.cell:focus {
+    decorator: none;
+    animation: none;
+    background-color: #1b6f93;
+    border-bottom: 2dp #ffb347;
 }
 
 .cell.waiting {
@@ -56,7 +71,7 @@ h1 { margin-bottom: 6dp; }
 
 #bottom {
     clear: both;
-    padding-top: 22dp;
+    padding-top: 14dp;
 }
 
 #bottom button {
@@ -64,12 +79,4 @@ h1 { margin-bottom: 6dp; }
     width: 270dp;
     margin-right: 20dp;
     nav: auto;
-}
-
-#help {
-    float: left;
-    width: 560dp;
-    margin-top: 12dp;
-    font-size: 18dp;
-    color: #7fd0e8;
 }

@@ -5,26 +5,31 @@
     <link type="text/rcss" href="settings.rcss"/>
 </head>
 <body data-model="settings" data-class-ingame="ingame">
+    <div id="grid"><div id="plane"/></div>
+    <div id="horizon"/>
     <div id="paused" data-if="paused">GAME PAUSED</div>
-    <div id="panel">
+    <div id="panel" class="win">
         <h1>SETTINGS</h1>
-        <div data-for="row : rows">
-            <div class="section" data-if="row.section != ''">{{row.section}}</div>
-            <button class="row" data-if="!(hide_unsupported && row.unsupported)" data-class-unsupported="row.unsupported" data-event-focus="focus(it_index)" data-event-click="step(it_index, 1)">
-                <span class="label">{{row.label}}</span>
-                <span class="restart" data-if="ingame && row.restart && !row.unsupported">after restart</span>
-                <span class="soon" data-if="row.unsupported">not on Linux yet</span>
-                <span class="arrow" data-event-click="step(it_index, 1)">&gt;</span>
-                <span class="value">{{row.value}}</span>
-                <span class="arrow" data-event-click="step(it_index, -1)">&lt;</span>
-            </button>
+        <div class="inner">
+            <div data-for="row : rows">
+                <div class="section" data-if="row.section != ''">{{row.section}}</div>
+                <button class="row" data-if="!(hide_unsupported && row.unsupported)" data-class-unsupported="row.unsupported" data-event-focus="focus(it_index)" data-event-click="step(it_index, 1)">
+                    <span class="label">{{row.label}}</span>
+                    <span class="restart" data-if="ingame && row.restart && !row.unsupported">after restart</span>
+                    <span class="soon" data-if="row.unsupported">not on Linux yet</span>
+                    <span class="arrow" data-event-click="step(it_index, 1)"></span>
+                    <span class="value">{{row.value}}</span>
+                    <span class="arrow prev" data-event-click="step(it_index, -1)"></span>
+                </button>
+            </div>
+            <button id="controls" data-event-focus="focus(-1)" data-event-click="controls">Controls</button>
+            <button id="friends" data-if="ingame && rooms" data-event-focus="focus(-1)" data-event-click="friends">Friends</button>
+            <button id="gamertags" data-if="!ingame" data-event-focus="focus(-1)" data-event-click="gamertags">Gamertags</button>
+            <button id="back" data-event-focus="focus(-1)" data-event-click="back">{{ingame ? 'Back to the game' : 'Back'}}</button>
+            <button id="exit" data-if="ingame" data-event-focus="focus(-1)" data-event-click="exit">{{exiting ? 'Press again to exit' : 'Exit game'}}</button>
+            <div class="end"></div>
         </div>
-        <button id="controls" data-event-focus="focus(-1)" data-event-click="controls">Controls</button>
-        <button id="friends" data-if="ingame && rooms" data-event-focus="focus(-1)" data-event-click="friends">Friends</button>
-        <button id="gamertags" data-if="!ingame" data-event-focus="focus(-1)" data-event-click="gamertags">Gamertags</button>
-        <button id="back" data-event-focus="focus(-1)" data-event-click="back">{{ingame ? 'Back to the game' : 'Back'}}</button>
-        <button id="exit" data-if="ingame" data-event-focus="focus(-1)" data-event-click="exit">{{exiting ? 'Press again to exit' : 'Exit game'}}</button>
-        <p id="help">{{help}}</p>
     </div>
+    <div id="helpbox" class="win" data-if="help != ''">{{help}}</div>
 </body>
 </rml>

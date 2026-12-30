@@ -5,8 +5,6 @@
     width: 560dp;
 }
 
-h1 { margin-bottom: 24dp; }
-
 .delete {
     display: none;
     float: right;
@@ -38,10 +36,3 @@ input {
 }
 
 input selection { background-color: #1b6f93; color: #d8f4ff; }
-
-#help {
-    margin-top: 14dp;
-    min-height: 24dp;
-    font-size: 18dp;
-    color: #7fd0e8;
-}

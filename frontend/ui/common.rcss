@@ -1,6 +1,6 @@
 /* RmlUi has no built-in styles, so block elements are declared here. One dp is
  * a pixel in a 1280x960 window, and grows and shrinks with it. */
-div, h1, p { display: block; }
+div, h1, h2, p { display: block; }
 
 body {
     width: 100%;
@@ -16,6 +16,50 @@ body.ingame {
     decorator: none;
     background-color: #04101fc8;
 }
+
+/* The floor: a grid in perspective under the horizon, scrolling toward the
+ * viewer. Its geometry is made once; the animation only moves its transform. */
+#grid {
+    position: absolute;
+    left: -50%;
+    width: 200%;
+    top: 47.5%;
+    bottom: 0dp;
+    perspective: 420dp;
+    perspective-origin: 50% 0%;
+    overflow: hidden;
+}
+
+#plane {
+    position: absolute;
+    left: 0dp;
+    right: 0dp;
+    bottom: 0dp;
+    height: 600%;
+    transform-origin: 50% 100% 0;
+    transform: rotateX(78deg);
+    decorator: repeating-linear-gradient(0deg, #21b6e860 0dp, #21b6e860 2dp, #21b6e800 2dp, #21b6e800 64dp),
+               repeating-linear-gradient(90deg, #21b6e860 0dp, #21b6e860 2dp, #21b6e800 2dp, #21b6e800 64dp);
+    animation: 2.4s linear-in-out infinite scroll;
+}
+
+@keyframes scroll {
+    from { transform: rotateX(78deg) translateY(0dp); }
+    to   { transform: rotateX(78deg) translateY(64dp); }
+}
+
+/* Fades the far lines into the sky; its top is the sky's colour at the horizon. */
+#horizon {
+    position: absolute;
+    left: 0dp;
+    right: 0dp;
+    top: 46%;
+    height: 24%;
+    decorator: vertical-gradient(#072336 #07233600);
+    border-top: 1dp #21b6e880;
+}
+
+body.ingame #grid, body.ingame #horizon { display: none; }
 
 #paused {
     position: absolute;
@@ -37,23 +81,73 @@ h1 {
     font-effect: glow(0dp 8dp #21b6e880);
 }
 
+/* The X of the logo, in its green. */
+h1 .x {
+    color: #a6ef6a;
+    font-effect: glow(0dp 8dp #4cc33a80);
+}
+
+/* A window: the screen's title in its header, then what it holds. */
+.win {
+    background-color: #06182cd8;
+    border: 1dp #7fd0e8a0;
+    border-radius: 8dp;
+}
+
+.win h1 {
+    padding: 8dp 20dp;
+    font-size: 26dp;
+    letter-spacing: 4dp;
+    font-effect: shadow(1dp 1dp #000000);
+    decorator: linear-gradient(90deg, #1b6f93 0%, #0a2a40 70%, #0a2a4000 100%);
+    border-bottom: 2dp #ffb347b0;
+    border-radius: 7dp 7dp 0dp 0dp;
+}
+
+.inner { padding: 10dp 16dp 14dp 16dp; }
+
+/* After floated buttons, so the window holds them. */
+.end { clear: both; }
+
+/* The description window at the bottom of the screen. */
+#helpbox {
+    position: absolute;
+    box-sizing: border-box;
+    left: 8%;
+    right: 8%;
+    bottom: 2%;
+    padding: 8dp 20dp;
+    min-height: 24dp;
+    font-size: 17dp;
+    color: #7fd0e8;
+    font-effect: shadow(1dp 1dp #000000);
+}
+
 button {
     display: block;
     box-sizing: border-box;
     width: 100%;
-    margin-bottom: 10dp;
-    padding: 12dp 20dp;
-    border-left: 4dp #21b6e840;
-    border-radius: 0dp 10dp 10dp 0dp;
-    background-color: #0a2a4080;
+    margin-bottom: 4dp;
+    padding: 8dp 20dp 8dp 40dp;
+    border-radius: 4dp;
+    font-effect: shadow(1dp 1dp #000000);
     nav: vertical;
     tab-index: auto;
-    transition: background-color padding-left 0.12s cubic-out;
 }
 
-/* The mouse gives a button the focus, so only one is ever lit. */
+/* The mouse gives a button the focus, so only one is ever lit: a bar that
+ * fades out to the right, and a blinking arrow at its left (the first
+ * decorator is drawn on top). */
 button:focus {
-    padding-left: 32dp;
-    border-left-color: #ffb347;
-    background-color: #1b6f93c0;
+    decorator: image(cursor.tga contain left center),
+               linear-gradient(90deg, #1b6f93 0%, #1b6f9399 50%, #1b6f9300 100%);
+    image-color: #ffb347;
+    animation: 0.8s linear-in-out infinite blink;
+}
+
+@keyframes blink {
+    0%   { image-color: #ffb347; }
+    50%  { image-color: #ffb347; }
+    51%  { image-color: #ffb34730; }
+    100% { image-color: #ffb34730; }
 }

@@ -1,7 +1,16 @@
 #title {
     position: absolute;
-    left: 8%;
-    top: 14%;
+    left: 0dp;
+    right: 0dp;
+    top: 9%;
+    text-align: center;
+}
+
+#title h1 { font-size: 64dp; letter-spacing: 8dp; }
+
+h2 {
+    font-size: 22dp;
+    letter-spacing: 6dp;
 }
 
 p {
@@ -12,17 +21,19 @@ p {
 
 #menu {
     position: absolute;
-    left: 8%;
-    top: 42%;
-    width: 340dp;
+    left: 50%;
+    top: 35%;
+    width: 380dp;
+    margin-left: -190dp;
 }
 
-#hint, #status {
+#status {
     position: absolute;
-    left: 8%;
+    left: 0dp;
+    right: 0dp;
+    bottom: 10%;
+    text-align: center;
     font-size: 16dp;
     color: #7fd0e8;
+    font-effect: shadow(1dp 1dp #000000);
 }
-
-#hint { bottom: 10%; }
-#status { bottom: 6%; }

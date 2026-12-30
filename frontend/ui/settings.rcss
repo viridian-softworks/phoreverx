@@ -1,17 +1,18 @@
 #panel {
     position: absolute;
     left: 8%;
-    top: 2%;
+    top: 1%;
     width: 760dp;
 }
 
-h1 {
-    margin-bottom: 6dp;
-    font-size: 40dp;
+#helpbox {
+    right: auto;
+    width: 760dp;
+    min-height: 44dp;
 }
 
 .section {
-    margin: 6dp 0dp 3dp 0dp;
+    margin: 4dp 0dp 1dp 0dp;
     font-size: 15dp;
     font-weight: bold;
     letter-spacing: 2dp;
@@ -19,8 +20,8 @@ h1 {
 }
 
 .row {
-    margin-bottom: 2dp;
-    padding: 3dp 18dp;
+    margin-bottom: 1dp;
+    padding: 2dp 6dp 2dp 34dp;
 }
 
 /* Floated right, so the last in the row is the leftmost. */
@@ -28,11 +29,17 @@ h1 {
 
 .arrow {
     width: 32dp;
-    text-align: center;
-    color: #7fd0e8;
+    height: 24dp;
+    decorator: image(cursor.tga contain);
+    image-color: #7fd0e8;
 }
 
-.arrow:hover { color: #ffb347; }
+.arrow.prev { decorator: image(cursor.tga flip-horizontal contain); }
+
+.arrow:hover { image-color: #ffb347; }
+
+/* The lit row's arrows are orange too. */
+.row:focus .arrow { image-color: #ffb347; }
 
 .value {
     width: 170dp;
@@ -50,7 +57,7 @@ h1 {
  * still have the focus, for its help line, but its value doesn't change. */
 .row.unsupported { color: #6a8593; }
 .row.unsupported .arrow,
-.row.unsupported .arrow:hover { color: #34505e; }
+.row.unsupported .arrow:hover { image-color: #34505e; }
 
 .soon {
     margin-left: 16dp;
@@ -61,22 +68,15 @@ h1 {
 /* Side by side: three. */
 #controls, #friends, #gamertags, #back, #exit {
     float: left;
-    width: 243dp;
-    margin: 10dp 10dp 10dp 0dp;
-    padding: 9dp 18dp;
+    width: 236dp;
+    margin: 8dp 6dp 0dp 0dp;
+    padding: 7dp 12dp 7dp 34dp;
     nav: auto;
 }
 
 /* Four over the game. */
 body.ingame #controls, body.ingame #friends, body.ingame #back, body.ingame #exit {
-    width: 180dp;
-    padding: 9dp 12dp;
+    width: 175dp;
+    padding: 7dp 8dp 7dp 30dp;
     font-size: 17dp;
-}
-
-#help {
-    clear: both;
-    min-height: 24dp;
-    font-size: 17dp;
-    color: #7fd0e8;
 }

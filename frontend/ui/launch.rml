@@ -5,20 +5,25 @@
     <link type="text/rcss" href="launch.rcss"/>
 </head>
 <body>
+    <div id="grid"><div id="plane"/></div>
+    <div id="horizon"/>
     <div id="title">
-      <h1>PHOREVERX</h1>
+        <h1>PHOREVER<span class="x">X</span></h1>
         <h2>PHANTASY STAR ONLINE</h2>
         <p>Episode I &amp; II</p>
     </div>
-    <div id="menu">
-        <button id="play" autofocus>Play</button>
-        <button id="friends">Play with friends</button>
-        <button id="saves">Saves</button>
-        <button id="settings">Settings</button>
-        <button id="controls">Controls</button>
-        <button id="quit">Quit</button>
+    <div id="menu" class="win">
+        <h1>MENU</h1>
+        <div class="inner">
+            <button id="play" autofocus>Play</button>
+            <button id="friends">Play with friends</button>
+            <button id="saves">Saves</button>
+            <button id="settings">Settings</button>
+            <button id="controls">Controls</button>
+            <button id="quit">Quit</button>
+        </div>
     </div>
-    <div id="hint">In the game, press Esc or click both sticks (L3+R3) to open the settings.</div>
     <div id="status"></div>
+    <div id="helpbox" class="win">In the game, press Esc or click both sticks (L3+R3) to open the settings.</div>
 </body>
 </rml>

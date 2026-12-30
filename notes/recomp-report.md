@@ -2967,3 +2967,28 @@ if they went down, or started limiting connections once the project is public, n
 - The Windows Release build (`pso_recomp.exe`) builds with no warnings in the changed files.
 
 **Not tested:** two real networks, Linux and Android builds (the change is portable C and C++).
+
+## Pass 89: a frontend closer to PSO's menus (2026-12-29)
+
+**Why.** The frontend's screens were bare lists on a gradient. The user asked for a look nearer PSO's own menus (no game assets or exact
+values), keeping the orange accent.
+
+**Change** (all in `frontend/ui`, no C++):
+- Every screen's content sits in a window (`.win`): translucent navy, a thin pale-blue border, and a header strip holding the screen's
+  title with an orange line under it. The help line is a separate small window at the bottom (`#helpbox`), hidden when empty.
+- The lit button: a blue bar fading to the right and a blinking orange arrow at its left, in place of the orange border and slide.
+  The arrow is `cursor.tga`, a white triangle drawn by `art/make_cursor.py` and tinted with `image-color`, since RmlUi has no
+  `::before` and LatoLatin has no triangle glyphs. In a decorator list the first is drawn on top. The Settings value arrows use
+  the same image (flipped for the left one). The boxes of Controls and the Friends keypad stay boxes, filled when lit.
+- Background: a perspective grid under a horizon (`#grid`, `#plane`, `#horizon`), scrolling toward the viewer. It's a
+  `repeating-linear-gradient` plane under `rotateX` and `perspective`; the animation only changes its transform, so its geometry is
+  made once, and the frontend redraws every frame anyway. Hidden over the game (`body.ingame`).
+- The launch and setup screens: the title centred as the PhoreverX wordmark with a green X (`#a6ef6a`, the logo's green from
+  `art/make_art.py`), over a centred menu window. Setup's title was "PHANTASY STAR ONLINE"; that is now the subtitle, as on launch.
+
+**Verified** with `private/p2p-test/uishot` (and a scratch setup-mode harness), DX11, 1280x960: launch, Settings (from the launch
+screen and over the game), Controls, Friends (main, join, room), Saves, Gamertags (list, create) and Setup lay out inside the window
+with nothing overlapping. The arrow's colour was checked with the blink slowed.
+
+**Not tested:** the GL3 renderer (Linux, Android), which has the same transform and gradient support in RmlUi 6.3; other window sizes
+and aspect ratios; the Saves browser and the setup's working, failed and done states.

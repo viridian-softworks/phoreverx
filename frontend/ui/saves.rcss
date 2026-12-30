@@ -5,8 +5,6 @@
     width: 760dp;
 }
 
-h1 { margin-bottom: 18dp; }
-
 .text {
     margin-bottom: 14dp;
     color: #7fd0e8;
@@ -30,10 +28,3 @@ h1 { margin-bottom: 18dp; }
 scrollbarvertical { width: 10dp; }
 scrollbarvertical slidertrack { background-color: #0a2a4080; }
 scrollbarvertical sliderbar { width: 10dp; background-color: #1b6f93; }
-
-#help {
-    margin-top: 14dp;
-    min-height: 24dp;
-    font-size: 18dp;
-    color: #7fd0e8;
-}

@@ -5,47 +5,51 @@
     <link type="text/rcss" href="saves.rcss"/>
 </head>
 <body data-model="saves">
-    <div id="panel">
+    <div id="grid"><div id="plane"/></div>
+    <div id="horizon"/>
+    <div id="panel" class="win">
         <h1>{{mode == 'ask' ? 'WHICH SAVE?' : mode == 'confirm' ? 'IMPORT THIS SAVE?' : 'SAVES'}}</h1>
-        <div data-if="mode == 'main'">
-            <p class="text">{{save}}</p>
-            <button id="export" data-event-click="export">Export save to a file</button>
-            <button id="import" data-event-click="import">Import save from a file</button>
-            <div data-if="can_sync">
-                <p class="text" id="sync">Sync folder: {{folder == '' ? 'none' : folder}}</p>
-                <p class="text">In a folder that Syncthing, Dropbox or the like keeps the same on your devices, your save goes along by itself:
-                    there when you close the game, and from there when you start it on another device.</p>
-                <button id="choose" data-event-click="choose">Choose sync folder</button>
-                <button id="off" data-if="folder != ''" data-event-click="off">Turn off sync</button>
-                <button id="usual" data-if="own_save_folder" data-event-focus="focus_usual" data-event-click="usual">Move your save to the usual folder</button>
+        <div class="inner">
+            <div data-if="mode == 'main'">
+                <p class="text">{{save}}</p>
+                <button id="export" data-event-click="export">Export save to a file</button>
+                <button id="import" data-event-click="import">Import save from a file</button>
+                <div data-if="can_sync">
+                    <p class="text" id="sync">Sync folder: {{folder == '' ? 'none' : folder}}</p>
+                    <p class="text">In a folder that Syncthing, Dropbox or the like keeps the same on your devices, your save goes along by itself:
+                        there when you close the game, and from there when you start it on another device.</p>
+                    <button id="choose" data-event-click="choose">Choose sync folder</button>
+                    <button id="off" data-if="folder != ''" data-event-click="off">Turn off sync</button>
+                    <button id="usual" data-if="own_save_folder" data-event-focus="focus_usual" data-event-click="usual">Move your save to the usual folder</button>
+                </div>
+                <button id="back" data-event-click="back">Back</button>
             </div>
-            <button id="back" data-event-click="back">Back</button>
-        </div>
-        <div data-if="mode == 'browse'">
-            <p class="text">{{here}}</p>
-            <div id="list">
-                <button id="use" data-if="browsing != 2" data-event-click="use">{{browsing == 1 ? 'Export to this folder' : 'Use this folder'}}</button>
-                <button id="up" data-event-click="up">Up one folder</button>
-                <button id="cancel" data-event-click="back">Cancel</button>
-                <button class="dir file" data-for="zip : zips" data-event-click="file(it_index)">{{zip}}</button>
-                <button class="dir" data-for="dir : dirs" data-event-click="enter(it_index)">{{dir}}/</button>
+            <div data-if="mode == 'browse'">
+                <p class="text">{{here}}</p>
+                <div id="list">
+                    <button id="use" data-if="browsing != 2" data-event-click="use">{{browsing == 1 ? 'Export to this folder' : 'Use this folder'}}</button>
+                    <button id="up" data-event-click="up">Up one folder</button>
+                    <button id="cancel" data-event-click="back">Cancel</button>
+                    <button class="dir file" data-for="zip : zips" data-event-click="file(it_index)">{{zip}}</button>
+                    <button class="dir" data-for="dir : dirs" data-event-click="enter(it_index)">{{dir}}/</button>
+                </div>
+            </div>
+            <div data-if="mode == 'confirm'">
+                <p class="text">To import: {{importing}}</p>
+                <p class="text">{{save}}</p>
+                <p class="text" id="warning" data-if="warning != ''">{{warning}}</p>
+                <button id="replace" data-event-click="replace">Replace the save on this device</button>
+                <button id="keep" data-event-click="back">Cancel</button>
+                <p class="text">The save on this device is kept as a backup.</p>
+            </div>
+            <div data-if="mode == 'ask'">
+                <p class="text">You played on more than one device since they last synced. Choose the save to go on with, on all of them.
+                    The others are kept as backups.</p>
+                <button class="choice" data-for="choice : choices" data-event-click="pick(it_index)">{{choice}}</button>
+                <button id="later" data-event-click="back">Decide later, play the save on this device</button>
             </div>
         </div>
-        <div data-if="mode == 'confirm'">
-            <p class="text">To import: {{importing}}</p>
-            <p class="text">{{save}}</p>
-            <p class="text" id="warning" data-if="warning != ''">{{warning}}</p>
-            <button id="replace" data-event-click="replace">Replace the save on this device</button>
-            <button id="keep" data-event-click="back">Cancel</button>
-            <p class="text">The save on this device is kept as a backup.</p>
-        </div>
-        <div data-if="mode == 'ask'">
-            <p class="text">You played on more than one device since they last synced. Choose the save to go on with, on all of them.
-                The others are kept as backups.</p>
-            <button class="choice" data-for="choice : choices" data-event-click="pick(it_index)">{{choice}}</button>
-            <button id="later" data-event-click="back">Decide later, play the save on this device</button>
-        </div>
-        <p id="help">{{help}}</p>
     </div>
+    <div id="helpbox" class="win" data-if="help != ''">{{help}}</div>
 </body>
 </rml>
