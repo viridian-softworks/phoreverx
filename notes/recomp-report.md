@@ -3009,3 +3009,20 @@ the manifest or `android/build.py`. The manifest also still said 0.3.0 (versionC
 transparent corners, and look right.
 
 **Not tested:** on a device (none connected).
+
+## Pass 91: the SDK from our fork's branch, no patch step (2026-12-30)
+
+**Why.** Before going public, the user chose to keep our SDK changes as commits in our fork rather than as
+`patches/sdk-local.patch`, which every clone and the setup zip had to apply.
+
+**Change.**
+- `sdk/`: branch `phoreverx` in `viridian-softworks/xboxrecomp`, one commit (`1f2cf04`) on v0.19.0 (`e71693b`) holding exactly what the
+  patch held (its diff matches the patch byte for byte), committed as the project's noreply identity. In the checkout, `origin` is the
+  fork and `upstream` sp00nznet's.
+- `.gitmodules` points `sdk` at the fork, branch `phoreverx`. `patches/sdk-local.patch` is gone, and so is the step applying it in
+  `tools/package_setup.ps1`; mentions in `setup_game.py`, `setup-linux.sh`, the README, `AGENTS.md`, the recompile skill,
+  `THIRD_PARTY_NOTICES.md` and the plan updated. `android/build.py` reads `sdk/` as it is, so needs nothing.
+
+**Verified.** `git diff e71693b 1f2cf04` in `sdk/` is identical to the old patch, so the zip and APK get the same SDK as before.
+
+**Not tested:** a fresh clone with `--recurse-submodules` (needs the branch pushed to the fork first), and a new setup zip.

@@ -12,7 +12,6 @@
 # own compiler, SDL2, OpenSSL and libepoxy: if any is missing, this says what
 # to install. ("PhoreverX Setup.exe" can't build under Wine or Proton: zig.exe
 # can't lock its cache there, as Wine has no NtLockFile.)
-# From a clone, apply patches/sdk-local.patch to sdk/ first.
 set -euo pipefail
 
 native=--native

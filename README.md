@@ -187,13 +187,11 @@ This is the developer path. Players should use the setup above.
 ```powershell
 git clone --recurse-submodules https://github.com/viridian-softworks/phoreverx.git
 cd phoreverx
-git -C sdk apply ..\patches\sdk-local.patch
 python -m venv .venv
 .venv\Scripts\pip install capstone
 ```
 
-`patches/sdk-local.patch` holds our changes to the SDK. Apply it after every fresh clone or
-submodule update.
+`sdk/` is our fork of xboxrecomp, on its `phoreverx` branch: upstream v0.19.0 plus our changes.
 
 ### The quick way
 
@@ -288,8 +286,7 @@ the code for `0xXXXXXXXX` instead.
 | `config/`                               | Seed functions, manually replaced functions, traces               |
 | `tools/`                                | Player setup, packaging, XBE helpers, name mapping                |
 | `setup-linux.sh`                        | Linux / Steam Deck setup: native, or `--proton`                   |
-| `patches/sdk-local.patch`               | Our changes to the SDK                                            |
-| `sdk/`                                  | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) (submodule) |
+| `sdk/`                                  | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp), our fork's `phoreverx` branch (submodule) |
 | `extern/`                               | RmlUi, FreeType, Vulkan-Headers, volk, glslang, libdatachannel and Mbed TLS (submodules) |
 | `notes/`                                | Plan, recompile report, parity checklist, future features         |
 

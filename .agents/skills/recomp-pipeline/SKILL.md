@@ -3,7 +3,7 @@ name: recomp-pipeline
 description: >-
   Use this skill when running the xboxrecomp static recompilation pipeline,
   updating seed or manual function lists, applying GameCube decomp names,
-  exporting or applying patches/sdk-local.patch, or building PhoreverX with
+  committing changes to the sdk/ fork, or building PhoreverX with
   MSVC or Zig.
 ---
 
@@ -15,18 +15,16 @@ description: >-
 - Python 3.10+ with `capstone` in `.venv`.
 - Visual Studio 2026 ("Desktop development with C++") or Zig 0.16.0 + Ninja (`cmake\zig-windows.cmake`).
 
-## SDK Patch Management
+## SDK Changes
 
-After a fresh clone or submodule update, apply our local SDK changes from the repo root:
-
-```powershell
-git -C sdk apply ..\patches\sdk-local.patch
-```
-
-After modifying anything inside `sdk/`, re-export the patch from the repo root:
+`sdk/` is our fork (`origin`, `viridian-softworks/xboxrecomp`) on its `phoreverx` branch; `upstream` is sp00nznet's.
+After changing anything inside `sdk/`, commit it there and push, then commit the new pointer here:
 
 ```powershell
-git -C sdk diff --binary --output=patches/sdk-local.patch
+git -C sdk switch phoreverx
+git -C sdk -c user.name="Viridian Softworks" -c user.email="368622013+viridian-softworks@users.noreply.github.com" commit -am "..."
+git -C sdk push origin phoreverx
+git add sdk
 ```
 
 ## Full Recompile Pipeline

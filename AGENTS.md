@@ -1,6 +1,6 @@
 # PhoreverX — Project Rules
 
-PhoreverX is a static recompilation of **Phantasy Star Online Episode I & II (Xbox, US disc `4OED`, XDK build 4831, Title ID `0x4D53004A`, entry `0x00311FAE`)** to native 64-bit Windows using [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) (`sdk/` submodule + `patches/sdk-local.patch`) and a Direct3D 11 renderer (`src/nv2a_d3d11_backend.c`).
+PhoreverX is a static recompilation of **Phantasy Star Online Episode I & II (Xbox, US disc `4OED`, XDK build 4831, Title ID `0x4D53004A`, entry `0x00311FAE`)** to native 64-bit Windows using [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) (`sdk/` submodule: our fork `viridian-softworks/xboxrecomp`, branch `phoreverx`) and a Direct3D 11 renderer (`src/nv2a_d3d11_backend.c`).
 
 Before investigating or fixing bugs, check `notes/plan.md` (roadmap, setup, cheats, architecture notes), `notes/recomp-report.md` (pass-by-pass fix history), and `notes/parity-checklist.md` (offline parity status). Log every fix in `notes/recomp-report.md` with its cause and verification.
 
@@ -33,7 +33,7 @@ Before investigating or fixing bugs, check `notes/plan.md` (roadmap, setup, chea
   - Keep `src/main.c` and game fixes restricted to Win32 APIs also provided by `sdk/src/platform/win32_compat.h`, and declare thread-local globals with `RECOMP_TLS`.
   - Keep OS-specific host code isolated (`src/host_win32.c`) and rendering behind the SDK's `Nv2aBackend` interface.
   - Keep PSO's guest threads pinned to one core (`RECOMP_GUEST_CPUS=0`) and use real locks in our fixes (ARM reorders memory accesses that x86 does not).
-- **SDK patches:** Local edits inside `sdk/` must be exported to `patches/sdk-local.patch` (`git -C sdk diff --binary --output=../patches/sdk-local.patch`).
+- **SDK changes:** Commit edits inside `sdk/` on its `phoreverx` branch (remote `origin` is our fork, `upstream` is sp00nznet's), push it, then commit the new `sdk` pointer here. Commit in `sdk/` as the project's noreply identity, not a personal address.
 - **Seeds & manual overrides:** Newly observed `[ICALL] Failed` targets go in `config/seed_functions.json`. Functions replaced outside `src/recomp_manual.c` (such as in `src/xonline_shim.c`) must be listed in `config/manual_functions.json` so `tools.recomp` excludes them.
 - **Named builds:** If GC decomp names were applied, generated functions lose `sub_XXXXXXXX`—search the code by hex address `0xXXXXXXXX` instead.
 

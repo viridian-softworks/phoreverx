@@ -51,8 +51,8 @@ Each step ends with a check. Don't move on until the check passes.
 ### 2. Game repo setup
 - [x] Add xboxrecomp as `sdk/` (submodule, v0.19.0) and copy `sdk/templates/new-game` into
       this repo. Point `XBOXRECOMP_DIR` at `sdk/`.
-- [x] Local SDK edits are kept in `patches/sdk-local.patch`. After a fresh clone, run
-      `git -C sdk apply ../patches/sdk-local.patch` from the repo root.
+- [x] Local SDK edits are committed on the `phoreverx` branch of our fork, `viridian-softworks/xboxrecomp` (pass 91;
+      `patches/sdk-local.patch` before that).
 - [x] Game data stays in `private/disc/` (gitignored): `default.xbe` plus `dvd/`. The game
       opens `D:\dvd\...`, so `private\disc` is the D: root. Paths in `main.c` are relative
       to the working directory, so run the exe from the repo root.

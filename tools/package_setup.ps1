@@ -5,9 +5,8 @@
 .DESCRIPTION
     Players unpack it, start "PhoreverX Setup.exe" and choose their disc image; the
     setup builds the game in that folder (tools/setup_game.py). In the zip:
-      - this repository and its submodules at HEAD, with patches/sdk-local.patch
-        applied. Only committed files go in, so nothing from private/, no
-        generated code and no build
+      - this repository and its submodules at HEAD. Only committed files go
+        in, so nothing from private/, no generated code and no build
       - toolchain\: Zig, Python with capstone, CMake and Ninja, so that players
         need no compiler of their own. Each is the official download, checked
         against its published SHA-256 and shipped as it is, with its licence
@@ -90,11 +89,6 @@ foreach ($path in '', 'sdk', 'extern/RmlUi', 'extern/freetype', 'extern/Vulkan-H
     & $tar -xf $source -C (Join-Path $stage $path)
 }
 Remove-Item $source
-# Without the ceiling git takes the folder for part of this repository, and skips
-# every file in the patch without a word.
-$env:GIT_CEILING_DIRECTORIES = $stage
-git -C (Join-Path $stage 'sdk') apply --ignore-whitespace (Join-Path $stage 'patches\sdk-local.patch')
-$env:GIT_CEILING_DIRECTORIES = $null
 
 # ── The build tools ───────────────────────────────────────────────
 foreach ($t in $tools) {

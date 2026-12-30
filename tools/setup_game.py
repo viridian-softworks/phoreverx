@@ -15,8 +15,7 @@ Everything the tools print goes to logs/setup.log. From a clone:
 On Linux, setup-linux.sh fetches the tools and runs this, with --native unless
 told otherwise; --native needs a C/C++ compiler and the SDL2, OpenSSL and
 libepoxy headers. That needs cmake and ninja (and zig, without --native) on
-PATH where there is no toolchain folder, and patches/sdk-local.patch applied
-to sdk/. Nothing is undone after a failure:
+PATH where there is no toolchain folder. Nothing is undone after a failure:
 running it again goes on from the files that are there.
 """
 
