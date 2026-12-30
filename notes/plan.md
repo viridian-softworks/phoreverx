@@ -146,7 +146,7 @@ Next is room-code co-op; the order of the rest isn't settled.
       saves loading offline afterwards. All of it passed on one PC (passes 75 and 81); two real networks are left
 - [ ] More networks: how often does a direct link fail, and is a TURN relay needed?
 - [x] Rooms: the room-code bridge inside the game, with Host and Join screens (pass 84; "Notes: rooms" below)
-- [ ] A room across two real networks with the version inside the game
+- [x] A room across two real networks: Windows host at home, Android friend elsewhere, direct link, lobby reached (2026-12-27; no team or long session yet)
 - [ ] Hosting on Linux and the Steam Deck: newserv has no ready-made Linux build
 - [x] A letter lost in chat ("ou" for "you", 2026-12-23): fixed, and most symbols too (pass 81)
 - [x] Typing a team name, a password and Guild Card text (pass 81)

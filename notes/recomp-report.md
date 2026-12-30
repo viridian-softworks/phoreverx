@@ -2856,6 +2856,15 @@ the new ones, so every device that syncs should be updated.
 - The launch screen by picture. Two whole games in a room (Windows). The app's ID, label, signature and start function.
 - Not tested: the renamed app on a device.
 
+## Test: a room across two real networks (2026-12-27)
+
+`Nort` hosted on the Windows PC at home (MSVC build, headless). The user joined by the code with v0.3.0's Android app on the Anbernic RG476H,
+on another network. The link was direct (`route: srflx to srflx`, no relay), and both characters stood in the lobby, seen on the host's screen.
+- The first request to join held no routes and never linked. The app's own second one did.
+- A character left idle in the lobby was gone after 15 minutes (newserv only saw the client leave, so likely PSO's own limit). The room stayed
+  open, and ONLINE GAME led back in. The room itself was open for over five hours before the friend came.
+- Not tested: a team, a longer session, two friends from different networks, a mobile network known to be strict.
+
 ## Pass 86: the HUD at the screen's edges at widescreen (2026-12-28)
 
 New setting "HUD at screen edges" (`[Display] HudEdges` in `pso.ini`, `RECOMP_HUD_EDGES`), off by default, in neither preset, a local
