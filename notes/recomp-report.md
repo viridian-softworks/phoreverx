@@ -3026,3 +3026,8 @@ transparent corners, and look right.
 **Verified.** `git diff e71693b 1f2cf04` in `sdk/` is identical to the old patch, so the zip and APK get the same SDK as before.
 
 **Not tested:** a fresh clone with `--recurse-submodules` (needs the branch pushed to the fork first), and a new setup zip.
+
+## Test: v0.4.0 on Android and the Steam Deck (2026-12-30)
+
+The user installed the v0.4.0 draft's files. Android (RG476H): working, by the user's report. Steam Deck: `setup-linux.sh` built the
+game fresh from the disc image, and it works, by the user's report, the new menus included.
