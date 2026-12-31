@@ -120,6 +120,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE xboxrecomp)
 add_subdirectory(frontend)
 target_link_libraries(${PROJECT_NAME} PRIVATE pso_frontend)
 pso_stage_ui(${PROJECT_NAME})
+pso_icon(${PROJECT_NAME})
 # Rooms: co-op with friends by a code
 add_subdirectory(rooms)
 target_link_libraries(${PROJECT_NAME} PRIVATE pso_rooms)

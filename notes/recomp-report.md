@@ -3031,3 +3031,20 @@ transparent corners, and look right.
 
 The user installed the v0.4.0 draft's files. Android (RG476H): working, by the user's report. Steam Deck: `setup-linux.sh` built the
 game fresh from the disc image, and it works, by the user's report, the new menus included.
+
+## Pass 92: the Windows icon on both programs (2026-12-30)
+
+**Why.** The user asked for the app's icon on `pso_recomp.exe` and `PhoreverX Setup.exe`, which showed Windows' default.
+
+**Change.**
+- `art/make_windows_icon.py` draws `art/icon.svg` at 16 to 256 px with headless Edge and packs the PNGs into `art/icon.ico`
+  (committed). `art/icon.png` is the same art at 1024 px, also asked for.
+- `pso_icon(target)` in `frontend/CMakeLists.txt` writes a one-line `.rc` naming the `.ico` (absolute path) into the build folder and
+  adds it to the target, on Windows only. Used for `pso_recomp` and `phoreverx_setup`.
+- `cmake/zig-windows.cmake` wraps `zig rc` as CMake's resource compiler, so the Zig builds (the setup download, and the game it builds
+  for players) get it too. MSVC uses its own `rc`.
+
+**Verified.** The icon extracted from each built program, and looked at: `pso_recomp.exe` (MSVC, `build\`, which also brought it up to
+pass 91) and `phoreverx_setup.exe` (Zig 0.16.0 from the setup's toolchain).
+
+**Not tested:** the game built by Zig (only the setup was); Linux builds are unaffected (`WIN32` only).

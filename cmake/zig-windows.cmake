@@ -1,4 +1,4 @@
-# From Nightfire-Recomp (MIT, see THIRD_PARTY_NOTICES.md), with C++ added.
+# From Nightfire-Recomp (MIT, see THIRD_PARTY_NOTICES.md), with C++ and resources (zig rc) added.
 #
 # Building with Zig's Clang for x86_64-windows-gnu (MinGW-w64 headers and
 # runtime) instead of Visual Studio, the compiler a guided setup can bring along.
@@ -51,6 +51,7 @@ _zig_tool(cc     "cc -target x86_64-windows-gnu")
 _zig_tool(cxx    "c++ -target x86_64-windows-gnu")
 _zig_tool(ar     "ar")
 _zig_tool(ranlib "ranlib")
+_zig_tool(rc     "rc")
 
 set(CMAKE_C_COMPILER "${_wrap}/zig-cc${_ext}")
 set(CMAKE_C_COMPILER_TARGET x86_64-windows-gnu)
@@ -58,3 +59,4 @@ set(CMAKE_CXX_COMPILER "${_wrap}/zig-cxx${_ext}")
 set(CMAKE_CXX_COMPILER_TARGET x86_64-windows-gnu)
 set(CMAKE_AR     "${_wrap}/zig-ar${_ext}"     CACHE FILEPATH "" FORCE)
 set(CMAKE_RANLIB "${_wrap}/zig-ranlib${_ext}" CACHE FILEPATH "" FORCE)
+set(CMAKE_RC_COMPILER "${_wrap}/zig-rc${_ext}")
