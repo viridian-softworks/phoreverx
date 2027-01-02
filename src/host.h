@@ -15,4 +15,9 @@ int pso_boot(void);
  * (xnet_shim.c) */
 int pso_online(void);
 
+/* 1 while the player is in an active gameplay session (Pioneer 2, Lab, field,
+ * lobby, etc.) rather than at the title screen or main menus.
+ * (recomp_manual.c) */
+int pso_in_session(void);
+
 #endif

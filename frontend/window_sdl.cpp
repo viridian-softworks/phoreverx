@@ -779,6 +779,8 @@ int window_main(const WindowGame *game, const WindowOptions *o)
         }
         if (s_playing && s_game->pause)
             frontend_paused(s_game->pause(frontend_visible() && setting_on(SET_MENU_PAUSE)) != 0);
+        if (s_playing && s_game->in_session)
+            frontend_in_session(s_game->in_session() != 0);
         if (s_started && !s_close_asked && SDL_GetTicks() - titled >= 1000) {
             wchar_t title[128] = {};
             s_game->title(title, 128);

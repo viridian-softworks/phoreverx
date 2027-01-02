@@ -692,7 +692,8 @@ static int run_window(int skip_launch)
     static const WindowGame game = { pso_boot, guest_frame_copy, game_input, block_input, guest_frame_title, game_closing,
                                      game_saving, guest_frame_set_target_size, guest_frame_set_aspect,
                                      acquire_shared_cb, guest_frame_disable_shared, guest_frame_stats,
-                                     guest_frame_set_interp, render_interp_cb, window_typing, pause_game, &g_rooms };
+                                     guest_frame_set_interp, render_interp_cb, window_typing, pause_game, &g_rooms,
+                                     pso_in_session };
     WindowOptions o = { 0 };
 
     o.skip_launch = skip_launch;

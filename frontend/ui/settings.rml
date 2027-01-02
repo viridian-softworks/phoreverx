@@ -8,7 +8,7 @@
     <div id="grid"><div id="plane"/></div>
     <div id="horizon"/>
     <div id="paused" data-if="paused">GAME PAUSED</div>
-    <div id="panel" class="win">
+    <div id="panel" class="win" data-if="!confirm_exit">
         <h1>SETTINGS</h1>
         <div class="inner">
             <div data-for="row : rows">
@@ -26,10 +26,19 @@
             <button id="friends" data-if="ingame && rooms" data-event-focus="focus(-1)" data-event-click="friends">Friends</button>
             <button id="gamertags" data-if="!ingame" data-event-focus="focus(-1)" data-event-click="gamertags">Gamertags</button>
             <button id="back" data-event-focus="focus(-1)" data-event-click="back">{{ingame ? 'Back to the game' : 'Back'}}</button>
-            <button id="exit" data-if="ingame" data-event-focus="focus(-1)" data-event-click="exit">{{exiting ? 'Press again to exit' : 'Exit game'}}</button>
+            <button id="exit" data-if="ingame" data-event-focus="focus(-1)" data-event-click="exit">Exit game</button>
             <div class="end"></div>
         </div>
     </div>
-    <div id="helpbox" class="win" data-if="help != ''">{{help}}</div>
+    <div id="exit_dialog" class="win" data-if="confirm_exit">
+        <h1>UNSAVED PROGRESS</h1>
+        <div class="inner">
+            <p class="exit_warn">You are still in a game session. Quit from PSO's in-game menu first, or anything since your last save will be lost.</p>
+            <p class="exit_saved">{{last_saved}}</p>
+            <button id="exit_back" data-event-click="exit_back">Back to the game</button>
+            <button id="exit_quit" data-event-click="exit_quit">Exit without saving</button>
+        </div>
+    </div>
+    <div id="helpbox" class="win" data-if="!confirm_exit && help != ''">{{help}}</div>
 </body>
 </rml>

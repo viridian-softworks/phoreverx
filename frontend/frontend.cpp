@@ -252,8 +252,12 @@ struct Frontend {
     int row = -1;               /* the one with the focus */
     Rml::Element *focus = nullptr;  /* the button that has it, or had it last */
     bool ingame = false;
+    bool in_session = false;    /* active gameplay session (not title/main menus) */
     bool paused = false;
-    bool exiting = false;       /* Exit game has been pressed once */
+    bool confirm_exit = false;  /* Exit game confirmation popup is up */
+    Rml::String last_saved;
+    uint32_t last_saved_at = 0;
+    Rml::String settings_focus; /* what to focus once the settings screen has changed */
     bool hide_unsupported = s_hide_unsupported;
 
     Rml::DataModelHandle controls_model;
@@ -325,12 +329,31 @@ static std::unique_ptr<Frontend> s_ui;
 
 /* ── Settings screen ───────────────────────────────────────── */
 
+static void cancel_exit_confirm()
+{
+    s_ui->confirm_exit = false;
+    s_ui->focus = nullptr;
+    s_ui->settings_focus = "#exit";
+    s_ui->model.DirtyVariable("confirm_exit");
+}
+
 void SettingsKeys::ProcessEvent(Rml::Event &event)
 {
     switch (event.GetParameter<int>("key_identifier", 0)) {
-    case Rml::Input::KI_LEFT:   step(s_ui->row, -1); break;
-    case Rml::Input::KI_RIGHT:  step(s_ui->row, 1); break;
-    case Rml::Input::KI_ESCAPE: close_settings(); break;
+    case Rml::Input::KI_LEFT:
+        if (!s_ui->confirm_exit)
+            step(s_ui->row, -1);
+        break;
+    case Rml::Input::KI_RIGHT:
+        if (!s_ui->confirm_exit)
+            step(s_ui->row, 1);
+        break;
+    case Rml::Input::KI_ESCAPE:
+        if (s_ui->confirm_exit)
+            cancel_exit_confirm();
+        else
+            close_settings();
+        break;
     default: break;
     }
 }
@@ -434,12 +457,11 @@ static bool bind_settings()
     m.Bind("help", &s_ui->help);
     m.Bind("ingame", &s_ui->ingame);
     m.Bind("paused", &s_ui->paused);
-    m.Bind("exiting", &s_ui->exiting);
+    m.Bind("confirm_exit", &s_ui->confirm_exit);
+    m.Bind("last_saved", &s_ui->last_saved);
     m.Bind("hide_unsupported", &s_ui->hide_unsupported);
     m.Bind("rooms", &s_ui->has_rooms);
     m.BindEventCallback("focus", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
-        s_ui->exiting = false;
-        s_ui->model.DirtyVariable("exiting");
         s_ui->row = args[0].Get<int>();
         if (s_ui->row < 0)
             set_help("");
@@ -452,13 +474,25 @@ static bool bind_settings()
         step(args[0].Get<int>(), args[1].Get<int>());
         event.StopPropagation();        /* an arrow is inside its row */
     });
-    /* Twice, as the game loses what it has not saved. */
+    /* At title/main menus exit immediately; mid-session ask first. */
     m.BindEventCallback("exit", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
-        if (s_ui->exiting)
+        if (!s_ui->in_session) {
             s_action = FRONTEND_QUIT;
-        s_ui->exiting = true;
-        s_ui->model.DirtyVariable("exiting");
-        set_help("Anything you haven't saved will be lost.");
+            return;
+        }
+        s_ui->confirm_exit = true;
+        s_ui->last_saved_at = ticks();
+        s_ui->last_saved = save_last_saved_text();
+        s_ui->focus = nullptr;
+        s_ui->settings_focus = "#exit_back";
+        s_ui->model.DirtyVariable("confirm_exit");
+        s_ui->model.DirtyVariable("last_saved");
+    });
+    m.BindEventCallback("exit_back", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        close_settings();
+    });
+    m.BindEventCallback("exit_quit", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+        s_action = FRONTEND_QUIT;
     });
     m.BindEventCallback("controls", [](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
         open_controls();
@@ -487,18 +521,41 @@ static void refresh_rows()
             s_ui->model.DirtyVariable("rows");
         }
     }
+    if (s_ui->confirm_exit && ticks() - s_ui->last_saved_at >= 1000) {
+        s_ui->last_saved_at = ticks();
+        const Rml::String text = save_last_saved_text();
+        if (s_ui->last_saved != text) {
+            s_ui->last_saved = text;
+            s_ui->model.DirtyVariable("last_saved");
+        }
+    }
 }
 
 void frontend_open_settings()
 {
+    if (s_ui->confirm_exit) {
+        s_ui->confirm_exit = false;
+        s_ui->focus = nullptr;
+        s_ui->model.DirtyVariable("confirm_exit");
+    }
     s_ui->launch->Hide();
     s_ui->settings->Show();
-    if (Rml::Element *first = s_ui->settings->QuerySelector("button.row"))
+    s_ui->settings_focus = "button.row";
+    if (Rml::Element *first = s_ui->settings->QuerySelector("button.row")) {
         first->Focus();
+        s_ui->focus = first;
+        s_ui->settings_focus.clear();
+    }
 }
 
 static void close_settings()
 {
+    if (s_ui->confirm_exit) {
+        s_ui->confirm_exit = false;
+        s_ui->focus = nullptr;
+        s_ui->model.DirtyVariable("confirm_exit");
+    }
+    s_ui->settings_focus.clear();
     s_ui->settings->Hide();
     if (!s_ui->ingame) {
         s_ui->launch->Show();
@@ -1504,6 +1561,12 @@ void frontend_paused(bool on)
     s_ui->controls_model.DirtyVariable("paused");
 }
 
+void frontend_in_session(bool on)
+{
+    if (s_ui)
+        s_ui->in_session = on;
+}
+
 static bool load_screens(bool setup);
 
 #if defined(_WIN32)
@@ -1753,6 +1816,14 @@ void frontend_draw(int width, int height)
 #endif
     }
     s_ui->context->Update();
+    if (!s_ui->settings_focus.empty() && s_ui->settings->IsVisible()) {
+        s_ui->focus = nullptr;
+        if (Rml::Element *e = s_ui->settings->QuerySelector(s_ui->settings_focus)) {
+            e->Focus();
+            s_ui->focus = e;
+        }
+        s_ui->settings_focus.clear();
+    }
     if (!s_ui->tags_focus.empty()) {
         if (Rml::Element *e = s_ui->gamertags->QuerySelector(s_ui->tags_focus))
             e->Focus();

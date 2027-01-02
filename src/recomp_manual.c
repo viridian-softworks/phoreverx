@@ -29,6 +29,7 @@
 #include "platform/host_time.h"     /* xbox_HostNowNs */
 #include "gen/recomp_types.h"
 #include "guest_frame.h"
+#include "host.h"
 #include "text_input.h"
 #include "analog_move.h"
 #include "analog_camera.h"
@@ -301,9 +302,12 @@ void sub_003FCB0A(void)
     analog_move_read(handle, state, g_eax);
 }
 
+static void update_session_state(void);
+
 /* update_controllers: each port's sticks to its angle and strength. */
 void sub_002D9800(void)
 {
+    update_session_state();
     analog_move_before_update();
     sub_002D9800_gen();
     analog_move_after_update();
@@ -439,6 +443,47 @@ extern void sub_001FB380(void);     /* 6x2B: create an item in an inventory */
 #define TECH_RYUKER     14          /* one level only */
 #define TECH_REVERSER   17
 #define FLOOR_COUNT     18
+
+/* ── Active gameplay session tracking ──────────────────────── */
+
+#define AREA_LOADING    0x0072457Cu /* non-zero while loading/warping between areas */
+
+/* Keep in-session set for ~0.5 s at 30 fps across area transitions or brief
+ * cutscenes where the player slot pointers may momentarily clear. */
+#define SESSION_END_FRAMES 15
+
+static volatile LONG s_in_session;
+static int s_no_player_frames;
+
+static int has_active_player(void)
+{
+    uint32_t i;
+
+    for (i = 0; i < 12; i++)
+        if (MEM32(PLAYER_SLOTS + i * 4u) != 0)
+            return 1;
+    return 0;
+}
+
+static void update_session_state(void)
+{
+    if (has_active_player()) {
+        s_no_player_frames = 0;
+        InterlockedExchange(&s_in_session, 1);
+    } else if (InterlockedCompareExchange(&s_in_session, 0, 0) != 0) {
+        if (MEM32(AREA_LOADING) != 0) {
+            s_no_player_frames = 0;
+        } else if (++s_no_player_frames >= SESSION_END_FRAMES) {
+            s_no_player_frames = 0;
+            InterlockedExchange(&s_in_session, 0);
+        }
+    }
+}
+
+int pso_in_session(void)
+{
+    return InterlockedCompareExchange(&s_in_session, 0, 0) != 0;
+}
 
 /* The next complete line of the file, or 0. Looks about twice a second. */
 static int next_cheat(char *line, int size)

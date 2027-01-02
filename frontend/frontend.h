@@ -46,6 +46,7 @@ bool frontend_visible();
 void frontend_in_game();
 void frontend_open_settings();
 void frontend_paused(bool on);      /* the screens say that the game is paused */
+void frontend_in_session(bool on);  /* whether the player is in an active gameplay session */
 #if !defined(_WIN32)
 bool frontend_at_launch();          /* the launch screen is up */
 #endif

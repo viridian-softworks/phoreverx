@@ -5,6 +5,7 @@
 #ifndef PSO_SAVESYNC_H
 #define PSO_SAVESYNC_H
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -34,6 +35,8 @@ const char *sync_folder_wrong(const char *path);
  * device and back by hand counts as the same one there too. Messages are for the
  * player. Before the game starts. */
 std::string save_about();               /* what save this device has */
+int64_t save_last_saved();              /* Unix time of last character (or UDATA) save, 0 if none */
+std::string save_last_saved_text();     /* player-facing "Last saved ..." text */
 std::string save_export_name();
 bool save_export(const std::string &to, std::string &message);  /* a file, or a folder for save_export_name() */
 

@@ -3048,3 +3048,21 @@ game fresh from the disc image, and it works, by the user's report, the new menu
 pass 91) and `phoreverx_setup.exe` (Zig 0.16.0 from the setup's toolchain).
 
 **Not tested:** the game built by Zig (only the setup was); Linux builds are unaffected (`WIN32` only).
+
+## Pass 93: Exit game warning popup during an active session (2027-01-01)
+
+**Why.** Exiting via the frontend's `Exit game` button could drop unsaved progress when pressed mid-session by muscle memory (pressing the same button twice confirmed exit). At the title screen and main menus, exiting should take a single press.
+
+**Change.**
+- `src/host.h`, `src/recomp_manual.c`: added `pso_in_session()`, updated each frame from `sub_002D9800` (`update_controllers`, no recompile needed). Set to 1 whenever any of the 12 `PLAYER_SLOTS` (`0x006322BC`) is non-zero; stays 1 while `AREA_LOADING` (`0x0072457C`) is non-zero or for 15 frames (~0.5 s at 30 fps) after the slots clear so area transitions and brief cutscenes do not flicker it off.
+- `frontend/window.h`, `src/host_win32.c`, `src/host_posix.c`, `frontend/frontend.h`, `frontend/window_win32.cpp`, `frontend/window_sdl.cpp`: added optional `WindowGame.in_session` callback and forwarded it to `frontend_in_session()` in both window loops (Android inherits it via `host_posix.c`). Window close (`X` / `Alt+F4`) stays unguarded and still waits for `game_saving()`.
+- `frontend/savesync.h`, `frontend/savesync.cpp`: added `save_last_saved()` and `save_last_saved_text()`, statting `UDATA` modification times without reading file contents. Prefers `PSO_CHARACTER_*` (case-insensitive) and falls back to the newest regular file under `UDATA` when no character file exists. Formats `No save on disk yet.`, `just now`, seconds, singular/plural minutes, hours (+ minutes), or `%Y-%m-%d %H:%M` after 24 h.
+- `frontend/frontend.cpp`, `frontend/ui/settings.rml`, `frontend/ui/settings.rcss`: outside an active session, `Exit game` quits on the first press. Inside a session, it hides `#panel`/`#helpbox` and opens a centered `#exit_dialog` warning popup displaying the time since last save (refreshed every second), with `Back to the game` focused by default and `Exit without saving` below it. `Esc`/`B` dismisses the popup back to Settings (`#exit`), `Left`/`Right` are ignored while the popup is open, and `s_ui->focus` is cleared before applying deferred `settings_focus` after `context->Update()`.
+
+**Verified** (Linux VM without the ISO, `private/`, or a full build):
+- Standalone C++17 unit test compiling `frontend/savesync.cpp`, `frontend/gamertags.c`, and `frontend/ini.c` against isolated temp `RECOMP_SAVE_DIR`: all 11 assertions passed (missing/empty `UDATA`, fallback to non-character file, case-insensitive `PSO_CHARACTER_*` overriding newer `SaveMeta.xbx`, `just now`, seconds, 1/N minutes, 1 h, 1 h 15 m, 2 h 1 m, and 2-day date format); zero warnings in `savesync.cpp`.
+- `gcc -std=c11 -fsyntax-only -Wall -Wextra` on `src/recomp_manual.c` (exit 0, zero warnings in new code; pre-existing implicit declarations for `TryAcquireSRWLockExclusive`/`YieldProcessor` in `sub_003B1E7F` come from the workspace `xboxrecomp` checkout being on upstream `main` `e71693b` rather than `phoreverx` `1f2cf04`).
+- `g++ -std=c++17 -fsyntax-only -Wall -Wextra` on `frontend/frontend.cpp` and `frontend/window_sdl.cpp` against RmlUi (`ba95ffe8`) and SDL2 (`2.30.10`) headers fetched to scratch (exit 0, zero warnings in changed code).
+- `src/host_posix.c` checked with `-fsyntax-only`: zero warnings/errors on `game.in_session = pso_in_session;` (only pre-existing `g_xbox_hold_hook` undeclared from the `xboxrecomp` branch mismatch).
+
+**Not tested:** local Windows (`host_win32.c`, `window_win32.cpp`) and Linux/Android full builds, visual rendering of `#exit_dialog` across aspect ratios, and live gameplay transitions (Title/main menus single-click exit, Pioneer 2 / field / warp / online lobby & team popup behavior, and Quit Game resetting `pso_in_session()`).

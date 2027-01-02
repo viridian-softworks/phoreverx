@@ -80,3 +80,25 @@ body.ingame #controls, body.ingame #friends, body.ingame #back, body.ingame #exi
     padding: 7dp 8dp 7dp 30dp;
     font-size: 17dp;
 }
+
+#exit_dialog {
+    position: absolute;
+    left: 50%;
+    top: 28%;
+    width: 620dp;
+    margin-left: -310dp;
+}
+
+.exit_warn {
+    margin-bottom: 14dp;
+    color: #d8f4ff;
+    line-height: 28dp;
+}
+
+.exit_saved {
+    margin-bottom: 22dp;
+    color: #ffb347;
+    font-weight: bold;
+}
+
+#exit_back { margin-bottom: 6dp; }

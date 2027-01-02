@@ -782,6 +782,77 @@ string save_about()
     }
 }
 
+static bool starts_with_ci(const string &s, const char *prefix)
+{
+    size_t i = 0;
+    for (; prefix[i]; i++) {
+        if (i >= s.size())
+            return false;
+        unsigned char a = (unsigned char)s[i];
+        unsigned char b = (unsigned char)prefix[i];
+        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + ('a' - 'A'));
+        if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + ('a' - 'A'));
+        if (a != b)
+            return false;
+    }
+    return true;
+}
+
+int64_t save_last_saved()
+{
+    int64_t char_time = 0, any_time = 0;
+    try {
+        std::error_code ec;
+        const fs::path udata = save_path() / "UDATA";
+        if (!fs::is_directory(udata, ec) || ec)
+            return 0;
+        for (fs::recursive_directory_iterator it(udata, ec), end; !ec && it != end; it.increment(ec)) {
+            std::error_code fe;
+            if (!it->is_regular_file(fe) || fe)
+                continue;
+            const auto wt = fs::last_write_time(it->path(), fe);
+            if (fe)
+                continue;
+            const int64_t t = unix_time(wt);
+            if (t > any_time)
+                any_time = t;
+            const string name = it->path().filename().u8string();
+            if (starts_with_ci(name, "PSO_CHARACTER_") && t > char_time)
+                char_time = t;
+        }
+    } catch (...) {
+        return char_time > 0 ? char_time : any_time;
+    }
+    return char_time > 0 ? char_time : any_time;
+}
+
+string save_last_saved_text()
+{
+    const int64_t t = save_last_saved();
+    if (t <= 0)
+        return "No save on disk yet.";
+    int64_t ago = (int64_t)std::time(nullptr) - t;
+    if (ago < 0)
+        ago = 0;
+    if (ago < 5)
+        return "Last saved just now.";
+    if (ago < 60)
+        return "Last saved " + std::to_string(ago) + " seconds ago.";
+    if (ago < 3600) {
+        const int64_t mins = ago / 60;
+        return "Last saved " + std::to_string(mins) + (mins == 1 ? " minute ago." : " minutes ago.");
+    }
+    if (ago < 86400) {
+        const int64_t hours = ago / 3600;
+        const int64_t mins = (ago % 3600) / 60;
+        string text = "Last saved " + std::to_string(hours) + (hours == 1 ? " hour" : " hours");
+        if (mins > 0)
+            text += " " + std::to_string(mins) + (mins == 1 ? " minute" : " minutes");
+        return text + " ago.";
+    }
+    return "Last saved " + time_text(t, "%Y-%m-%d %H:%M") + ".";
+}
+
 string save_export_name()
 {
     return "PhoreverX-" + time_text(std::time(nullptr), "%Y-%m-%d-%H%M%S") + "-" + this_device() + ".zip";

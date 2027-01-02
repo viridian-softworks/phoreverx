@@ -363,6 +363,7 @@ static int run_window(int skip_launch)
     game.hold = hold;
     game.pause = pause_game;
     game.rooms = &g_rooms;
+    game.in_session = pso_in_session;
     game.set_resolution = guest_frame_set_target_size;
     game.set_aspect = guest_frame_set_aspect;
     game.stats = guest_frame_stats;
